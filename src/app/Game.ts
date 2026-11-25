@@ -160,12 +160,13 @@ export class Game {
   // The flight view — Depart browses the system's flight model (the reference
   // has no continuous in-system flight; this milestone adds it on top of the
   // real planet/system data). Starts at the current planet.
-  private flightScreen(): FlightScreen {
+  private flightScreen(launchedFromPlanet = true): FlightScreen {
     return new FlightScreen({
       audio: this.audio,
       player: this.player,
       systemName: this.player.systemName || 'Rutilicus',
       planetName: this.player.planetName || 'New Boston',
+      launchedFromPlanet,
       loadFlight: () => this.loadFlightScene(),
       loadDestinations: (system) => this.loadWarpDestinations(system),
       onLand: (spec, system) => {
@@ -176,7 +177,9 @@ export class Game {
       onWarp: (system, planetName) => {
         this.player.systemName = system.name;
         this.player.planetName = planetName;
-        this.showScreen(this.flightScreen());
+        // The warp flow does not model the hyperspace animation — the ship
+        // arrives stopped at the destination planet.
+        this.showScreen(this.flightScreen(false));
       },
       onAbort: () => this.showScreen(this.planetMenuScreen()),
       onMenu: () => this.showScreen(this.menuScreen()),
@@ -189,6 +192,8 @@ export class Game {
     landable: LandableTarget[];
     physics: ReturnType<typeof makeShipPhysics>;
     hasHyperdrive: boolean;
+    // The installed hyperdrive's "jump speed" — the reference's warp gate.
+    jumpSpeed: number;
   }> {
     const systemName = this.player.systemName || 'Rutilicus';
     const planetName = this.player.planetName || 'New Boston';
@@ -219,8 +224,12 @@ export class Game {
     const info = computeShipInfo(flagship.model, installed);
     const physics = makeShipPhysics(flagship.model, info.thrust, info.turn, info.emptyMass);
     const hasHyperdrive = installed.some(i => (i.outfit.attributes['hyperdrive'] ?? 0) > 0);
+    // The reference's IsReadyToJump: the ship must be traveling at or below
+    // the jump speed the hyperdrive defines.
+    const hyperdrive = installed.find(i => (i.outfit.attributes['hyperdrive'] ?? 0) > 0);
+    const jumpSpeed = hyperdrive ? (hyperdrive.outfit.attributes['jump speed'] ?? 0) : 0;
 
-    return { system, spawnPlanet, landable, physics, hasHyperdrive };
+    return { system, spawnPlanet, landable, physics, hasHyperdrive, jumpSpeed };
   }
 
   // Warp destinations — the system's jump-neighbor systems with landable
