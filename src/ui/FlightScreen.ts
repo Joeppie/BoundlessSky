@@ -34,6 +34,14 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
 import { stepScene, type ScenePlacement, type AsteroidInstance } from '../game/SystemScene';
+import {
+  spawnTraffic,
+  stepTraffic,
+  TRAFFIC_COUNT,
+  TRAFFIC_EXIT_RADIUS,
+  type TrafficShip,
+  type TrafficPlanet,
+} from '../game/Traffic';
 import type { ShipInfo } from '../game/ShipInfo';
 import {
   createFlightState,
@@ -654,6 +662,10 @@ export class FlightScreen {
     }
     this.worldGroup.appendChild(asteroids);
 
+    // Friendly in-system traffic — ships flying the system on the player's
+    // physics (the reference's fleets, AI::MoveIndependent).
+    this.buildTraffic();
+
     // Planets — named and scenery — at their SetDate positions.
     for (const placement of scene.planets) {
       const planet = placement.planet;
@@ -877,6 +889,71 @@ export class FlightScreen {
 
   // Push every asteroid's new position/rotation into the DOM — change
   // detected, so a still object costs nothing.
+  // --- friendly traffic ------------------------------------------------------
+  // The live traffic ships and their sprite elements. Ships are removed on
+  // landing or when they leave the boundary (the reference removes a landed
+  // ship and stops drawing ships that leave the system).
+  private traffic: TrafficShip[] = [];
+  private trafficEls: { el: SVGImageElement; ship: TrafficShip; last: string }[] = [];
+
+  private trafficPlanets(): TrafficPlanet[] {
+    if (!this.scene) return [];
+    return this.landable.map((l) => {
+      const pos = this.planetSystemPosition(l.planet);
+      return { x: pos.x, y: pos.y, radius: this.planetRadius(l.planet) };
+    });
+  }
+
+  private buildTraffic(): void {
+    if (!this.worldGroup) return;
+    this.traffic = spawnTraffic(this.trafficPlanets(), TRAFFIC_COUNT);
+    this.trafficEls = [];
+    const group = document.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'flight-traffic');
+    for (const ship of this.traffic) {
+      const img = document.createElementNS(SVG_NS, 'image');
+      img.setAttribute('href', `/content/images/ship/${ship.sprite}.png`);
+      img.setAttribute('x', '-12.5');
+      img.setAttribute('y', '-17.5');
+      img.setAttribute('width', '25');
+      img.setAttribute('height', '35');
+      img.addEventListener('load', () => {
+        // The reference draws ship sprites at half their natural size at the
+        // default view zoom (Drawable.h) — one sprite pixel is two world
+        // units, the same as the player's ship.
+        const w = (img as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
+        const h = (img as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
+        if (w > 0 && h > 0) {
+          const sw = w * SPRITE_WORLD_SCALE;
+          const sh = h * SPRITE_WORLD_SCALE;
+          img.setAttribute('x', String(-sw / 2));
+          img.setAttribute('y', String(-sh / 2));
+          img.setAttribute('width', String(sw));
+          img.setAttribute('height', String(sh));
+        }
+      });
+      group.appendChild(img);
+      this.trafficEls.push({ el: img, ship, last: '' });
+    }
+    this.worldGroup.appendChild(group);
+  }
+
+  private updateTrafficTransforms(): void {
+    for (let i = this.trafficEls.length - 1; i >= 0; --i) {
+      const entry = this.trafficEls[i];
+      if (entry.ship.dead) {
+        entry.el.remove();
+        this.trafficEls.splice(i, 1);
+        continue;
+      }
+      const transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${entry.ship.state.facing.toFixed(1)})`;
+      if (transform === entry.last) continue;
+      entry.el.setAttribute('transform', transform);
+      entry.last = transform;
+    }
+    this.traffic = this.traffic.filter((s) => !s.dead);
+  }
+
   private updateAsteroidTransforms(): void {
     for (const entry of this.asteroidEls) {
       const transform = `translate(${entry.instance.x.toFixed(1)}, ${entry.instance.y.toFixed(1)}) rotate(${entry.instance.angle.toFixed(1)})`;
@@ -966,6 +1043,11 @@ export class FlightScreen {
     const input = this.commandInput();
     stepFlight(this.state, input, this.physics!);
     if (this.scene) stepScene(this.scene);
+    // Traffic flies on the same physics every step (the reference advances
+    // every ship in Engine::Advance).
+    if (this.traffic.length > 0) {
+      stepTraffic(this.traffic, this.trafficPlanets(), { x: 0, y: 0 }, TRAFFIC_EXIT_RADIUS);
+    }
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------
@@ -1149,12 +1231,36 @@ export class FlightScreen {
     };
   }
 
+  // The nearest landable planet to the ship, or null when the system has none.
+  private nearestLandable(): LandableTarget | null {
+    if (!this.scene || this.landable.length === 0) return null;
+    let best: LandableTarget | null = null;
+    let bestDist = Infinity;
+    for (const candidate of this.landable) {
+      const pos = this.planetSystemPosition(candidate.planet);
+      const dist = Math.hypot(pos.x - this.state.x, pos.y - this.state.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
   // The LAND command: engage the landing autopilot on the targeted planet.
   private engageLand(): void {
     if (!this.physics || this.landing || this.hyperspace) return;
     if (!this.targetPlanet) {
-      this.setStatusText('Click a planet to target it, then land.');
-      return;
+      // A bare L with nothing targeted lands on the nearest planet instead of
+      // only posting a hint.
+      const nearest = this.nearestLandable();
+      if (!nearest) {
+        this.setStatusText('No planet to land on in this system.');
+        return;
+      }
+      this.targetPlanet = nearest;
+      this.refreshTargetMarker();
+      this.refreshControls();
     }
     this.audio.play('soft');
     const pos = this.planetSystemPosition(this.targetPlanet.planet);
@@ -1270,6 +1376,7 @@ export class FlightScreen {
     this.refreshShipTransform();
     this.updateCamera();
     this.updateAsteroidTransforms();
+    this.updateTrafficTransforms();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;
       if (text !== this.lastSpeedText) {
@@ -1395,13 +1502,18 @@ export class FlightScreen {
       } else {
         hint = 'Click a planet to target it';
       }
+      // The button commands the LAND autopilot, which flies to the planet and
+      // lands when it can — so it is enabled whenever a planet is targeted,
+      // not only when already close and slow. Gating it on canLand made it
+      // dead from any distance (and on touch there is no L key at all).
+      const engageable = !!this.targetPlanet && !this.landing && !this.hyperspace;
       const title = this.targetPlanet
         ? (ready ? 'Land' : hint || 'Land')
         : 'Pick a planet to land on';
-      if (ready !== this.lastLandDisabled || title !== this.lastLandTitle) {
-        this.landButton.disabled = !ready;
+      if (engageable !== this.lastLandDisabled || title !== this.lastLandTitle) {
+        this.landButton.disabled = !engageable;
         this.landButton.title = title;
-        this.lastLandDisabled = ready;
+        this.lastLandDisabled = engageable;
         this.lastLandTitle = title;
       }
     }

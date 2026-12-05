@@ -48,6 +48,13 @@ export const WRAP = 4096;
 // scatter shows the same field without every tile re-drawn on screen.
 export const FIELD_HALF = WRAP / 2;
 
+// The owner asked for calmer-than-reference asteroid motion: regular drift
+// and tumble are slowed so the field reads as stately debris instead of
+// zipping and spinning frantically. (The reference uses the full asteroid
+// energy for both; this is a deliberate, labeled deviation.)
+const CALM_DRIFT = 0.35;
+const CALM_SPIN = 0.3;
+
 // Good enough for a static milestone render.
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
@@ -241,7 +248,7 @@ export function buildScene(
         const angularMomentum = (maximumVelocity * orbitScale) / (1 + e);
         // A random facing angle and spin rate.
         const angle = rand() * 360;
-        const spin = rand() * asteroid.energy - rand() * asteroid.energy;
+        const spin = (rand() * asteroid.energy - rand() * asteroid.energy) * CALM_SPIN;
         // A random direction for the angle of periapsis.
         const rotation = rand() * 2 * Math.PI;
         const radius = orbitScale / (1 + e * Math.cos(theta));
@@ -269,9 +276,9 @@ export function buildScene(
         const x = rand() * WRAP - FIELD_HALF;
         const y = rand() * WRAP - FIELD_HALF;
         const angle = rand() * 360;
-        const spin = rand() * asteroid.energy - rand() * asteroid.energy;
+        const spin = (rand() * asteroid.energy - rand() * asteroid.energy) * CALM_SPIN;
         const a = (angle * Math.PI) / 180;
-        const speed = rand() * asteroid.energy;
+        const speed = rand() * asteroid.energy * CALM_DRIFT;
         asteroids.push({
           sprite: asteroid.sprite,
           x,
