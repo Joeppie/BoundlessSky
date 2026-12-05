@@ -41,6 +41,7 @@ import {
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
   type TrafficPlanet,
+  type TrafficMinable,
 } from '../game/Traffic';
 import type { ShipInfo } from '../game/ShipInfo';
 import {
@@ -137,6 +138,15 @@ const DEFAULT_ZOOM_INDEX = 4;
 const SPRITE_WORLD_SCALE = 0.5;
 const STEP_SECONDS = 1 / 60;
 const MAX_STEPS_PER_FRAME = 8;
+
+// Friendly ambient hail lines, in the spirit of the reference's government
+// "friendly hail" phrases (data/human/hails.txt).
+const FRIENDLY_HAILS = [
+  'I just got back from seeing the latest at the club.',
+  'Keep your transponder clear and we won\'t have problems.',
+  'A fine day to be out of the system, isn\'t it?',
+  'We\'re just trading runs — nothing to worry about.',
+];
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
@@ -350,7 +360,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. On touch: hold the map to steer toward your finger.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. T targets a ship, H hails it. On touch: hold the map to steer toward your finger.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -895,6 +905,9 @@ export class FlightScreen {
   // ship and stops drawing ships that leave the system).
   private traffic: TrafficShip[] = [];
   private trafficEls: { el: SVGImageElement; ship: TrafficShip; last: string }[] = [];
+  // The ship targeted with T / by clicking it, and its ring marker.
+  private targetShip: TrafficShip | null = null;
+  private shipTargetMarker: SVGCircleElement | null = null;
 
   private trafficPlanets(): TrafficPlanet[] {
     if (!this.scene) return [];
@@ -902,6 +915,67 @@ export class FlightScreen {
       const pos = this.planetSystemPosition(l.planet);
       return { x: pos.x, y: pos.y, radius: this.planetRadius(l.planet) };
     });
+  }
+
+  // The minable asteroids' current positions — miners fly to and hold at these.
+  private trafficMinables(): TrafficMinable[] {
+    if (!this.scene) return [];
+    return this.scene.asteroids.filter((a) => a.minable).map((a) => ({ x: a.x, y: a.y }));
+  }
+
+  // T — target the nearest ship in the system.
+  private targetNearestShip(): void {
+    if (this.traffic.length === 0) {
+      this.setStatusText('No ships in this system to target.');
+      return;
+    }
+    let best: TrafficShip | null = null;
+    let bestDist = Infinity;
+    for (const ship of this.traffic) {
+      const dist = Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = ship;
+      }
+    }
+    this.targetShip = best;
+    if (best) {
+      this.audio.play('target');
+      // A message, not the per-frame status line (which would overwrite it).
+      this.setStatusMessage(`Targeted: ${best.name}. H to hail.`);
+    }
+    this.refreshShipTargetMarker();
+  }
+
+  // H — hail the targeted ship with a friendly line (the reference's ambient
+  // hails come from the government's friendly phrase, hails.txt).
+  private hailTarget(): void {
+    if (!this.targetShip || this.targetShip.dead) {
+      this.setStatusText('Target a ship first (T), then hail it.');
+      return;
+    }
+    const line = FRIENDLY_HAILS[Math.floor(Math.random() * FRIENDLY_HAILS.length)];
+    this.audio.play('normal');
+    this.setStatusMessage(`${this.targetShip.name}: "${line}"`);
+  }
+
+  private refreshShipTargetMarker(): void {
+    if (!this.worldGroup) return;
+    if (!this.targetShip || this.targetShip.dead) {
+      if (this.shipTargetMarker) {
+        this.shipTargetMarker.remove();
+        this.shipTargetMarker = null;
+      }
+      return;
+    }
+    if (!this.shipTargetMarker) {
+      this.shipTargetMarker = document.createElementNS(SVG_NS, 'circle');
+      this.shipTargetMarker.setAttribute('class', 'flight-target-ring');
+      this.worldGroup.appendChild(this.shipTargetMarker);
+    }
+    this.shipTargetMarker.setAttribute('cx', String(this.targetShip.state.x));
+    this.shipTargetMarker.setAttribute('cy', String(this.targetShip.state.y));
+    this.shipTargetMarker.setAttribute('r', '40');
   }
 
   private buildTraffic(): void {
@@ -913,10 +987,17 @@ export class FlightScreen {
     for (const ship of this.traffic) {
       const img = document.createElementNS(SVG_NS, 'image');
       img.setAttribute('href', `/content/images/ship/${ship.sprite}.png`);
+      img.setAttribute('data-ship', ship.name);
       img.setAttribute('x', '-12.5');
       img.setAttribute('y', '-17.5');
       img.setAttribute('width', '25');
       img.setAttribute('height', '35');
+      img.addEventListener('click', () => {
+        this.targetShip = ship;
+        this.audio.play('soft');
+        this.setStatusMessage(`Targeted: ${ship.name}. H to hail.`);
+        this.refreshShipTargetMarker();
+      });
       img.addEventListener('load', () => {
         // The reference draws ship sprites at half their natural size at the
         // default view zoom (Drawable.h) — one sprite pixel is two world
@@ -946,12 +1027,19 @@ export class FlightScreen {
         this.trafficEls.splice(i, 1);
         continue;
       }
-      const transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${entry.ship.state.facing.toFixed(1)})`;
+      let transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${entry.ship.state.facing.toFixed(1)})`;
+      if (entry.ship.phase === 'landing') {
+        // Shrink into the planet as the ship settles (the landing ease).
+        const p = Math.min(1, entry.ship.phaseCount / Math.max(entry.ship.phaseTotal, 0.001));
+        transform += ` scale(${(1 - p).toFixed(3)})`;
+      }
       if (transform === entry.last) continue;
       entry.el.setAttribute('transform', transform);
       entry.last = transform;
     }
     this.traffic = this.traffic.filter((s) => !s.dead);
+    if (this.targetShip?.dead) this.targetShip = null;
+    this.refreshShipTargetMarker();
   }
 
   private updateAsteroidTransforms(): void {
@@ -1046,7 +1134,7 @@ export class FlightScreen {
     // Traffic flies on the same physics every step (the reference advances
     // every ship in Engine::Advance).
     if (this.traffic.length > 0) {
-      stepTraffic(this.traffic, this.trafficPlanets(), { x: 0, y: 0 }, TRAFFIC_EXIT_RADIUS);
+      stepTraffic(this.traffic, this.trafficPlanets(), this.trafficMinables(), { x: 0, y: 0 }, TRAFFIC_EXIT_RADIUS);
     }
   }
 
@@ -1650,6 +1738,8 @@ export class FlightScreen {
     const target = event.target as Element;
     // A tap on a planet targets it (the click handler) — don't steer on it.
     if (target.getAttribute && target.getAttribute('data-planet-name')) return;
+    // A tap on a ship targets it — don't steer on it.
+    if (target.getAttribute && target.getAttribute('data-ship')) return;
     const rect = this.mapSvg.getBoundingClientRect();
     this.steerRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
     this.touchSteer = { x: event.clientX, y: event.clientY };
@@ -1768,6 +1858,17 @@ export class FlightScreen {
     if (canonical === 'l') {
       event.preventDefault();
       this.engageLand();
+      return true;
+    }
+    // T — target the nearest ship; H — hail the targeted ship.
+    if (canonical === 't') {
+      event.preventDefault();
+      this.targetNearestShip();
+      return true;
+    }
+    if (canonical === 'h') {
+      event.preventDefault();
+      this.hailTarget();
       return true;
     }
     if (event.key === '+' || event.key === '=' || event.key === 'x' || event.key === 'X') {
