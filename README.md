@@ -85,3 +85,11 @@ URLs in the code are content-relative (`src/util/content.ts`), so the same code
 runs from the dev middleware (`/content/`), from a preview server, and from the
 Pages path. The `release` branch holds one orphan commit per deploy — the built
 site and nothing else.
+
+Content delivery rides out CDN trouble: fetches retry transient 403/5xx with
+backoff, and a cache entry that stays poisoned past the retry budget falls
+back once to `raw.githubusercontent.com` — the same pinned tag, served without
+the CDN cache (`src/util/net.ts`). One known caveat: sprites the flight view
+embeds directly by URL (planets, ships, stars) do not go through that fetch
+path, so a poisoned cache entry for one of them hides the sprite until the
+CDN cache heals; a reload afterwards restores it.
