@@ -37,6 +37,13 @@ export class Ship {
   turretMounts = 0;
   // The outfits installed in the ship's definition ("outfits" block).
   outfits: ShipOutfitEntry[] = [];
+  // The licenses required to buy/operate this ship — the "licenses" key inside
+  // the attributes block (the reference parses a ship's attributes as an
+  // Outfit, Ship.cpp:537-540 → Outfit.cpp:385-396: inline values after the key
+  // and/or an indented list). ShopPanel::LicenseCost (ShopPanel.cpp:738-761)
+  // gates the shipyard's buy on them; e.g. "Auxiliary" requires "Navy
+  // Auxiliary" (human/ships.txt:205-206).
+  licenses: string[] = [];
   // The ship's full attributes block as a flat name → number map, the way the
   // reference aggregates them: Ship's base attributes plus every installed
   // outfit's attributes × count (Outfit::Add sums each numeric attribute).
@@ -60,6 +67,12 @@ function stringStat(node: DataNode, key: string): string {
   const child = node.children.find(n => n.tokenOr(0) === key);
   if (!child || child.getSize() < 2) return '';
   return child.token(1);
+}
+
+// One license name onto the list, deduped — the reference's Outfit::
+// AddLicense (Outfit.cpp:887-893).
+function addLicenseName(list: string[], name: string): void {
+  if (name && !list.includes(name)) list.push(name);
 }
 
 // A variant node (`ship "Base" "Variant name"`) carries only what it changes:
@@ -93,6 +106,9 @@ export function inheritFromBase(ship: Ship, base: Ship): Ship {
   if (ship.thumbnail === null) ship.thumbnail = base.thumbnail;
   if (ship.category === '') ship.category = base.category;
   if (ship.outfits.length === 0) ship.outfits = base.outfits;
+  // A variant that states no licenses of its own inherits its base's (the
+  // reference copies any attribute the variant does not define, Ship.cpp:937).
+  if (ship.licenses.length === 0) ship.licenses = [...base.licenses];
   for (const field of INHERITED_NUMERIC_FIELDS) {
     if ((ship[field] as number) === 0) ship[field] = base[field] as number;
   }
@@ -113,9 +129,19 @@ export function parseShip(node: DataNode, onWarn?: (message: string) => void): S
     } else if (key === 'attributes') {
       // The full attributes block as a map — the reference's aggregation base.
       for (const attr of child.children) {
+        const attrKey = attr.tokenOr(0);
+        if (attrKey === 'licenses') {
+          // Inline values after the key, then the indented list — the
+          // reference's Outfit license parsing (Outfit.cpp:385-396), which the
+          // ship's attributes block goes through (Ship.cpp:537-540). Dedupe,
+          // like Outfit::AddLicense (Outfit.cpp:887-893).
+          for (let i = 1; i < attr.getSize(); ++i) addLicenseName(ship.licenses, attr.token(i));
+          for (const grand of attr.children) addLicenseName(ship.licenses, grand.tokenOr(0));
+          continue;
+        }
         if (attr.getSize() < 2) continue;
         const n = Number(attr.tokenOr(1));
-        if (Number.isFinite(n)) ship.attributes[attr.tokenOr(0)] = n;
+        if (Number.isFinite(n)) ship.attributes[attrKey] = n;
       }
       ship.category = stringStat(child, 'category');
       ship.cost = numericStat(child, 'cost');

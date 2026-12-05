@@ -117,6 +117,7 @@ function buildPlayer(): PlayerInfo {
     description: '',
     attributes: {},
     weapon: {},
+    licenses: [],
   };
   player.buyLicense(license);
 

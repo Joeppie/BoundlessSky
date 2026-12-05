@@ -86,7 +86,7 @@ describe('checkCanSell (real data)', () => {
 describe('canAddAttributes (the reference Outfit::CanAdd)', () => {
   const gun: Outfit = {
     name: 'Test Gun', category: 'Guns', cost: 0, thumbnail: '', description: '',
-    attributes: { 'gun ports': -1, 'outfit space': -5 }, weapon: {},
+    attributes: { 'gun ports': -1, 'outfit space': -5 }, weapon: {}, licenses: [],
   };
   const base = (): Map<string, number> => new Map([['gun ports', 0], ['outfit space', 100]]);
 
@@ -111,7 +111,7 @@ describe('canAddAttributes (the reference Outfit::CanAdd)', () => {
     // special case — every ship here is crewed).
     const crew: Outfit = {
       name: 'Test Crew Quarters', category: 'Systems', cost: 0, thumbnail: '',
-      description: '', attributes: { 'required crew': 1 }, weapon: {},
+      description: '', attributes: { 'required crew': 1 }, weapon: {}, licenses: [],
     };
     expect(canAddAttributes(new Map([['required crew', 1]]), crew, -1)).toBe(0);
     expect(canAddAttributes(new Map([['required crew', 2]]), crew, -1)).toBe(-1);
@@ -121,7 +121,7 @@ describe('canAddAttributes (the reference Outfit::CanAdd)', () => {
     // "shield energy" has no lower bound (the reference's MINIMUM_OVERRIDES).
     const provider: Outfit = {
       name: 'Test Shield', category: 'Systems', cost: 0, thumbnail: '',
-      description: '', attributes: { 'shield energy': 5 }, weapon: {},
+      description: '', attributes: { 'shield energy': 5 }, weapon: {}, licenses: [],
     };
     // Removing it would take shield energy to 0 — allowed, no bound.
     expect(canAddAttributes(new Map([['shield energy', 5]]), provider, -1)).toBe(-1);

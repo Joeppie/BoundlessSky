@@ -1,0 +1,149 @@
+// The cheats menu's actions — pure state mutations for testing (docs/
+// LIMITS.md: a testing tool, not reference behavior). The menu itself is
+// src/ui/CheatMenuScreen.ts; every action here is a function the tests can
+// call without a DOM.
+//
+// The reputation action writes two places, on purpose:
+//   - the live Politics (the shop screens' service gate reads it), and
+//   - the governments map's seeded `initialPlayerReputation` — the seed every
+//     future Politics is built from (the flight view constructs one per
+//     system entry, FlightScreen.ts:970), so a reputation cheat survives into
+//     the fleet logic of the next system instead of dying with the screen.
+//
+// The raiding action reports, it does not spawn: the live sky belongs to the
+// flight view (src/ui/FlightScreen.ts + Traffic.ts, owned elsewhere — no
+// public entry point reaches them from here). What it reports is the
+// reference's entry-roll arithmetic (Engine.cpp:1582-1595) computed with the
+// fleet layer's public functions, so the tester can see exactly what the next
+// system entry will roll — and a raid fires on entry once a raiding
+// government's reputation is driven below zero (the reputation action's
+// seed write is what makes that stick).
+
+import type { PlayerInfo } from './PlayerInfo';
+import { licenseRoot } from './PlayerInfo';
+import type { Ship } from './Ship';
+import type { Politics } from './Politics';
+import { PLAYER_GOVERNMENT } from './Politics';
+import type { GovernmentInfo } from '../data/GovernmentData';
+import { raidFleetsFor, raidAttraction } from './Fleets';
+import { loadSystem } from '../data/SystemData';
+import { loadFleetDefinitions } from '../data/FleetData';
+
+export type CheatAction =
+  | { kind: 'credits'; amount: number }
+  | { kind: 'reputation'; government: string; value: number }
+  | { kind: 'license'; license: string; grant: boolean }
+  | { kind: 'ship'; model: Ship; givenName: string };
+
+export interface CheatResult {
+  ok: boolean;
+  // The one-line report the menu shows (plain wording, no game flavor).
+  message: string;
+}
+
+// Apply one cheat action to the player (and, for reputation, the politics).
+// Pure with respect to everything the action does not name: credits move only
+// by `amount`, reputation only for `government`, a license only for its own
+// root, a ship only joins the fleet.
+export function applyCheat(
+  player: PlayerInfo,
+  politics: Politics,
+  action: CheatAction,
+  governments?: Map<string, GovernmentInfo>,
+): CheatResult {
+  switch (action.kind) {
+    case 'credits': {
+      // Any integer — negative amounts drain the account for testing refusals.
+      player.account.credits += action.amount;
+      return {
+        ok: true,
+        message: `Credits: ${player.account.credits.toLocaleString('en-US')}.`,
+      };
+    }
+    case 'reputation': {
+      const name = action.government.trim();
+      if (!name) return { ok: false, message: 'Name a government.' };
+      politics.setReputation(name, action.value);
+      const gov = governments?.get(name);
+      if (gov) gov.initialPlayerReputation = action.value;
+      const display = gov?.displayName ?? name;
+      return {
+        ok: true,
+        message: `Reputation with ${display} set to ${action.value}. `
+          + 'Applies now and to the fleet logic of future system entries.',
+      };
+    }
+    case 'license': {
+      // Accept the root ("Navy") or the outfit name ("Navy License") — the
+      // license is recorded under its root either way (PlayerInfo's
+      // "license: <root>" condition).
+      const typed = action.license.trim();
+      const root = typed ? (licenseRoot(typed) ?? typed) : '';
+      if (!root) return { ok: false, message: 'Name a license.' };
+      if (action.grant) {
+        player.addLicense(root);
+        return { ok: true, message: `License granted: ${root}.` };
+      }
+      player.removeLicense(root);
+      return { ok: true, message: `License revoked: ${root}.` };
+    }
+    case 'ship': {
+      if (!action.model.isValid) {
+        return { ok: false, message: 'That ship model is not in the catalog.' };
+      }
+      const owned = player.grantShip(action.model, action.givenName.trim());
+      return { ok: true, message: `Added ${owned.givenName} (${action.model.name}) to your fleet.` };
+    }
+  }
+}
+
+// The raiding-party report for the cheat menu: what the current system's raid
+// fleets will roll, under the reference's entry arithmetic (Engine.cpp:1582-
+// 1595) with the fleet layer's public functions (Fleets.ts raidFleetsFor /
+// raidAttraction). One line per raid fleet.
+export async function raidStatus(
+  player: PlayerInfo,
+  politics: Politics,
+  governments: Map<string, GovernmentInfo>,
+): Promise<string[]> {
+  const systemName = player.systemName;
+  if (!systemName) return ['No system to check — start a pilot first.'];
+  const [system, defs] = await Promise.all([
+    loadSystem(systemName, (m) => console.warn(m), () => null),
+    loadFleetDefinitions((m) => console.warn(m)),
+  ]);
+  const raids = raidFleetsFor(system.raidFleets, governments, system.government);
+  if (raids.length === 0) {
+    return [`No raiding fleets: ${systemName} and its government send none.`];
+  }
+  // The player's fleet attraction — the cargo-space sum (Ship.cpp:5822), the
+  // same formula the flight view feeds the tick (FlightScreen.ts:986-989;
+  // copied here because the live tick is private to the flight view).
+  const attraction = player.ships.reduce(
+    (sum, owned) => sum + Math.max(0, 0.4 * Math.sqrt(owned.model.cargoSpace) - 1.8),
+    0,
+  );
+  const lines: string[] = [];
+  for (const raid of raids) {
+    const def = defs.get(raid.name);
+    const govName = def?.government ?? raid.name;
+    const display = governments.get(govName)?.displayName ?? govName;
+    if (!politics.isEnemy(govName, PLAYER_GOVERNMENT)) {
+      lines.push(`${display} raiding party: no rolls — you are not its enemy.`);
+      continue;
+    }
+    const chance = raidAttraction(politics, raid, defs, attraction);
+    if (chance <= 0) {
+      lines.push(
+        `${display} raiding party: no rolls — your fleet's attraction (${attraction.toFixed(1)}) `
+        + `is outside the fleet's band (${raid.minAttraction}-${raid.maxAttraction}).`,
+      );
+      continue;
+    }
+    lines.push(
+      `${display} raiding party: attraction ${chance.toFixed(3)} per roll, `
+      + 'rolled ten times on each system entry.',
+    );
+  }
+  return lines;
+}

@@ -31,6 +31,12 @@ export interface Planet {
   // The planet's government override (empty = the planet follows its system's
   // government, the reference's Planet::GetGovernment).
   government: string;
+  // The reputation the player needs with the planet's government to land and
+  // use its services (the "required reputation" line in map planets.txt; the
+  // reference's Planet::RequiredReputation, Planet.cpp:640-643 — default 0,
+  // Planet.h:202). Politics::CanUseServices / CanLand read it
+  // (Politics.cpp:191, 216); docs/LIMITS.md records what gates on it here.
+  requiredReputation: number;
   // Inhabited in the reference's sense (Planet::IsInhabited: it has services —
   // a spaceport, shipyard or outfitter — rather than the "uninhabited"
   // attribute). Fleet entry and landing selection keys off this.
@@ -51,6 +57,7 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     shipyards: [],
     outfitters: [],
     government: '',
+    requiredReputation: 0,
     inhabited: false,
   };
 
@@ -75,6 +82,11 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
       planet.inhabited = true;
     } else if (key === 'government') {
       planet.government = child.tokenOr(1);
+    } else if (key === 'required reputation') {
+      // The reference reads it as a double (Planet.cpp:278-279); values run
+      // from -1000 to 500 in map planets.txt.
+      const n = Number(child.tokenOr(1));
+      if (Number.isFinite(n)) planet.requiredReputation = n;
     } else if (key === 'spaceport' || key === 'security' || key === 'tribute' || key === 'to' || key === 'display name') {
       // The spaceport description itself is not shown by the planet menu; its
       // presence still marks the planet as having services (see below).

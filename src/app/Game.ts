@@ -21,6 +21,7 @@ import { FlightScreen, type LandableTarget } from '../ui/FlightScreen';
 import { CornerHud } from '../ui/CornerHud';
 import { PlayerInfoScreen } from '../ui/PlayerInfoScreen';
 import { OutfitterScreen } from '../ui/OutfitterScreen';
+import { CheatMenuScreen } from '../ui/CheatMenuScreen';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
 import { loadPlanet } from '../data/PlanetData';
@@ -35,6 +36,10 @@ import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
 import type { SystemPlanet } from '../game/System';
 import { loadOutfitterStock, loadOutfitCatalog } from '../data/OutfitterData';
+import { loadShipCatalog } from '../data/FleetData';
+import { loadGovernments } from '../data/GovernmentData';
+import type { GovernmentInfo } from '../data/GovernmentData';
+import { Politics } from '../game/Politics';
 import { loadIntroMission, INTRO_MISSION_NAME } from '../data/MissionData';
 import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
@@ -67,6 +72,12 @@ export class Game {
   private player = new PlayerInfo();
   private starting = false;
   private cornerHud: CornerHud;
+  // The player's politics — lazily loaded (governments.txt) and memoized; the
+  // service gate and the cheats menu share the one instance.
+  private politicsPromise: Promise<Politics> | null = null;
+  // The cheats menu (F2 — a testing tool, docs/LIMITS.md): created on first
+  // open, lives on the body beside the corner HUD, never replaces a screen.
+  private cheatMenu: CheatMenuScreen | null = null;
   // Where the player was — the menu's Save writes this into the blob and Load
   // resumes the game there (the reference resumes the saved game in the state
   // it was saved in). Updated at the two places the player can be: the planet
@@ -162,12 +173,13 @@ export class Game {
 
   // The shipyard over the planet menu for a pilot with no ships — the
   // reference pushes the ShipyardPanel on top of the planet panel at game
-  // start (StartConditionsPanel.cpp:266-273).
+  // start (StartConditionsPanel.cpp:266-273). It opens through the same
+  // service gate as every other shipyard opening.
   private openShipyardOverPlanet(): void {
     loadPlanet(this.player.planetName || 'New Boston', this.player.conditions, (m) => console.warn(m))
       .then((planet) => {
         if (!this.player.isLoaded()) return;
-        this.showScreen(this.shipyardScreen(planet));
+        void this.openShipyard(planet);
       })
       .catch((err) => console.warn('shipyard stock failed to load', err));
   }
@@ -190,8 +202,12 @@ export class Game {
         this.player.conditions,
         (m) => console.warn(m),
       ),
-      onShipyard: (planet) => this.showScreen(this.shipyardScreen(planet)),
-      onOutfitter: (planet) => this.showScreen(this.outfitterScreen(planet)),
+      // The shops open through the reference's service gate
+      // (Politics::CanUseServices — docs/LIMITS.md): a planet whose government
+      // does not allow the player's reputation to use its services opens the
+      // shop on a labeled refusal status instead of the stock.
+      onShipyard: (planet) => { void this.openShipyard(planet); },
+      onOutfitter: (planet) => { void this.openOutfitter(planet); },
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
       // Depart launches from the planet — the reference's TakeOff plays
       // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
@@ -201,6 +217,74 @@ export class Game {
         this.showScreen(this.flightScreen());
       },
     });
+  }
+
+  // --- purchase / service availability ---------------------------------------
+
+  // The player's politics — the reference's GameData politics (the player's
+  // government and every reputation seeded from governments.txt,
+  // GameData.cpp:193 area). Loaded lazily and memoized; a failed attempt does
+  // not poison later ones.
+  private ensurePolitics(): Promise<Politics> {
+    if (!this.politicsPromise) {
+      const promise = loadGovernments((m) => console.warn(m))
+        .then(governments => new Politics(governments));
+      promise.catch(() => { if (this.politicsPromise === promise) this.politicsPromise = null; });
+      this.politicsPromise = promise;
+    }
+    return this.politicsPromise;
+  }
+
+  private ensureGovernments(): Promise<Map<string, GovernmentInfo>> {
+    // loadGovernments is itself memoized — the same map the politics seeds
+    // from, so a reputation cheat's seed write lands in the one source.
+    return loadGovernments((m) => console.warn(m));
+  }
+
+  // The planet's government: its own override, else its system's (the
+  // reference's Planet::GetGovernment, Planet.cpp:632-635).
+  private async planetGovernment(planet: Planet): Promise<string> {
+    if (planet.government) return planet.government;
+    try {
+      const universe = await loadUniverse((m) => console.warn(m));
+      return universe.get(this.player.systemName)?.government ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  // The reference's service gate (PlanetPanel.cpp:212-235, 305-316): the
+  // shipyard and outfitter are available only when the player's reputation
+  // with the planet's government meets the planet's required reputation
+  // (Politics::CanUseServices, Politics.cpp:205-217 — bribery and domination
+  // not modeled, docs/LIMITS.md). The reference hides the buttons when the
+  // check fails and shows no message; this UI has no dialog for it, so the
+  // shop opens on a labeled status line instead (docs/LIMITS.md). Returns the
+  // status text, or null when the services are available. A data failure fails
+  // open — a fetch problem must not lock the player out of a shop.
+  private async serviceAccessDenied(planet: Planet): Promise<string | null> {
+    try {
+      const politics = await this.ensurePolitics();
+      const government = await this.planetGovernment(planet);
+      if (politics.canUseServices(government, planet.requiredReputation)) return null;
+      const rep = politics.reputation(government);
+      const govName = government ? politics.displayName(government) : 'the local government';
+      return `The ${govName} does not allow you to use this planet's services. `
+        + `You need a reputation of ${planet.requiredReputation} or better with them; yours is ${rep}.`;
+    } catch (err) {
+      console.warn('service access check failed — opening the shop', err);
+      return null;
+    }
+  }
+
+  private async openShipyard(planet: Planet): Promise<void> {
+    const denied = await this.serviceAccessDenied(planet);
+    this.showScreen(this.shipyardScreen(planet, denied));
+  }
+
+  private async openOutfitter(planet: Planet): Promise<void> {
+    const denied = await this.serviceAccessDenied(planet);
+    this.showScreen(this.outfitterScreen(planet, denied));
   }
 
   // The flight view — the system the player is in, with the reference's
@@ -406,13 +490,14 @@ export class Game {
       (i.outfit.attributes['hyperdrive'] ?? 0) > 0 || (i.outfit.attributes['jump drive'] ?? 0) > 0);
   }
 
-  private outfitterScreen(planet: Planet): OutfitterScreen {
+  private outfitterScreen(planet: Planet, accessDenied: string | null = null): OutfitterScreen {
     return new OutfitterScreen({
       audio: this.audio,
       player: this.player,
       planet: planet,
       loadStock: () => loadOutfitterStock(planet.outfitters, (m) => console.warn(m)),
       loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
+      accessDenied: accessDenied,
       onPurchase: () => this.refreshHud(),
       onBack: () => this.showScreen(this.planetMenuScreen()),
     });
@@ -427,15 +512,20 @@ export class Game {
     });
   }
 
-  private shipyardScreen(planet: Planet): ShipyardScreen {
+  private shipyardScreen(planet: Planet, accessDenied: string | null = null): ShipyardScreen {
     // The stock loads lazily; the screen renders it when the promise resolves.
     // Every call fetches fresh so the screen's Retry button re-runs a real load.
+    // The outfitter stock rides along for the LicenseCost availability test
+    // (ShopPanel.cpp:749-757): a required license is buyable only when its
+    // "<name> License" outfit is in the planet's outfitters.
     return new ShipyardScreen({
       audio: this.audio,
       player: this.player,
       planet: planet,
       loadStock: () => loadShipyards(planet.shipyards, (m) => console.warn(m)),
       loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
+      loadOutfitterStock: () => loadOutfitterStock(planet.outfitters, (m) => console.warn(m)),
+      accessDenied: accessDenied,
       onBuy: (model, givenName) => this.afterBuy(model, givenName),
       onFleetChanged: () => this.refreshHud(),
       onLeave: () => this.enterPlanetMenu(),
@@ -643,7 +733,37 @@ export class Game {
 
   // --- global keyboard routing ─────────────────────────────────────────────
 
+  // The cheats menu — a testing overlay (docs/LIMITS.md: a testing tool, not
+  // reference behavior), toggled with F2 from any screen. F2 collides with no
+  // screen's keys (FlightScreen: m/Escape/j/l/t/h/r/x/z/+/-/wasd/arrows;
+  // MenuScreen: Enter/s/l/q; the planet menu: i/s/o/d/r; the shops:
+  // b/s/arrows/Enter/Escape/L). The overlay lives on the body beside the
+  // corner HUD, so the game keeps running behind it.
+  private toggleCheatMenu(): void {
+    if (!this.cheatMenu) {
+      this.cheatMenu = new CheatMenuScreen({
+        audio: this.audio,
+        player: this.player,
+        ensurePolitics: () => this.ensurePolitics(),
+        ensureGovernments: () => this.ensureGovernments(),
+        loadShips: () => loadShipCatalog((m) => console.warn(m)),
+      });
+      document.body.appendChild(this.cheatMenu.element);
+    }
+    if (this.cheatMenu.isOpen()) this.cheatMenu.close();
+    else this.cheatMenu.open();
+    this.audio.play('normal');
+  }
+
   handleGlobalKey(event: KeyboardEvent): void {
+    // The cheats menu takes the keyboard while it is open, over every screen:
+    // no screen underneath hears a key typed into one of its fields.
+    if (event.key === 'F2') {
+      event.preventDefault();
+      this.toggleCheatMenu();
+      return;
+    }
+    if (this.cheatMenu?.isOpen() && this.cheatMenu.handleKey(event)) return;
     if (this.screen && this.screen.handleKey(event)) return;
   }
 }

@@ -232,8 +232,10 @@ orbital positions, animated asteroids.
 - **No cargo or planetary storage** — an outfit leaves a ship only by being sold; there
   is no "Sell Hull" / Uninstall-to-storage move, no quantity steppers, and planets do
   not reprice stock over time (stock sells at full price).
-- **Licenses are recorded but inert** — buying a license records it (the reference's
-  `license: <root>` condition) but nothing gates on it yet.
+- **Licenses gate purchases** — buying a license records it (the reference's
+  `license: <root>` condition), and the purchase gating below reads it: a ship or
+  outfit whose licenses cannot be obtained here is refused, with the reference's
+  messages verbatim.
 - **Linked outfits absent** — weapon-ammo auto-management is not modeled; installing
   ammunition fires the reference's "ammunition for a weapon" check instead.
 - **Stock is read live from map planets.txt** — the shops a planet carries are the
@@ -246,6 +248,46 @@ orbital positions, animated asteroids.
 - **Unimplemented panels are hidden** — Spaceport, Bank, Trading, Job Board, Hire
   Crew, Rename, Logbook, Missions, and the rest of the reference's planet panel
   are not implemented and are omitted rather than faked.
+
+## Purchase and service gating
+
+- **License gating is the reference's** — a ship or outfit whose licenses cannot be
+  obtained here is refused with the reference's messages verbatim
+  (`ShipyardPanel.cpp:342-344`, `OutfitterPanel.cpp:522-531`; `Licenses.ts`
+  `licenseCost` is `ShopPanel::LicenseCost`, `ShopPanel.cpp:738-761`); buyable
+  licenses join the price and are paid with the purchase, recorded as the
+  `license: <root>` condition. What the data shows at the pin: every license a
+  human ship requires (Navy, Navy Auxiliary, Navy Cruiser, Navy Carrier, Militia,
+  City-Ship) has a zero-cost, mission-granted license outfit, so those ships are
+  refused at the shipyard unless the license is already held; no human outfit
+  requires a license; "Pilot's License" (120000 credits, human/outfits.txt:558-564)
+  is the only buyable one and no human ship or outfit requires it.
+- **Services are reputation-gated** — the shipyard and outfitter check
+  `Politics::CanUseServices` (`Politics.cpp:205-217`): the player's reputation with
+  the planet's government (its own override, else its system's — `Planet.cpp:632-635`)
+  against the planet's `required reputation` (`map planets.txt`; default 0,
+  `Planet.h:202`). The reference hides the shop buttons when the check fails and
+  shows no message (`PlanetPanel.cpp:212-235, 305-316`); this UI has no dialog for
+  it, so the shop opens on a labeled status line instead — the one labeled deviation
+  on this path.
+- **No landing clearance** — the reference's `Planet::CanLand` also checks the
+  required reputation (`Politics.cpp:180-192`), but landing is not gated here. The
+  data shows a reputation-0 player would be locked out of ordinary planets: 37
+  planets in `map planets.txt` require reputation 1 and many governments seed the
+  player at 0 or 1 (planets of a reputation-1 government that require 2 are closed
+  to a fresh pilot), and the landing decision lives in the flight view, which this
+  milestone does not touch. Every named planet with a loadable spec stays landable
+  (the flight-view entry above, unchanged).
+- **No bribes, no domination** — the reference's bribery (`BribePlanet`) and
+  domination (`DominatePlanet`) overrides of the service and landing checks
+  (`Politics.cpp:198-242`) are not modeled; reputation is the only gate.
+- **The cheats menu (F2) is a testing tool** — `src/ui/CheatMenuScreen.ts`: add
+  credits, set reputation with any government (it writes the live politics and the
+  governments seed, so the fleet logic of future system entries inherits it), grant
+  or revoke a license, add a ship of any catalog model, and report what the current
+  system's raiding fleets will roll. The raid action reports rather than spawns: the
+  live sky belongs to the flight view, which has no public entry point from the app
+  root. Nothing here is reference behavior.
 
 ## The ship (milestone model)
 

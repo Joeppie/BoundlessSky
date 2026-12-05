@@ -314,6 +314,7 @@ describe('PlayerInfo', () => {
       description: '',
       attributes: {},
       weapon: {},
+      licenses: [],
     };
     expect(player.conditions.has('license: Navy')).toBe(false);
     expect(player.buyLicense(license)).toBe(true);

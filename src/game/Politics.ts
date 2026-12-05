@@ -69,4 +69,19 @@ export class Politics {
     }
     return this.attitudeToward(a, b) < 0 || this.attitudeToward(b, a) < 0;
   }
+
+  // The reference's CanUseServices (Politics.cpp:205-217), minus bribery and
+  // domination (not modeled — docs/LIMITS.md): the planet's services are
+  // available when the player's reputation with the planet's government meets
+  // the planet's required reputation. The planet panel gates the shipyard and
+  // outfitter on it (PlanetPanel.cpp:212-235, 305-316).
+  canUseServices(government: string, requiredReputation: number): boolean {
+    return this.reputation(government) >= requiredReputation;
+  }
+
+  // The government's display name (its own name when unset —
+  // Government::DisplayName, Government.cpp).
+  displayName(government: string): string {
+    return this.governments.get(government)?.displayName ?? government;
+  }
 }

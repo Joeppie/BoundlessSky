@@ -11,6 +11,19 @@
 // elsewhere", so selling needs no stock). The install/sell checks are the
 // reference's (src/game/OutfitShop.ts), messages included.
 //
+// License gating is the reference's (CanMoveOutfit Shop → Ship,
+// OutfitterPanel.cpp:512-531, over ShopPanel::LicenseCost:738-761): the
+// outfit's own price first, then the license cost, then license availability,
+// then the install check — the refusal messages verbatim; the licenses are
+// paid and recorded before the outfit itself (DoMoveOutfit:737-743).
+//
+// The services-closed state (accessDenied) is the reference's
+// Politics::CanUseServices gate (PlanetPanel.cpp:212-235, 305-316): the
+// reference hides the outfitter button when the planet's government does not
+// allow the player's reputation to use its services and shows no message; this
+// UI has no dialog for it, so the screen opens on a labeled status line
+// instead (docs/LIMITS.md).
+//
 // Not modeled (Milestone 3+): cargo and planetary storage — the reference's
 // Cargo/Storage/Uninstall/Install moves. Without storage an outfit leaves a
 // ship only by being sold; there is no uninstall-without-a-sale.
@@ -24,6 +37,7 @@ import type { Planet } from '../game/Planet';
 import type { OwnedShip } from '../game/PlayerInfo';
 import { resolveOwnedOutfits, type InstalledOutfit } from '../game/ShipInfo';
 import { checkCanBuyAndInstall, checkCanSell, creditString } from '../game/OutfitShop';
+import { licenseCost, OUTFIT_LICENSE_REFUSAL, outfitLicenseMoneyMessage } from '../game/Licenses';
 
 export interface OutfitterScreenOptions {
   audio: Audio;
@@ -36,6 +50,10 @@ export interface OutfitterScreenOptions {
   // The outfit catalog (memoized) — installed outfits are resolved and priced
   // from it.
   loadCatalog: () => Promise<Map<string, Outfit>>;
+  // Set when the planet's services are closed to the player (the reference's
+  // Politics::CanUseServices gate — docs/LIMITS.md): the screen opens on the
+  // refusal status line instead of the stock.
+  accessDenied?: string | null;
   // After a purchase or a sale — the corner HUD follows the credits.
   onPurchase?: () => void;
   onBack: () => void;
@@ -48,6 +66,7 @@ export class OutfitterScreen {
   private planet: Planet;
   private loadStock: () => Promise<Map<string, Outfit[]>>;
   private loadCatalog: () => Promise<Map<string, Outfit>>;
+  private accessDenied: string | null;
   private onPurchase: (() => void) | undefined;
   private onBack: () => void;
 
@@ -77,6 +96,7 @@ export class OutfitterScreen {
     this.planet = options.planet;
     this.loadStock = options.loadStock;
     this.loadCatalog = options.loadCatalog;
+    this.accessDenied = options.accessDenied ?? null;
     this.onPurchase = options.onPurchase;
     this.onBack = options.onBack;
 
@@ -117,7 +137,24 @@ export class OutfitterScreen {
     inner.append(headerRow, body);
     this.element.appendChild(inner);
 
-    this.load();
+    // The services-closed state (the reference's CanUseServices gate hides the
+    // button; here the screen opens on a labeled status line — docs/LIMITS.md)
+    // skips the stock load entirely.
+    if (this.accessDenied) this.renderDenied();
+    else this.load();
+  }
+
+  // The services-closed state: one labeled status line, no stock. The Back
+  // button and Escape act (handleKey).
+  private renderDenied(): void {
+    this.loading = false;
+    this.listEl.innerHTML = '';
+    const denied = document.createElement('div');
+    denied.className = 'outfitter-denied';
+    denied.textContent = this.accessDenied ?? '';
+    this.listEl.appendChild(denied);
+    this.detailEl.innerHTML = '';
+    this.shipsEl.innerHTML = '';
   }
 
   // (Re)load the stock and the catalog from scratch.
@@ -195,7 +232,29 @@ export class OutfitterScreen {
     return false;
   }
 
+  // The reference's LicenseCost for an outfit (ShopPanel.cpp:738-761): the
+  // credits its licenses add to the price, or -1 when a required license
+  // cannot be obtained here (the buy is refused). 0 when the outfit needs no
+  // licenses. The availability test reads this screen's own stock — the
+  // planet's outfitters, the same source the reference reads
+  // (player.GetPlanet()->OutfitterStock()).
+  private outfitLicenseCost(outfit: Outfit): number {
+    if (outfit.licenses.length === 0 || !this.catalog) return 0;
+    const planetStock = new Set<string>();
+    for (const list of this.stock?.values() ?? []) {
+      for (const o of list) planetStock.add(o.name);
+    }
+    return licenseCost(outfit.licenses, {
+      hasLicense: (name) => this.player.hasLicense(name),
+      catalog: this.catalog,
+      planetStock,
+    });
+  }
+
   private render(): void {
+    // The services-closed state renders once (renderDenied) and never loads.
+    if (this.accessDenied) return;
+
     if (this.loading || !this.stock || !this.catalog) {
       this.listEl.innerHTML = '';
       const status = document.createElement('div');
@@ -356,9 +415,25 @@ export class OutfitterScreen {
         reason = 'No ship selected.';
       } else {
         buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${outfit.cost.toLocaleString('en-US')} credits`;
-        const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, this.player.account.credits);
-        disabled = !check.ok;
-        reason = check.ok ? null : check.errors.join('\n');
+        // The reference's check order (CanMoveOutfit Shop → Ship,
+        // OutfitterPanel.cpp:512-531): the outfit's own price, then the
+        // license cost, then license availability, then the install check.
+        const credits = this.player.account.credits;
+        const licCost = this.outfitLicenseCost(outfit);
+        if (outfit.cost > credits) {
+          disabled = true;
+          reason = `You don't have enough money to buy this outfit. You need a further ${creditString(outfit.cost - credits)}.`;
+        } else if (licCost >= 0 && outfit.cost + licCost > credits) {
+          disabled = true;
+          reason = outfitLicenseMoneyMessage(outfit.cost, licCost, credits);
+        } else if (licCost < 0) {
+          disabled = true;
+          reason = OUTFIT_LICENSE_REFUSAL;
+        } else {
+          const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, credits);
+          disabled = !check.ok;
+          reason = check.ok ? null : check.errors.join('\n');
+        }
       }
 
       buy.disabled = disabled;
@@ -547,9 +622,40 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, this.player.account.credits);
+    // The reference's check order (CanMoveOutfit Shop → Ship,
+    // OutfitterPanel.cpp:512-531): the outfit's own price, then the license
+    // cost, then license availability — then the install check.
+    const credits = this.player.account.credits;
+    const licCost = this.outfitLicenseCost(outfit);
+    if (outfit.cost > credits) {
+      this.status = `You don't have enough money to buy this outfit. You need a further ${creditString(outfit.cost - credits)}.`;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    if (licCost >= 0 && outfit.cost + licCost > credits) {
+      this.status = outfitLicenseMoneyMessage(outfit.cost, licCost, credits);
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    if (licCost < 0) {
+      this.status = OUTFIT_LICENSE_REFUSAL;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, credits);
     if (!check.ok) {
       this.status = check.errors.join('\n');
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    // The reference's license step (DoMoveOutfit, OutfitterPanel.cpp:737-743):
+    // the licenses are paid and recorded before the outfit itself.
+    if (licCost > 0 && !this.player.buyLicenses(outfit.licenses, licCost)) {
+      this.status = outfitLicenseMoneyMessage(outfit.cost, licCost, this.player.account.credits);
       this.audio.play('failure');
       this.render();
       return;
@@ -609,6 +715,15 @@ export class OutfitterScreen {
   // --- keyboard + lifecycle ──────────────────────────────────────────────
 
   handleKey(event: KeyboardEvent): boolean {
+    if (this.accessDenied) {
+      // The services-closed state acts on the back key only.
+      if (event.key === 'Escape') {
+        this.audio.play('normal');
+        this.onBack();
+        return true;
+      }
+      return false;
+    }
     if (event.key === 'Escape') {
       this.audio.play('normal');
       this.onBack();

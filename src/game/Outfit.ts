@@ -20,6 +20,12 @@ export interface Outfit {
   // Weapon attributes ("velocity", "inaccuracy", "shield damage", ...), for the
   // weapon outfits only.
   weapon: Record<string, number>;
+  // The licenses required to buy this outfit — the reference's "licenses" key
+  // (Outfit.cpp:385-396): inline values after the key and/or an indented list.
+  // ShopPanel::LicenseCost (ShopPanel.cpp:738-761) gates the outfitter's buy
+  // on them. (No human-faction outfit requires one at the pin — the avgi and
+  // coalition files do; the parse is the reference's regardless.)
+  licenses: string[];
 }
 
 // Pure parse: read an outfit node into an Outfit. Exported so tests can feed
@@ -33,6 +39,7 @@ export function parseOutfit(node: DataNode, onWarn?: (message: string) => void):
     description: '',
     attributes: {},
     weapon: {},
+    licenses: [],
   };
 
   for (const child of node.children) {
@@ -58,6 +65,12 @@ export function parseOutfit(node: DataNode, onWarn?: (message: string) => void):
         const n = Number(wChild.tokenOr(1));
         if (Number.isFinite(n)) outfit.weapon[wk] = n;
       }
+    } else if (key === 'licenses') {
+      // Inline values after the key, then the indented list — the reference's
+      // Outfit license parsing (Outfit.cpp:385-396). Dedupe, like
+      // Outfit::AddLicense (Outfit.cpp:887-893).
+      for (let i = 1; i < child.getSize(); ++i) addLicenseName(outfit.licenses, child.token(i));
+      for (const grand of child.children) addLicenseName(outfit.licenses, grand.tokenOr(0));
     } else if (child.getSize() >= 2) {
       // Top-level numeric attribute — e.g. "mass" 5. Non-numeric children
       // (sprite/sound references, sub-blocks) are skipped.
@@ -80,6 +93,12 @@ export function parseOutfits(root: DataNode, onWarn?: (message: string) => void)
     if (node.tokenOr(0) === 'outfit') outfits.push(parseOutfit(node, onWarn));
   }
   return outfits;
+}
+
+// One license name onto the list, deduped — the reference's Outfit::
+// AddLicense (Outfit.cpp:887-893).
+function addLicenseName(list: string[], name: string): void {
+  if (name && !list.includes(name)) list.push(name);
 }
 
 // --- installation feasibility (the reference's Outfit::CanAdd) --------------

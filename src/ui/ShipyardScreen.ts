@@ -11,10 +11,22 @@
 // The reference has no guard against selling the flagship or the last ship —
 // neither do we; the confirmation dialog is the guard against misclicks.
 //
-// Milestone-scoped: no quantity stepper, no licenses, no "Sell Hull" (the
-// reference stores a sold ship's outfits in planetary storage; there is no
-// storage here, so a sold ship always sells with its outfits — the reference's
-// plain "Sell").
+// License gating is the reference's (ShipyardPanel::CanDoBuyButton:333-372,
+// BuyShip:474-483 over ShopPanel::LicenseCost:738-761): a ship whose licenses
+// cannot be obtained here is refused with the reference's message verbatim;
+// buyable licenses join the price and are paid with the purchase (the name
+// panel carries the reference's note). docs/LIMITS.md records what is absent.
+//
+// The services-closed state (accessDenied) is the reference's
+// Politics::CanUseServices gate (PlanetPanel.cpp:212-235, 305-316): the
+// reference hides the shipyard button when the planet's government does not
+// allow the player's reputation to use its services and shows no message; this
+// UI has no dialog for it, so the screen opens on a labeled status line
+// instead (docs/LIMITS.md).
+//
+// Milestone-scoped: no quantity stepper, no "Sell Hull" (the reference stores
+// a sold ship's outfits in planetary storage; there is no storage here, so a
+// sold ship always sells with its outfits — the reference's plain "Sell").
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -23,6 +35,12 @@ import type { Ship } from '../game/Ship';
 import type { Outfit } from '../game/Outfit';
 import type { Planet } from '../game/Planet';
 import type { Shipyard } from '../data/ShipyardData';
+import {
+  licenseCost,
+  SHIP_LICENSE_REFUSAL,
+  shipLicenseNote,
+  shipLicenseTippingPointMessage,
+} from '../game/Licenses';
 
 export interface ShipyardScreenOptions {
   audio: Audio;
@@ -35,6 +53,16 @@ export interface ShipyardScreenOptions {
   // The outfit catalog — a sold ship's outfits are priced from it (the
   // reference's FleetDepreciation values outfits by their live cost).
   loadCatalog: () => Promise<Map<string, Outfit>>;
+  // The landing planet's outfitter stock — the reference's LicenseCost
+  // availability test reads it (ShopPanel.cpp:749-757): a required license is
+  // buyable only when its "<name> License" outfit is in the planet's
+  // outfitters. Absent (or failing) → no stock here → every license-requiring
+  // ship is refused, the reference's behavior for a port without an outfitter.
+  loadOutfitterStock?: () => Promise<Map<string, Outfit[]>>;
+  // Set when the planet's services are closed to the player (the reference's
+  // Politics::CanUseServices gate — docs/LIMITS.md): the screen opens on the
+  // refusal status line instead of the stock.
+  accessDenied?: string | null;
   onBuy: (model: Ship, givenName: string) => void;
   // After any fleet change (buy or sell) — the corner HUD follows the fleet.
   onFleetChanged?: () => void;
@@ -50,8 +78,13 @@ export class ShipyardScreen {
   private planet: Planet;
   private loadStock: () => Promise<Shipyard>;
   private loadCatalog: () => Promise<Map<string, Outfit>>;
+  private loadOutfitterStock: (() => Promise<Map<string, Outfit[]>>) | undefined;
+  private accessDenied: string | null;
   private stock: Shipyard | null = null;
   private catalog: Map<string, Outfit> | null = null;
+  // The landing planet's outfitter stock, by outfit name — the LicenseCost
+  // availability test (ShopPanel.cpp:749-757).
+  private licenseStock: Set<string> = new Set();
   private onBuy: (model: Ship, givenName: string) => void;
   private onFleetChanged: (() => void) | undefined;
   private onLeave: () => void;
@@ -76,6 +109,7 @@ export class ShipyardScreen {
   private sellModeButton: HTMLButtonElement;
   private namePanel: HTMLElement;
   private nameInput: HTMLInputElement;
+  private nameHintEl: HTMLElement;
   private nameErrorEl: HTMLElement;
   private confirmPanel: HTMLElement;
   private confirmTextEl: HTMLElement;
@@ -87,6 +121,8 @@ export class ShipyardScreen {
     this.planet = options.planet;
     this.loadStock = options.loadStock;
     this.loadCatalog = options.loadCatalog;
+    this.loadOutfitterStock = options.loadOutfitterStock;
+    this.accessDenied = options.accessDenied ?? null;
     this.onBuy = options.onBuy;
     this.onFleetChanged = options.onFleetChanged;
     this.onLeave = options.onLeave;
@@ -142,9 +178,9 @@ export class ShipyardScreen {
     const nameKicker = document.createElement('div');
     nameKicker.className = 'shipyard-name-kicker';
     nameKicker.textContent = 'Name your ship';
-    const nameHint = document.createElement('div');
-    nameHint.className = 'shipyard-name-hint';
-    nameHint.textContent = 'Leave blank for a default name';
+    this.nameHintEl = document.createElement('div');
+    this.nameHintEl.className = 'shipyard-name-hint';
+    this.nameHintEl.textContent = 'Leave blank for a default name';
     this.nameInput = document.createElement('input');
     this.nameInput.className = 'shipyard-name-input';
     this.nameInput.autocomplete = 'off';
@@ -182,7 +218,7 @@ export class ShipyardScreen {
     const nameActions = document.createElement('div');
     nameActions.className = 'shipyard-name-actions';
     nameActions.append(confirmButton, cancelButton);
-    this.namePanel.append(nameKicker, nameHint, this.nameInput, this.nameErrorEl, nameActions);
+    this.namePanel.append(nameKicker, this.nameHintEl, this.nameInput, this.nameErrorEl, nameActions);
 
     // The sell confirmation — the reference's dialog: "Sell the {name} for
     // {credits}?" with OK / Cancel (DialogPanel::CallFunctionIfOk; a
@@ -233,24 +269,64 @@ export class ShipyardScreen {
     inner.append(header, this.modesEl, this.listEl, this.detailEl, this.namePanel, this.confirmPanel, footer);
     this.element.appendChild(inner);
 
-    // The stock loads lazily; render the skeleton first, then resolve it.
-    this.startLoad();
+    // The stock loads lazily; render the skeleton first, then resolve it. The
+    // services-closed state (the reference's CanUseServices gate — the
+    // reference hides the button; here the screen opens on a labeled status
+    // line, docs/LIMITS.md) skips the load entirely.
+    if (this.accessDenied) this.renderDenied();
+    else this.startLoad();
   }
 
-  // (Re)load the stock and the outfit catalog from scratch. A failure renders
-  // an error state with a Retry button — never a silent "Loading…" that never
-  // resolves. The catalog prices a sold ship's outfits (the reference's
-  // FleetDepreciation values them by their live cost).
+  // The services-closed state: one labeled status line, no stock, the buy
+  // button inert. Only the leave keys act (handleKey).
+  private renderDenied(): void {
+    this.loading = false;
+    // The Buy/Sell toggle has nothing to act on here.
+    this.buyModeButton.style.display = 'none';
+    this.sellModeButton.style.display = 'none';
+    this.listEl.innerHTML = '';
+    const denied = document.createElement('div');
+    denied.className = 'shipyard-denied';
+    denied.textContent = this.accessDenied ?? '';
+    this.listEl.appendChild(denied);
+    this.detailEl.innerHTML = '';
+    this.buyButton.textContent = 'Unavailable';
+    this.buyButton.disabled = true;
+    this.buyButton.classList.add('is-disabled');
+    this.namePanel.style.display = 'none';
+    this.confirmPanel.style.display = 'none';
+  }
+
+  // (Re)load the stock, the outfit catalog and the planet's outfitter stock
+  // from scratch. A failure renders an error state with a Retry button — never
+  // a silent "Loading…" that never resolves. The catalog prices a sold ship's
+  // outfits (the reference's FleetDepreciation values them by their live cost);
+  // the outfitter stock is the LicenseCost availability test (ShopPanel.cpp:
+  // 749-757).
   private startLoad(): void {
     if (this.destroyed) return;
     this.loading = true;
     this.failure = null;
     this.render();
-    Promise.all([this.loadStock(), this.loadCatalog()])
-      .then(([stock, catalog]) => {
+    // A planet whose outfitters cannot be resolved sells no licenses here —
+    // the reference's port without an outfitter (ShopPanel.cpp:756 refuses the
+    // purchase), so a failed outfitter-stock load degrades to an empty set
+    // with a warning rather than breaking the shipyard.
+    const outfitterStock = this.loadOutfitterStock
+      ? this.loadOutfitterStock().catch((err) => {
+          console.warn('shipyard: outfitter stock failed to load — licenses unavailable here', err);
+          return new Map<string, Outfit[]>();
+        })
+      : Promise.resolve(new Map<string, Outfit[]>());
+    Promise.all([this.loadStock(), this.loadCatalog(), outfitterStock])
+      .then(([stock, catalog, outfitterByCategory]) => {
         if (this.destroyed) return;
         this.stock = stock;
         this.catalog = catalog;
+        this.licenseStock = new Set();
+        for (const list of outfitterByCategory.values()) {
+          for (const outfit of list) this.licenseStock.add(outfit.name);
+        }
         this.loading = false;
         this.render();
       })
@@ -261,6 +337,19 @@ export class ShipyardScreen {
         this.loading = false;
         this.render();
       });
+  }
+
+  // The reference's LicenseCost for a ship (ShopPanel.cpp:738-761 via
+  // ShipyardPanel.cpp:341): the credits its licenses add to the price, or -1
+  // when a required license cannot be obtained here (the buy is refused). 0
+  // when the ship needs no licenses.
+  private shipLicenseCost(ship: Ship): number {
+    if (ship.licenses.length === 0 || !this.catalog) return 0;
+    return licenseCost(ship.licenses, {
+      hasLicense: (name) => this.player.hasLicense(name),
+      catalog: this.catalog,
+      planetStock: this.licenseStock,
+    });
   }
 
   private renderCredits(): void {
@@ -294,6 +383,9 @@ export class ShipyardScreen {
   }
 
   private render(): void {
+    // The services-closed state renders once (renderDenied) and never loads.
+    if (this.accessDenied) return;
+
     // The mode toggle state.
     this.buyModeButton.classList.toggle('is-active', this.mode === 'buy');
     this.sellModeButton.classList.toggle('is-active', this.mode === 'sell');
@@ -333,6 +425,13 @@ export class ShipyardScreen {
     this.namePanel.style.display = this.naming ? '' : 'none';
     if (this.naming) {
       this.nameInput.value = this.nameInputValue;
+      // The reference's license note (ShipyardPanel.cpp:385-388) when the
+      // licenses join the price; the plain hint otherwise.
+      const ship = this.stock ? this.current() : null;
+      const licCost = ship ? this.shipLicenseCost(ship) : 0;
+      this.nameHintEl.textContent = (licCost > 0 && ship)
+        ? shipLicenseNote(licCost, ship.name)
+        : 'Leave blank for a default name';
       this.nameErrorEl.style.display = this.failure ? '' : 'none';
       this.nameErrorEl.textContent = this.failure ?? '';
       requestAnimationFrame(() => this.nameInput.focus());
@@ -384,33 +483,46 @@ export class ShipyardScreen {
       const cost = this.player.shipCost(ship, this.catalog!);
       price.textContent = `${cost.toLocaleString('en-US')} credits`;
       if (!this.player.canAffordShip(ship, this.catalog!)) price.classList.add('is-unaffordable');
+      // A ship whose licenses cannot be obtained here is refused on buy (the
+      // reference's CanDoBuyButton, ShipyardPanel.cpp:340-344) — marked so the
+      // list says so before the selection does.
+      if (this.shipLicenseCost(ship) < 0) price.textContent += ' — license required';
 
       card.append(nameRow, stats, price);
       this.listEl.appendChild(card);
     });
 
     const ship = this.current();
-    const afford = this.player.canAffordShip(ship, this.catalog!);
-    const cost = this.player.shipCost(ship, this.catalog!);
+    // The reference's license gate (CanDoBuyButton, ShipyardPanel.cpp:340-344):
+    // a ship whose licenses cannot be obtained here is refused; buyable
+    // licenses join the price.
+    const licCost = this.shipLicenseCost(ship);
+    const licenseBlocked = licCost < 0;
+    const cost = this.player.shipCost(ship, this.catalog!) + Math.max(0, licCost);
+    const afford = this.player.account.credits >= cost;
     this.detailEl.innerHTML = '';
     const detailName = document.createElement('div');
     detailName.className = 'shipyard-detail-name';
     detailName.textContent = ship.name;
     const detailMeta = document.createElement('div');
     detailMeta.className = 'shipyard-detail-meta';
-    detailMeta.textContent = afford
-      ? `${ship.category} — ${cost.toLocaleString('en-US')} credits, leaves ${(this.player.account.credits - cost).toLocaleString('en-US')}`
-      : `Not enough credits — you have ${this.player.account.credits.toLocaleString('en-US')} but need ${cost.toLocaleString('en-US')}`;
-    detailMeta.classList.toggle('is-denied', !afford);
+    detailMeta.textContent = licenseBlocked
+      ? SHIP_LICENSE_REFUSAL
+      : afford
+        ? (licCost > 0
+          ? `${ship.category} — ${cost.toLocaleString('en-US')} credits including ${licCost.toLocaleString('en-US')} for the required licenses, leaves ${(this.player.account.credits - cost).toLocaleString('en-US')}`
+          : `${ship.category} — ${cost.toLocaleString('en-US')} credits, leaves ${(this.player.account.credits - cost).toLocaleString('en-US')}`)
+        : `Not enough credits — you have ${this.player.account.credits.toLocaleString('en-US')} but need ${cost.toLocaleString('en-US')}`;
+    detailMeta.classList.toggle('is-denied', licenseBlocked || !afford);
     const shipLine = document.createElement('div');
     shipLine.className = 'shipyard-detail-ship';
     shipLine.textContent = `${ship.name} — ${ship.category}`;
     this.detailEl.append(detailName, detailMeta, shipLine);
 
     // Footer button label.
-    this.buyButton.textContent = afford ? 'Buy — Enter' : 'Not affordable';
-    this.buyButton.disabled = !afford;
-    this.buyButton.classList.toggle('is-disabled', !afford);
+    this.buyButton.textContent = licenseBlocked ? 'License required' : afford ? 'Buy — Enter' : 'Not affordable';
+    this.buyButton.disabled = licenseBlocked || !afford;
+    this.buyButton.classList.toggle('is-disabled', licenseBlocked || !afford);
   }
 
   // --- sell mode -------------------------------------------------------------
@@ -490,9 +602,21 @@ export class ShipyardScreen {
   private buySelected(): void {
     if (this.naming || !this.stock || !this.catalog) return;
     const ship = this.current();
-    const cost = this.player.shipCost(ship, this.catalog);
-    if (!this.player.canAffordShip(ship, this.catalog)) {
-      this.failure = `You need ${cost.toLocaleString('en-US')} credits to buy a ${ship.name}.`;
+    const licCost = this.shipLicenseCost(ship);
+    if (licCost < 0) {
+      // The reference's refusal (ShipyardPanel.cpp:342-344), verbatim.
+      this.failure = SHIP_LICENSE_REFUSAL;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    const cost = this.player.shipCost(ship, this.catalog) + Math.max(0, licCost);
+    if (this.player.account.credits < cost) {
+      // The reference's license tipping-point message when the licenses are
+      // the difference (ShipyardPanel.cpp:361-366).
+      this.failure = (licCost > 0 && this.player.account.credits >= this.player.shipCost(ship, this.catalog))
+        ? shipLicenseTippingPointMessage(licCost)
+        : `You need ${cost.toLocaleString('en-US')} credits to buy a ${ship.name}.`;
       this.audio.play('failure');
       this.render();
       return;
@@ -509,13 +633,33 @@ export class ShipyardScreen {
     // keydown may bubble through the global router after navigation starts).
     if (this.destroyed || this.confirmed) return;
     this.confirmed = true;
-    if (!this.stock) return;
+    if (!this.stock || !this.catalog) return;
     const ship = this.current();
     // A blank name falls back to the model's name (the reference uses a random
     // name here; the reference's weighted-phrase generator is out of scope).
     const givenName = this.nameInputValue.trim() || ship.name;
-    if (!this.catalog || !this.player.buyShip(ship, givenName, this.catalog)) {
-      const cost = this.catalog ? this.player.shipCost(ship, this.catalog) : ship.cost;
+    const licCost = this.shipLicenseCost(ship);
+    // A failure re-arms the panel: the one-shot guard exists for navigation,
+    // and a refused purchase navigates nowhere.
+    if (licCost < 0) {
+      this.confirmed = false;
+      this.failure = SHIP_LICENSE_REFUSAL;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    // The reference pays the licenses first (ShipyardPanel::BuyShip:476-483),
+    // then the hull.
+    if (licCost > 0 && !this.player.buyLicenses(ship.licenses, licCost)) {
+      this.confirmed = false;
+      this.failure = shipLicenseTippingPointMessage(licCost);
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    if (!this.player.buyShip(ship, givenName, this.catalog)) {
+      this.confirmed = false;
+      const cost = this.player.shipCost(ship, this.catalog);
       this.failure = `You need ${cost.toLocaleString('en-US')} credits to buy a ${ship.name}.`;
       this.audio.play('failure');
       this.render();
@@ -598,6 +742,15 @@ export class ShipyardScreen {
   // --- keyboard ───────────────────────────────────────────────────────────
 
   handleKey(event: KeyboardEvent): boolean {
+    if (this.accessDenied) {
+      // The services-closed state acts on the leave keys only.
+      if (event.key === 'Escape' || event.key === 'l' || event.key === 'L') {
+        this.audio.play('normal');
+        this.onLeave();
+        return true;
+      }
+      return false;
+    }
     if (this.naming) {
       // The name input handles Enter/Escape itself — let those through.
       return false;

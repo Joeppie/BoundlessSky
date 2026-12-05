@@ -305,6 +305,22 @@ export class PlayerInfo {
     return proceeds;
   }
 
+  // Grant a ship to the fleet without payment — the cheats menu's testing
+  // action (docs/LIMITS.md: a testing tool, not reference behavior; the
+  // reference's only way in is the money-backed BuyShip). The fleet record
+  // mirrors buyShip's: the model's default outfits, bought today.
+  grantShip(model: Ship, givenName: string): OwnedShip {
+    const day = this.today();
+    const owned: OwnedShip = {
+      model,
+      givenName: givenName || model.name,
+      outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
+      boughtDay: day,
+    };
+    this.ships.push(owned);
+    return owned;
+  }
+
   // How many of an outfit the ship has installed (the reference's
   // Ship::OutfitCount).
   outfitCount(owned: OwnedShip, name: string): number {
@@ -374,6 +390,42 @@ export class PlayerInfo {
     this.account.credits -= outfit.cost;
     const root = licenseRoot(outfit.name);
     if (root !== null) this.conditions.add(`license: ${root}`, 1);
+    return true;
+  }
+
+  // --- licenses ---------------------------------------------------------------
+
+  // The reference's PlayerInfo::HasLicense (PlayerInfo.cpp:1173): the license
+  // set. Licenses are recorded as the "license: <root>" condition — the same
+  // store the reference's "license: " condition prefix reads through
+  // (PlayerInfo.cpp:4067) and the start scenario sets ("license: Pilot's").
+  hasLicense(name: string): boolean {
+    return this.conditions.has(`license: ${name}`);
+  }
+
+  // The reference's PlayerInfo::AddLicense (PlayerInfo.cpp:1159) — a set
+  // insert; the condition store's value 1 is that membership.
+  addLicense(name: string): void {
+    this.conditions.set(`license: ${name}`, 1);
+  }
+
+  // The reference's PlayerInfo::RemoveLicense (PlayerInfo.cpp:1166) — value 0
+  // deletes the condition entry (ConditionsStore.set).
+  removeLicense(name: string): void {
+    this.conditions.set(`license: ${name}`, 0);
+  }
+
+  // Pay for and acquire licenses — the license step of the reference's
+  // ShipyardPanel::BuyShip (ShipyardPanel.cpp:476-483) and
+  // OutfitterPanel::DoMoveOutfit (OutfitterPanel.cpp:737-743): deduct the
+  // license cost and record every license the player does not hold. Returns
+  // false (and changes nothing) when the player cannot pay.
+  buyLicenses(licenses: string[], cost: number): boolean {
+    if (this.account.credits < cost) return false;
+    this.account.credits -= cost;
+    for (const name of licenses) {
+      if (!this.hasLicense(name)) this.addLicense(name);
+    }
     return true;
   }
 

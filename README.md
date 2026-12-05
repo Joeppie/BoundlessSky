@@ -43,6 +43,15 @@ planets, moons (offsets, explicit periods, multi-star masses) and animated aster
 minables — see [docs/LIMITS.md](docs/LIMITS.md) for the honest limits and
 [docs/DESIGN.md](docs/DESIGN.md) §10 for the deviation log.
 
+Purchase gating now matches the reference: ship and outfit purchases check licenses
+(the reference's `ShopPanel::LicenseCost` and its refusal messages, verbatim), and a
+planet's shipyard/outfitter are gated on the player's reputation with the planet's
+government (`Politics::CanUseServices`; where the reference hides the shop buttons,
+this UI shows a labeled status line — docs/LIMITS.md). A cheats menu — **F2** from any
+screen — is a testing tool, not reference behavior: add credits, set reputation with
+any government, grant or revoke a license, add a ship of any catalog model, and report
+what the current system's raiding fleets will roll.
+
 World routes, the real map/MainPanel and 3D are out of scope — see
 [docs/SCAFFOLD.md](docs/SCAFFOLD.md). Verified with the Vitest unit suite (`npx vitest run`)
 and the Playwright e2e suite (`npx playwright test`); the reference's own unit tests are
