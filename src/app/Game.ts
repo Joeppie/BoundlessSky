@@ -68,6 +68,9 @@ export class Game {
   private background: Background | null = null;
   private audio: Audio;
   private screen: Screen | null = null;
+  // The current flight view, for the swarm/performance hooks; stale between
+  // flights (the spawner guards on the view's own destroyed flag).
+  private flightView: FlightScreen | null = null;
   private data: LoadedGameData | null = null;
   private player = new PlayerInfo();
   private starting = false;
@@ -297,7 +300,7 @@ export class Game {
     arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null,
   ): FlightScreen {
     this.resumeScene = 'space';
-    return new FlightScreen({
+    const screen = new FlightScreen({
       audio: this.audio,
       player: this.player,
       systemName: this.player.systemName || 'Rutilicus',
@@ -340,6 +343,23 @@ export class Game {
       onAbort: () => this.enterPlanetMenu(),
       onMenu: () => this.showScreen(this.menuScreen()),
     });
+    this.flightView = screen;
+    return screen;
+  }
+
+  // The test swarm and performance hooks (scripts/perf-swarm.mjs, e2e): the
+  // current flight view's swarm spawner and stats window.
+  spawnSwarm(count: number, government: string, armedOnly = true): boolean {
+    if (!this.flightView) return false;
+    return this.flightView.spawnSwarm(count, government, armedOnly) > 0;
+  }
+
+  debugStats(): ReturnType<import('../ui/FlightScreen').FlightScreen['debugStats']> | null {
+    return this.flightView?.debugStats() ?? null;
+  }
+
+  setPerfTiming(on: boolean): void {
+    this.flightView?.setPerfTiming(on);
   }
 
   private async loadFlightScene(): Promise<import('../ui/FlightScreen').FlightScene> {

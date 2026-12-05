@@ -384,8 +384,10 @@ export function createWeaponMounts(
 // What one step of the weapon system produced, for the view to draw and sound.
 export type WeaponEvent =
   // A weapon fired: the muzzle position, the aim, and the beam geometry for
-  // beam weapons (start → start + aim × range).
-  | { kind: 'fire'; x: number; y: number; aimX: number; aimY: number; spec: WeaponSpec; beamLength: number }
+  // beam weapons (start → start + aim × range). `audible` gates the fire
+  // sound: the view mutes distant traffic fire (a swarm would otherwise be a
+  // wall of noise and audio buffers); undefined means audible.
+  | { kind: 'fire'; x: number; y: number; aimX: number; aimY: number; spec: WeaponSpec; beamLength: number; audible?: boolean }
   // A projectile hit a ship or an asteroid at (x, y).
   | { kind: 'hit'; x: number; y: number; targetId: string | null; spec: WeaponSpec }
   // A ship's hull went below 0 — the reference's ShipEvent::DESTROY

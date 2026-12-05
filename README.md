@@ -115,3 +115,10 @@ The controls appear on touch devices automatically. To try them in a desktop
 browser, add `?touch=1` to the URL (or set the localStorage flag
 `boundless-sky:touch-controls` to `1`) — the same switch the e2e suite drives
 them with.
+
+## Performance
+
+`npm run perf:swarm` runs the swarm harness — 49-ship formations, hostile
+swarms shooting the player, 98-ship fleet combat — against a running server
+and prints frame-time percentiles. The method, the measured numbers and where
+the time goes live in [docs/PERF.md](docs/PERF.md).

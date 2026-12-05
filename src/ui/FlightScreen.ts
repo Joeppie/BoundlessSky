@@ -29,9 +29,10 @@
 // and beams hit traffic ships and asteroids, and destroyed ships explode. The
 // effects are shader-drawn on a WebGL layer over the map
 // (src/render/EffectsLayer.ts). Recorded gaps: no ammunition consumption (no
-// cargo model), no turret auto-aim, no traffic return fire (so nothing damages
-// the player yet — the damage/destruction pipeline is wired and unit-tested),
-// and no game-over flow beyond the reference's destroyed message.
+// cargo model), no turret auto-aim, and no game-over flow beyond the
+// reference's destroyed message. Traffic return fire is implemented
+// (src/game/TrafficCombat.ts — the reference's attack AI): hostile traffic
+// turns, approaches and shoots, so the player's damage pipeline is live.
 
 import { createScreen } from './Panel';
 import { MapScreen } from './MapScreen';
@@ -63,6 +64,7 @@ import {
 } from '../game/SystemScene';
 import {
   stepTraffic,
+  makeSwarmShip,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
   type TrafficMinable,
@@ -70,6 +72,12 @@ import {
   type TrafficVisual,
   type TrafficStepContext,
 } from '../game/Traffic';
+import {
+  noCombatState,
+  stepTrafficCombatAI,
+  type CombatantView,
+  type TrafficCombatState,
+} from '../game/TrafficCombat';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
 import { loadGovernments } from '../data/GovernmentData';
@@ -179,6 +187,10 @@ const MAX_STEPS_PER_FRAME = 8;
 // default zoom, an asteroid sprite ~35×35.
 const SHIP_RADIUS = 16;
 const ASTEROID_RADIUS = 17.5;
+// Distant traffic fire is silent: a swarm would otherwise be a wall of noise
+// and audio buffers. The reference attenuates by distance; this gate is the
+// labeled stand-in (docs/LIMITS.md).
+const TRAFFIC_FIRE_SOUND_RADIUS = 900;
 
 // Friendly ambient hail lines, in the spirit of the reference's government
 // "friendly hail" phrases (data/human/hails.txt).
@@ -312,6 +324,19 @@ export class FlightScreen {
   private trafficCombat = new Map<TrafficShip, { combat: Combatant; ship: TrafficShip }>();
   private trafficCombatById = new Map<string, { combat: Combatant; ship: TrafficShip }>();
   private nextCombatId = 1;
+  // The weapon specs (src/game/Weapons.ts), kept once loaded so traffic hulls
+  // can build their firing mounts; null until they resolve.
+  private weaponInfos: Map<string, OutfitWeaponInfo> | null = null;
+  // Per-ship combat AI and weapon systems for traffic (stepTrafficCombat).
+  private trafficAI = new Map<TrafficShip, TrafficCombatState>();
+  private trafficSystems = new Map<TrafficShip, WeaponSystem>();
+  // Opt-in frame timing for the performance harness (scripts/perf-swarm.mjs):
+  // engine steps split into traffic+sim and weapons, plus the render pass.
+  private perfTiming = false;
+  private perfSteps = 0;
+  private perfSimMs = 0;
+  private perfWeaponMs = 0;
+  private perfRenderMs = 0;
   // The armament row and the shields/hull readouts (real values — the corner
   // HUD's rings stay decorative, docs/LIMITS.md).
   private weaponRowEl: HTMLElement | null = null;
@@ -524,7 +549,11 @@ export class FlightScreen {
         loadWeaponInfos((m) => console.warn(m))
           .then((infos) => {
             if (this.destroyed) return;
+            this.weaponInfos = infos;
             this.buildWeaponSystem(infos);
+            // Traffic hulls build their mounts now too — a raiding party or a
+            // test swarm needs them from the first frame.
+            for (const ship of this.traffic) this.ensureTrafficCombat(ship);
           })
           .catch((err) => {
             if (this.destroyed) return;
@@ -1343,6 +1372,171 @@ export class FlightScreen {
     this.weaponSystem = new WeaponSystem(createWeaponMounts(infos, installed));
   }
 
+  // --- traffic combat (src/game/TrafficCombat.ts) -----------------------------
+
+  // The combat state and weapon system for one traffic ship, built lazily
+  // from the hull's default outfits once the weapon specs are loaded. A hull
+  // with no weapon outfits gets nothing: unarmed ships never fight.
+  private ensureTrafficCombat(
+    ship: TrafficShip,
+  ): { state: TrafficCombatState; system: WeaponSystem } | null {
+    const existing = this.trafficAI.get(ship);
+    const existingSystem = this.trafficSystems.get(ship);
+    if (existing && existingSystem) return { state: existing, system: existingSystem };
+    if (!this.weaponInfos) return null;
+    const model = this.trafficFleet?.catalog.get(ship.name);
+    if (!model) return null;
+    const installed = model.outfits.map((o) => ({ name: o.name, count: o.count }));
+    const mounts = createWeaponMounts(this.weaponInfos, installed);
+    if (mounts.length === 0) return null;
+    let range = 0;
+    let speed = 0;
+    for (const mount of mounts) {
+      range = Math.max(range, mount.spec.range);
+      speed = Math.max(speed, mount.spec.velocity + mount.spec.randomVelocity / 2);
+    }
+    const state = noCombatState();
+    state.maxRange = range;
+    state.projectileSpeed = speed;
+    const system = new WeaponSystem(mounts);
+    this.trafficAI.set(ship, state);
+    this.trafficSystems.set(ship, system);
+    return { state, system };
+  }
+
+  // One step of traffic combat, in the reference's frame order (Engine::Advance
+  // fires every ship's weapons in the same pass): every armed ship re-picks
+  // its target when due, steers by the AI's attack command (consumed by the
+  // next stepTraffic) and fires when a mount is ready inside the aim gate.
+  // Events ride the same handler as the player's — with distant fire sounds
+  // muted (TRAFFIC_FIRE_SOUND_RADIUS).
+  private stepTrafficCombat(): void {
+    const politics = this.trafficFleet?.politics ?? null;
+    if (!politics || !this.weaponInfos) return;
+    // The combatants take damage (shields/hull); the AI sees the same bodies
+    // as views carrying the government the hostility test reads.
+    const combatants: Combatant[] = [];
+    const views: CombatantView[] = [];
+    const observe = (c: Combatant, government: string): void => {
+      combatants.push(c);
+      views.push({
+        id: c.id,
+        x: c.x,
+        y: c.y,
+        vx: c.vx,
+        vy: c.vy,
+        radius: c.radius,
+        government,
+        dead: c.dead,
+      });
+    };
+    const pc = this.playerCombat;
+    if (pc) observe(pc, PLAYER_GOVERNMENT);
+    for (const ship of this.traffic) {
+      if (ship.dead) continue;
+      const entry = this.trafficCombatant(ship);
+      if (!entry) continue;
+      observe(entry.combat, ship.government);
+    }
+    const governmentOf = new Map(views.map((c) => [c.id, c.government]));
+    for (const ship of this.traffic) {
+      if (ship.dead) continue;
+      const pair = this.ensureTrafficCombat(ship);
+      if (!pair) continue;
+      const selfEntry = this.trafficCombat.get(ship);
+      if (!selfEntry) continue;
+      const target = stepTrafficCombatAI(
+        { id: selfEntry.combat.id, government: ship.government, state: ship.state, physics: ship.physics },
+        pair.state,
+        { candidates: views, isEnemy: (a, b) => politics.isEnemy(a, b) },
+      );
+      if (!target) continue;
+      const firing = pair.state.aimOk && pair.system.mounts.some((m) => m.cooldown <= 0);
+      const result = pair.system.step({
+        shooter: {
+          x: ship.state.x,
+          y: ship.state.y,
+          vx: ship.state.vx,
+          vy: ship.state.vy,
+          facing: ship.state.facing,
+        },
+        firing,
+        targets: combatants.filter((c) => c.id !== selfEntry.combat.id),
+        asteroids: [],
+        // The reference's government filter (CollisionSet.cpp:184-187): the
+        // shooter's enemy governments, plus its current target.
+        hittable: (c) => c.id === target.id || politics.isEnemy(ship.government, governmentOf.get(c.id) ?? ''),
+        rand: Math.random,
+      });
+      const audible =
+        Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y) < TRAFFIC_FIRE_SOUND_RADIUS;
+      this.handleWeaponEvents(result.events.map((e) => (e.kind === 'fire' ? { ...e, audible } : e)));
+    }
+  }
+
+  // The test swarm (performance harness, docs/PERF.md): `count` hulls in
+  // formation slots behind the player, flying `government`. Two swarms of
+  // hostile governments fight each other (and the player when it is an enemy)
+  // — the fleet-combat stress case. `armedOnly` keeps unarmed hulls out of
+  // combat swarms; formation-only swarms want the whole catalog.
+  spawnSwarm(count: number, government: string, armedOnly = true): number {
+    if (this.destroyed) return 0;
+    const tick = this.trafficFleet;
+    if (!tick?.catalog) return 0;
+    const pool = armedOnly
+      ? [...tick.catalog.values()].filter((model) =>
+          model.outfits.some((o) => this.weaponInfos?.get(o.name)?.spec),
+        )
+      : [...tick.catalog.values()];
+    if (pool.length === 0) return 0;
+    let spawned = 0;
+    for (let i = 0; i < count; i += 1) {
+      const ship = makeSwarmShip(pool[i % pool.length], tick.outfitCatalog, government, spawned, {
+        x: this.state.x,
+        y: this.state.y,
+        facing: this.state.facing,
+        vx: this.state.vx,
+        vy: this.state.vy,
+      });
+      this.traffic.push(ship);
+      spawned += 1;
+    }
+    return spawned;
+  }
+
+  // The performance harness's window into the view (scripts/perf-swarm.mjs).
+  debugStats(): {
+    traffic: number;
+    projectiles: number;
+    playerHull: number;
+    playerShields: number;
+    gameOver: boolean;
+    steps: number;
+    simMsAvg: number;
+    weaponMsAvg: number;
+    renderMsAvg: number;
+  } {
+    let projectiles = 0;
+    if (this.weaponSystem) projectiles += this.weaponSystem.projectiles.length;
+    for (const system of this.trafficSystems.values()) projectiles += system.projectiles.length;
+    const steps = Math.max(1, this.perfSteps);
+    return {
+      traffic: this.traffic.filter((s) => !s.dead).length,
+      projectiles,
+      playerHull: this.playerCombat?.hull ?? 0,
+      playerShields: this.playerCombat?.shields ?? 0,
+      gameOver: this.gameOver,
+      steps: this.perfSteps,
+      simMsAvg: this.perfSimMs / steps,
+      weaponMsAvg: this.perfWeaponMs / steps,
+      renderMsAvg: this.perfRenderMs / steps,
+    };
+  }
+
+  setPerfTiming(on: boolean): void {
+    this.perfTiming = on;
+  }
+
   // One step of the weapon system, in the reference's frame order: the ships
   // moved first (stepFlight/stepTraffic above), then Ship::Fire, then the
   // projectile move, then the collision sweep (Engine::Advance).
@@ -1421,6 +1615,10 @@ export class FlightScreen {
     });
     this.handleWeaponEvents(result.events);
 
+    // Traffic return fire rides the same engine step (the reference's
+    // Engine::Advance fires every ship's weapons in the same pass).
+    this.stepTrafficCombat();
+
     // The player's destruction check — hull below 0 (Entity.cpp:237-240).
     // Nothing damages the player yet (traffic return fire is out of scope —
     // recorded gap), so this is a safety net that fires the moment any damage
@@ -1461,7 +1659,7 @@ export class FlightScreen {
       switch (event.kind) {
         case 'fire': {
           const soundKey = weaponSoundKey(event.spec.sound);
-          if (soundKey) this.audio.play(soundKey);
+          if (soundKey && event.audible !== false) this.audio.play(soundKey);
           if (event.beamLength > 0) {
             // The pinned reference's "beam" weapons (velocity 300-400,
             // lifetime 1 — weapons.txt:254/:318): the reference draws the
@@ -1725,7 +1923,11 @@ export class FlightScreen {
         this.accumulator = 0;
       }
 
-      if (this.physics) this.updateHud();
+      if (this.physics) {
+        const hudStart = this.perfTiming ? performance.now() : 0;
+        this.updateHud();
+        if (this.perfTiming) this.perfRenderMs += performance.now() - hudStart;
+      }
       this.animationFrame = requestAnimationFrame(tick);
     };
     this.animationFrame = requestAnimationFrame(tick);
@@ -1758,12 +1960,21 @@ export class FlightScreen {
       tick: this.trafficFleet,
       visuals: this.trafficVisuals,
       rand: Math.random,
+      player: { x: this.state.x, y: this.state.y, facing: this.state.facing },
     };
+    const t0 = this.perfTiming ? performance.now() : 0;
     stepTraffic(this.traffic, ctx);
     this.drainTrafficVisuals();
+    const t1 = this.perfTiming ? performance.now() : 0;
     // The weapons step rides the same engine step (the reference fires, moves
     // projectiles and resolves collisions in Engine::Advance).
     this.stepWeapons();
+    if (this.perfTiming) {
+      const t2 = performance.now();
+      this.perfSimMs += t1 - t0;
+      this.perfWeaponMs += t2 - t1;
+      this.perfSteps += 1;
+    }
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------

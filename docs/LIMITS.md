@@ -140,9 +140,10 @@ orbital positions, animated asteroids.
   minables, a static decorative starfield, the target ring, the camera
   centered on the ship, and the ship. The reference's full map (star/system
   map, radar, minimap, routes, side panel) is not modeled.
-- **No NPC ships, no combat** — the reference simulates the whole system
-  (NPCs, fleets, projectiles, hazards); the milestone simulates the player's
-  ship and the asteroid field.
+- **The system's traffic is the fleet port's ships** — fleet events and raiding
+  parties (see "In-system fleets"), plus the performance harness's test swarms
+  (docs/PERF.md). The reference's per-planet traffic streams and its hazards
+  are not modeled.
 - **No 3D glyphs** — the planets, stars and the ship are drawn as their
   reference sprites, at the reference's drawn size (half the sprite's natural
   pixels at the default view zoom — `Drawable.h`: "a zoom of 1 means the
@@ -392,10 +393,26 @@ The same honesty rules are in the code, next to the code:
   never fire.
 - **Turrets fire along the facing.** The reference swivels turrets onto the
   target (AI.cpp:909 AimTurrets); ours fire forward like fixed guns.
-- **Nothing damages the player in-game yet.** Traffic never fires back, so the
-  player damage pipeline (shields/hull, regen, destruction with the reference's
-  verbatim destroyed message) is wired and unit-tested but has no source to
-  meet. It activates the moment any damage source lands.
+- **Traffic fights with a labeled port of the reference's attack AI.** Hostile
+  traffic (src/game/TrafficCombat.ts) gathers enemies within 1.5× its weapons'
+  range (AI.cpp:4204-4210), steers by AI::MoveToAttack (AI.cpp:3014-3044), and
+  fires when a mount is ready inside the aim gate. Deviations: the lead point
+  is one intercept estimate, not the reference's iterative TargetAim solve;
+  targets re-pick every 30 steps; no artillery stand-off (the ShipAICache
+  min-safe-distance is not parsed); traffic shields do not regenerate; and
+  because our firing model fires along the facing, the gate is an aim-error
+  cone rather than the reference's aimed projectiles.
+- **Distant fire is silent.** Traffic fire sounds gate on a distance from the
+  player (TRAFFIC_FIRE_SOUND_RADIUS); the reference attenuates by distance,
+  and a swarm at full volume would be a wall of noise and audio buffers.
+- **The player can be shot down.** Traffic return fire lands on the player's
+  combatant: shields bleed, then hull, then the reference's verbatim destroyed
+  message. A swarm of focused pirates kills a starter hull in about a second —
+  the reference would do the same; docs/PERF.md records the measurement.
+- **The test swarm is ours.** spawnSwarm (the performance harness,
+  scripts/perf-swarm.mjs) places hulls in formation slots behind the player —
+  the reference's traffic never follows the player. Two swarms of hostile
+  governments fight each other; it is a stress tool, not game behavior.
 - **No game-over flow.** Destruction plays the reference's message, an
   explosion and a status line; the reference's post-destruction flow is not
   modeled.

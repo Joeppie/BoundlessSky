@@ -55,6 +55,7 @@ import {
 import type { Politics } from './Politics';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import type { FleetEvent, SystemRaidFleet } from './System';
+import type { TrafficCombatState } from './TrafficCombat';
 
 // A minable asteroid's current position (miners fly to and hold at these).
 export interface TrafficMinable {
@@ -102,6 +103,14 @@ export interface TrafficShip {
   mineIndex: number;
   age: number;
   dead: boolean;
+  // The combat AI's state for this ship (src/game/TrafficCombat.ts), built by
+  // the flight view when it has the weapon specs; null while the ship has no
+  // combat state (unarmed hulls never fight).
+  combat: TrafficCombatState | null;
+  // The test swarm's formation slot behind the player (ours — the reference's
+  // traffic never follows the player, docs/LIMITS.md); null for ordinary
+  // traffic.
+  follow: { radius: number; lateral: number } | null;
 }
 
 // A visual the flight view should draw at a ship's position: the flash of a
@@ -157,6 +166,9 @@ export interface TrafficStepContext {
   // The visuals the step produced, drained by the flight view each frame.
   visuals: TrafficVisual[];
   rand: () => number;
+  // The player's pose, for the test swarm's formation slots; null outside the
+  // flight view.
+  player?: { x: number; y: number; facing: number } | null;
 }
 
 const STEP_SECONDS = 1 / 60;
@@ -243,22 +255,54 @@ function instantiate(
     vy = Math.sin(angle) * speed;
     facing = rand() * 360;
   }
+  return assembleTrafficShip(
+    model,
+    installed,
+    def.government,
+    def.personality,
+    x,
+    y,
+    vx,
+    vy,
+    facing,
+    isLingering(def.personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
+    null,
+  );
+}
+
+// Assemble one traffic ship from a resolved hull: physics from the hull's
+// default outfits, the flight state at the given pose. The spawn intents and
+// the test swarm both build through here.
+export function assembleTrafficShip(
+  model: Ship,
+  installed: InstalledOutfit[],
+  government: string,
+  personality: readonly string[],
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  facing: number,
+  linger: number,
+  follow: { radius: number; lateral: number } | null,
+): TrafficShip {
+  const physics = makeShipPhysics(physicsInputs(model, installed));
   const state = createFlightState(x, y, facing);
   state.vx = vx;
   state.vy = vy;
   state.speed = Math.hypot(vx, vy);
-  const ship: TrafficShip = {
+  return {
     name: model.name,
     sprite: model.sprite || model.name,
-    government: def.government,
-    personality: def.personality,
+    government,
+    personality: [...personality],
     miner: model.outfits.some((o) => /mining/i.test(o.name)),
     jumps: canJumpHull(model) ? 1 : 0,
     state,
     physics,
     target: null,
     targetSystem: null,
-    linger: isLingering(def.personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
+    linger,
     hover: false,
     phase: 'cruise',
     phaseCount: 0,
@@ -266,8 +310,51 @@ function instantiate(
     mineIndex: -1,
     age: 0,
     dead: false,
+    combat: null,
+    follow,
   };
-  return ship;
+}
+
+// The test swarm's ship: a hull in a formation slot behind the player, flying
+// at the player's speed (ours — the reference's traffic never follows the
+// player, docs/LIMITS.md). The swarm is a performance harness, not a game
+// behavior; the slot is where the ship keeps station.
+export function makeSwarmShip(
+  model: Ship,
+  outfitCatalog: Map<string, Outfit>,
+  government: string,
+  index: number,
+  player: { x: number; y: number; facing: number; vx: number; vy: number },
+): TrafficShip {
+  const installed: InstalledOutfit[] = [];
+  for (const entry of model.outfits) {
+    const outfit = outfitCatalog.get(entry.name);
+    if (outfit) installed.push({ outfit, count: entry.count });
+  }
+  const facingRad = (player.facing * Math.PI) / 180;
+  // Behind the player (the facing unit is (sin a, -cos a)), in columns of
+  // seven; each row sits a ring further back.
+  const column = index % 7;
+  const row = Math.floor(index / 7);
+  const radius = 140 + row * 90;
+  const lateral = (column - 3) * 80;
+  const backX = -Math.sin(facingRad);
+  const backY = Math.cos(facingRad);
+  const sideX = backY;
+  const sideY = -backX;
+  return assembleTrafficShip(
+    model,
+    installed,
+    government,
+    [],
+    player.x + backX * radius + sideX * lateral,
+    player.y + backY * radius + sideY * lateral,
+    player.vx,
+    player.vy,
+    player.facing,
+    0,
+    { radius, lateral },
+  );
 }
 
 function canJumpHull(model: Ship): boolean {
@@ -396,6 +483,27 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
       ship.state.x += ship.state.vx;
       ship.state.y += ship.state.vy;
+      continue;
+    }
+
+    if (ship.combat && ship.combat.targetId) {
+      // In combat: the AI's attack command replaces cruise steering for this
+      // step (the reference's AI::Attack overrides the roam choices).
+      stepFlight(ship.state, ship.combat.input, ship.physics);
+      continue;
+    }
+
+    if (ship.follow && ctx.player) {
+      // The test swarm keeps its formation slot behind the player.
+      const facingRad = (ctx.player.facing * Math.PI) / 180;
+      const backX = -Math.sin(facingRad);
+      const backY = Math.cos(facingRad);
+      const sideX = backY;
+      const sideY = -backX;
+      const slotX = ctx.player.x + backX * ship.follow.radius + sideX * ship.follow.lateral;
+      const slotY = ctx.player.y + backY * ship.follow.radius + sideY * ship.follow.lateral;
+      const { input } = flyTo(ship.state, ship.physics, slotX, slotY, 60, 1.0);
+      stepFlight(ship.state, input, ship.physics);
       continue;
     }
 
