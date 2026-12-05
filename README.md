@@ -27,7 +27,10 @@ image, description with live conditions, the Shipyard/Outfitter/Player Info/Depa
 the shipyard opens over it at game start for a pilot with no ships), the shipyard (buy a ship
 from the planet's own stock; the purchase is silent) and the first quest (the "Intro [0]"
 mission: the planet menu offers its conversation once you own a ship; accept or decline).
-The flow follows the reference's (StartConditionsPanel::OnConversationEnd, PlanetPanel::Step);
+Milestone 2 adds the flight view, warp/hyperspace, the star map, touch steering and the
+mobile layouts, and friendly in-system NPC traffic; the shipyard and outfitter now buy AND
+sell (ships and outfits) on the reference's depreciation model. The flow follows the
+reference's (StartConditionsPanel::OnConversationEnd, PlanetPanel::Step);
 there are no landing or quest splashes — the reference opens no screen of its own at those
 points, and neither do we. On top of it, the reference-screen tail is committed: the corner HUD (always-on
 top-right), the Player Info panel (Player Info + Ship Info tabs) and the Outfitter (the

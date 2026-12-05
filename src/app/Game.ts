@@ -30,7 +30,7 @@ import { NEIGHBOR_DISTANCE } from '../game/System';
 import { loadStarMasses } from '../data/StarsData';
 import { loadMinables } from '../data/MinablesData';
 import { buildScene } from '../game/SystemScene';
-import { computeShipInfo, resolveInstalledOutfits, type ShipInfo } from '../game/ShipInfo';
+import { computeShipInfo, resolveOwnedOutfits, type ShipInfo } from '../game/ShipInfo';
 import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
 import type { SystemPlanet } from '../game/System';
@@ -297,7 +297,9 @@ export class Game {
     const flagship = this.player.flagship();
     if (!flagship) throw new Error('no flagship to fly');
     const catalog = await loadOutfitCatalog((m) => console.warn(m));
-    const installed = resolveInstalledOutfits(flagship.model, catalog, (m) => console.warn(m));
+    // The flagship's own outfit list — bought outfits are installed on the
+    // owned ship, not on the shared model (the reference's Ship::outfits).
+    const installed = resolveOwnedOutfits(flagship.outfits, flagship.model.name, catalog, (m) => console.warn(m));
     const info = computeShipInfo(flagship.model, installed);
     // The physics model derives from the ship's aggregated attributes the way
     // the reference's ShipAttributeCache does (inertia reduction, drag
@@ -388,7 +390,7 @@ export class Game {
     const flagship = this.player.flagship();
     if (!flagship) return false;
     const catalog = await loadOutfitCatalog((m) => console.warn(m));
-    const installed = resolveInstalledOutfits(flagship.model, catalog, (m) => console.warn(m));
+    const installed = resolveOwnedOutfits(flagship.outfits, flagship.model.name, catalog, (m) => console.warn(m));
     return installed.some(i =>
       (i.outfit.attributes['hyperdrive'] ?? 0) > 0 || (i.outfit.attributes['jump drive'] ?? 0) > 0);
   }
@@ -399,6 +401,8 @@ export class Game {
       player: this.player,
       planet: planet,
       loadStock: () => loadOutfitterStock(planet.outfitters, (m) => console.warn(m)),
+      loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
+      onPurchase: () => this.refreshHud(),
       onBack: () => this.showScreen(this.planetMenuScreen()),
     });
   }
@@ -420,7 +424,9 @@ export class Game {
       player: this.player,
       planet: planet,
       loadStock: () => loadShipyards(planet.shipyards, (m) => console.warn(m)),
+      loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
       onBuy: (model, givenName) => this.afterBuy(model, givenName),
+      onFleetChanged: () => this.refreshHud(),
       onLeave: () => this.enterPlanetMenu(),
     });
   }
@@ -428,7 +434,8 @@ export class Game {
   // Shared buy handling: the reference's purchase is silent — the shipyard
   // stays open (its own state refreshes), and the intro conversation is
   // offered from the planet panel once the pilot owns a ship
-  // (PlanetPanel.cpp:186-198).
+  // (PlanetPanel.cpp:186-198). The corner HUD follows the fleet via
+  // onFleetChanged.
   private afterBuy(_model: Ship, _givenName: string): void {}
 
   // Missions offered once per pilot — the reference's offered-condition

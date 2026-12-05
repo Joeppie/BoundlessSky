@@ -2525,3 +2525,224 @@ button { font-family: inherit; }
 .flight-target-ring--landing { stroke: var(--success); opacity: 0.85; }
 
 .flight-starfield-dot { fill: #e8f0ff; }
+
+/* ===============================================================================
+   Shipyard sell + outfitter transactions — the buy/sell economy. New classes
+   only; the existing shipyard/outfitter classes are untouched.
+   =========================================================================== */
+
+/* Shipyard — the buy/sell mode toggle (the reference's Buy / Sell buttons). */
+.shipyard-modes {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.shipyard-mode {
+  font-family: var(--font-ui);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 0.4rem 0.9rem;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.shipyard-mode:hover { color: var(--text); border-color: var(--border); }
+
+.shipyard-mode.is-active {
+  color: var(--accent-bright);
+  border-color: var(--accent);
+  background: rgba(127, 212, 255, 0.08);
+  box-shadow: 0 0 12px rgba(127, 212, 255, 0.18);
+}
+
+/* Shipyard — the sell confirmation (the reference's dialog: "Sell the {name}
+   for {credits}?" with OK / Cancel). */
+.shipyard-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: rgba(127, 212, 255, 0.07);
+  animation: bootIn 0.35s ease both;
+}
+
+.shipyard-confirm-text {
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+/* Outfitter — the buy/sell action area under the outfit's details. */
+.outfitter-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 0.55rem;
+}
+
+.outfitter-buy,
+.outfitter-sell {
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.88rem;
+  border-radius: 8px;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.outfitter-buy {
+  color: #06121f;
+  background: linear-gradient(180deg, var(--accent-bright), var(--accent));
+  border: none;
+  box-shadow: 0 0 16px rgba(127, 212, 255, 0.3);
+}
+
+.outfitter-buy:hover { filter: brightness(1.08); }
+.outfitter-buy:active { transform: scale(0.98); }
+
+.outfitter-sell {
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+}
+
+.outfitter-sell:hover { color: var(--text); border-color: var(--border); }
+
+.outfitter-buy.is-disabled,
+.outfitter-sell.is-disabled {
+  color: var(--text-dim);
+  background: var(--bg-inset);
+  border-color: var(--border-soft);
+  box-shadow: none;
+  cursor: not-allowed;
+  filter: none;
+}
+
+/* The transaction's reason — the reference's dialog text, inline. Multi-line
+   error lists keep their line breaks. */
+.outfitter-status {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  color: var(--danger);
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* The installed-count label (the reference's "installed: N"). */
+.outfitter-installed-label {
+  font-family: var(--font-ui);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  color: var(--cyan);
+}
+
+/* Outfitter — selectable ship rows (the install/sell target). */
+.outfitter-ship-row--select {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.outfitter-ship-row--select:hover { border-color: var(--border); background: rgba(127, 212, 255, 0.07); }
+
+.outfitter-ship-row--select.is-selected {
+  border-color: var(--accent);
+  background: rgba(127, 212, 255, 0.1);
+  box-shadow: 0 0 12px rgba(127, 212, 255, 0.18);
+}
+
+/* Outfitter — the selected ship's installed outfits (the reference's "Show
+   outfits installed" list): clicking one selects it for selling. */
+.outfitter-installed-header { margin-top: 0.35rem; }
+
+.outfitter-installed-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  padding: 0.35rem 0.5rem;
+  background: rgba(127, 212, 255, 0.03);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.outfitter-installed-row:hover { border-color: var(--border); background: rgba(127, 212, 255, 0.07); }
+
+.outfitter-installed-row.is-selected {
+  border-color: var(--accent);
+  background: rgba(127, 212, 255, 0.1);
+}
+
+.outfitter-installed-name {
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.outfitter-installed-price {
+  font-family: var(--font-body);
+  font-size: 0.68rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+/* Shipyard — the sell confirmation's OK / Cancel buttons (the reference's
+   dialog buttons). Own classes: the e2e suite selects .shipyard-name-confirm
+   and relies on it matching exactly one element. */
+.shipyard-confirm-ok {
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #06121f;
+  background: linear-gradient(180deg, var(--accent-bright), var(--accent));
+  border: none;
+  border-radius: 8px;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  box-shadow: 0 0 16px rgba(127, 212, 255, 0.3);
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.shipyard-confirm-ok:hover { filter: brightness(1.08); }
+
+.shipyard-confirm-cancel {
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.shipyard-confirm-cancel:hover { color: var(--text); border-color: var(--border); }

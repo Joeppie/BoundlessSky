@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseShip } from './Ship.ts';
 import { parseOutfit } from './Outfit.ts';
-import { computeShipInfo, resolveInstalledOutfits } from './ShipInfo.ts';
+import { computeShipInfo, resolveInstalledOutfits, resolveOwnedOutfits } from './ShipInfo.ts';
 
 // Tests mirror the Star Barge's reference ship-info display: base attributes
 // from ships.txt plus the installed outfits from the four outfit catalogs
@@ -99,5 +99,36 @@ describe('computeShipInfo (Shuttle — no weapons, gun port count)', () => {
     expect(info.turretMounts).toBe(0);
     // 1 gun port is 0 turret mounts in the Shuttle — the outfits are thrusters/fuel.
     expect(info.outfitSpace).toBeLessThan(ship.outfitSpace);
+  });
+});
+
+describe('resolveOwnedOutfits', () => {
+  const catalog = loadCatalog();
+
+  it('merges entries with the same name, summing counts', () => {
+    // An owned ship's outfit list keeps one entry per acquisition (the
+    // depreciation record); resolution merges them for display, the way the
+    // reference's Ship::outfits is a name → count map.
+    const entries = [
+      { name: 'X1700 Ion Thruster', count: 1 },
+      { name: 'LP036a Battery Pack', count: 2 },
+      { name: 'X1700 Ion Thruster', count: 3 },
+    ];
+    const resolved = resolveOwnedOutfits(entries, 'Test', catalog);
+    expect(resolved.map(i => [i.outfit.name, i.count])).toEqual([
+      ['X1700 Ion Thruster', 4],
+      ['LP036a Battery Pack', 2],
+    ]);
+  });
+
+  it('skips outfits the catalog does not define, with a warning', () => {
+    const warnings: string[] = [];
+    const resolved = resolveOwnedOutfits(
+      [{ name: 'Not A Real Outfit', count: 1 }, { name: 'Hyperdrive', count: 1 }],
+      'Test', catalog, (m) => warnings.push(m),
+    );
+    expect(resolved.map(i => i.outfit.name)).toEqual(['Hyperdrive']);
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain('Not A Real Outfit');
   });
 });

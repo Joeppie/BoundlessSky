@@ -2,11 +2,11 @@
 // given outfitters (whatever the landing planet names — the planet's own
 // `outfitters` list is the source of truth, never a hardcoded shop).
 //
-// Milestone-1 scoped: the outfit catalog (outfits.txt, weapons.txt,
-// engines.txt, power.txt — the files the reference's outfitter sells), the
-// outfitter's stock (from sales.txt), and the category order (categories.txt).
-// Outfits are not installed yet — the screen is a read-only preview
-// (installation is Milestone 3).
+// The outfit catalog (outfits.txt, weapons.txt, engines.txt, power.txt — the
+// files the reference's outfitter sells), the outfitter's stock (from
+// sales.txt), and the category order (categories.txt). Buying installs the
+// outfit on the owned ship (src/game/PlayerInfo.ts buyOutfit); selling pays
+// the depreciated value (src/game/Depreciation.ts).
 
 import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';

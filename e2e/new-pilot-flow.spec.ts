@@ -55,7 +55,9 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await expect(page.locator('.shipyard-card').first()).toContainText('Shuttle');
-  await expect(page.locator('.shipyard-card').first()).toContainText('180,000');
+  // The reference prices a ship as chassis + its default outfits (the
+  // stockDepreciation.Value overload), not the chassis alone.
+  await expect(page.locator('.shipyard-card').first()).toContainText('338,000');
 
   // Buy the Shuttle: Enter → name input → type the ship name → Enter.
   await page.keyboard.press('Enter');
@@ -99,7 +101,7 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   // The mission was actually accepted (conditions + logs + fleet + credits).
   const state = await debugPlayer(page);
   expect(state.pilotName).toBe('Elena Voss');
-  expect(state.credits).toBe(300000);
+  expect(state.credits).toBe(142000);
   expect(state.totalShips).toBe(1);
   expect(state.ships).toEqual([{ givenName: 'Watchful', model: 'Shuttle' }]);
   expect(state.acceptedMissions).toContain('Intro [0]');

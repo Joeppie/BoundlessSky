@@ -81,3 +81,106 @@ export function parseOutfits(root: DataNode, onWarn?: (message: string) => void)
   }
   return outfits;
 }
+
+// --- installation feasibility (the reference's Outfit::CanAdd) --------------
+
+// The reference's Outfit::LowerLimit (Outfit.cpp:221-241): most attributes may
+// not be pushed below 0; a few families may go slightly below (they appear in
+// denominators or are incremented by 1); and a long list has no lower bound at
+// all — those are never checked. The tables are the reference's
+// MINIMUM_OVERRIDES (Outfit.cpp:46-146), trimmed to the attributes the four
+// outfit files this milestone serves actually define.
+
+// Attributes with no lower bound (the reference's nullopt entries).
+const NO_LOWER_LIMIT = new Set<string>([
+  'shield energy', 'shield fuel', 'shield heat',
+  'hull energy', 'hull fuel', 'hull heat', 'hull threshold',
+  'energy generation', 'energy consumption',
+  'fuel generation', 'fuel consumption', 'fuel energy', 'fuel heat',
+  'heat generation', 'flotsam chance',
+  'thrusting shields', 'thrusting hull', 'thrusting energy', 'thrusting fuel',
+  'thrusting heat', 'thrusting discharge', 'thrusting corrosion',
+  'thrusting ion', 'thrusting leak', 'thrusting burn', 'thrusting disruption',
+  'thrusting slowing',
+  'turning shields', 'turning hull', 'turning energy', 'turning fuel',
+  'turning heat', 'turning discharge', 'turning corrosion', 'turning ion',
+  'turning leak', 'turning burn', 'turning disruption', 'turning slowing',
+  'reverse thrusting shields', 'reverse thrusting hull', 'reverse thrusting energy',
+  'reverse thrusting fuel', 'reverse thrusting heat', 'reverse thrusting discharge',
+  'reverse thrusting corrosion', 'reverse thrusting ion', 'reverse thrusting leak',
+  'reverse thrusting burn', 'reverse thrusting disruption', 'reverse thrusting slowing',
+  'afterburner shields', 'afterburner hull', 'afterburner energy', 'afterburner fuel',
+  'afterburner heat', 'afterburner discharge', 'afterburner corrosion',
+  'afterburner ion', 'afterburner leak', 'afterburner burn', 'afterburner disruption',
+  'afterburner slowing',
+  'cooling energy',
+  'discharge resistance energy', 'discharge resistance fuel', 'discharge resistance heat',
+  'corrosion resistance energy', 'corrosion resistance fuel', 'corrosion resistance heat',
+  'ion resistance energy', 'ion resistance fuel', 'ion resistance heat',
+  'scramble resistance energy', 'scramble resistance fuel', 'scramble resistance heat',
+  'leak resistance energy', 'leak resistance fuel', 'leak resistance heat',
+  'burn resistance energy', 'burn resistance fuel', 'burn resistance heat',
+  'disruption resistance energy', 'disruption resistance fuel', 'disruption resistance heat',
+  'slowing resistance energy', 'slowing resistance fuel', 'slowing resistance heat',
+  'crew equivalent',
+  'cloaking energy', 'cloaking fuel', 'cloaking heat', 'cloaking hull',
+  'cloaking repair delay', 'cloaking shields', 'cloaking shield delay',
+  'cloaked firing',
+]);
+
+// Attributes with an explicit lower bound (the reference's numeric overrides):
+// the "protection"/"reduction" family may reach -0.99; the "multiplier"
+// family may reach -1.
+const LOWER_LIMIT_OVERRIDES: Record<string, number> = {
+  'shield protection': -0.99, 'hull protection': -0.99, 'energy protection': -0.99,
+  'fuel protection': -0.99, 'heat protection': -0.99, 'piercing protection': -0.99,
+  'force protection': -0.99, 'discharge protection': -0.99, 'drag reduction': -0.99,
+  'corrosion protection': -0.99, 'inertia reduction': -0.99, 'ion protection': -0.99,
+  'scramble protection': -0.99, 'leak protection': -0.99, 'burn protection': -0.99,
+  'disruption protection': -0.99, 'slowing protection': -0.99,
+  'hull multiplier': -1., 'hull repair multiplier': -1., 'hull energy multiplier': -1.,
+  'hull fuel multiplier': -1., 'hull heat multiplier': -1.,
+  'cloaked repair multiplier': -1., 'shield multiplier': -1.,
+  'shield generation multiplier': -1., 'shield energy multiplier': -1.,
+  'shield fuel multiplier': -1., 'shield heat multiplier': -1.,
+  'cloaked regen multiplier': -1., 'acceleration multiplier': -1.,
+  'turn multiplier': -1., 'turret turn multiplier': -1.,
+};
+
+// The lower bound for one attribute: null = no lower bound (never checked),
+// otherwise the minimum the aggregated value may not fall below.
+export function attributeLowerLimit(name: string): number | null {
+  if (NO_LOWER_LIMIT.has(name)) return null;
+  // The reference's special case (Outfit::CanAdd): "required crew" may not go
+  // below 1 for a non-automaton ship — every ship here is crewed, so the
+  // minimum is 1.
+  if (name === 'required crew') return 1;
+  const override = LOWER_LIMIT_OVERRIDES[name];
+  return override !== undefined ? override : 0;
+}
+
+// The reference's Outfit::CanAdd (Outfit.cpp:659-687): the maximum number of
+// `count` instances of `outfit` that can be added to a set of aggregated ship
+// attributes without any attribute falling below its lower bound. Returns the
+// number that fits — for a positive count, <= 0 means it does not fit; for a
+// negative count (removal), the result is 0 when removal would violate a
+// bound and negative when it is allowed.
+export function canAddAttributes(
+  aggregated: Map<string, number>,
+  outfit: Outfit,
+  count: number,
+): number {
+  for (const [name, value] of Object.entries(outfit.attributes)) {
+    if (!value) continue;
+    const minimum = attributeLowerLimit(name);
+    if (minimum === null) continue;
+    const current = aggregated.get(name) ?? 0;
+    if (current + value * count < minimum) {
+      // The reference's integer division truncates toward zero (and has no
+      // negative zero — normalize it away).
+      const fitted = Math.trunc((current - minimum) / -value);
+      count = fitted === 0 ? 0 : fitted;
+    }
+  }
+  return count;
+}

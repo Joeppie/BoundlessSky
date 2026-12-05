@@ -1,6 +1,8 @@
 // The shipyard — the stock the planet's named shipyards sell, parsed lazily
-// and served from memory. Milestone-scoped: one purchase, no licenses,
-// fleet management or storage (Milestone 2+). Every call fetches fresh — no
+// and served from memory. Buying and selling: the price is the chassis plus
+// the default outfits' value (src/game/PlayerInfo.ts shipCost / shipSellValue,
+// the reference's BuyShip / SellShip values); no licenses gate stock, no
+// quantity steppers, no storage (Milestone 3+). Every call fetches fresh — no
 // memoized promise — so a failed load can be retried by simply calling again.
 
 import { parseData } from './DataParser';

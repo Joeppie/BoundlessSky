@@ -19,8 +19,23 @@ export interface InstalledOutfit {
 // Outfit::Add). Every numeric attribute sums: "thrust", "drag", "turn",
 // "reverse thrust", and the movement modifiers "inertia reduction",
 // "drag reduction", "acceleration multiplier", "turn multiplier".
+//
+// The base carries the hardpoint counts the reference seeds into the ship's
+// base attributes (Ship.cpp:1053-1054: baseAttributes.Set("gun ports",
+// armament.GunCount()), and the turret count the same way) — the outfitter's
+// install checks (canAddAttributes) read "gun ports" / "turret mounts" from
+// the aggregated attributes, and the ships.txt attributes block does not
+// declare them; the `gun` / `turret` lines do (parsed into gunPorts /
+// turretMounts).
+export function shipBaseAttributes(ship: Ship): Map<string, number> {
+  const base = new Map<string, number>(Object.entries(ship.attributes ?? {}));
+  if (!base.has('gun ports')) base.set('gun ports', ship.gunPorts);
+  if (!base.has('turret mounts')) base.set('turret mounts', ship.turretMounts);
+  return base;
+}
+
 export function aggregateShipAttributes(ship: Ship, installed: InstalledOutfit[]): Map<string, number> {
-  const aggregated = new Map<string, number>(Object.entries(ship.attributes ?? {}));
+  const aggregated = new Map<string, number>(shipBaseAttributes(ship));
   for (const { outfit, count } of installed) {
     for (const [key, value] of Object.entries(outfit.attributes)) {
       aggregated.set(key, (aggregated.get(key) ?? 0) + value * count);
@@ -137,24 +152,45 @@ function sumWeapon(outfits: InstalledOutfit[], key: string): number {
   return total;
 }
 
-// Resolve the ship's outfit names against the catalog. Outfits the catalog
-// does not define are reported via onWarn and skipped — the screen never shows
-// a row for an outfit we cannot measure.
+// Resolve outfit entries against the catalog. Entries with the same name are
+// merged (the reference's Ship::outfits is a name → count map), summing
+// counts and keeping the first position. Outfits the catalog does not define
+// are reported via onWarn and skipped — the screen never shows a row for an
+// outfit we cannot measure.
+export function resolveOwnedOutfits(
+  entries: readonly { name: string; count: number }[],
+  label: string,
+  catalog: Map<string, Outfit>,
+  onWarn?: (message: string) => void,
+): InstalledOutfit[] {
+  const merged = new Map<string, InstalledOutfit>();
+  const order: string[] = [];
+  for (const entry of entries) {
+    const outfit = catalog.get(entry.name);
+    if (!outfit) {
+      onWarn?.(`ship "${label}": outfit "${entry.name}" not in the catalog — skipped`);
+      continue;
+    }
+    const existing = merged.get(entry.name);
+    if (existing) {
+      existing.count += entry.count;
+    } else {
+      merged.set(entry.name, { outfit, count: entry.count });
+      order.push(entry.name);
+    }
+  }
+  return order.map(name => merged.get(name)!);
+}
+
+// Resolve the ship model's outfit names against the catalog. Outfits the
+// catalog does not define are reported via onWarn and skipped — the screen
+// never shows a row for an outfit we cannot measure.
 export function resolveInstalledOutfits(
   ship: Ship,
   catalog: Map<string, Outfit>,
   onWarn?: (message: string) => void,
 ): InstalledOutfit[] {
-  const outfits: InstalledOutfit[] = [];
-  for (const entry of ship.outfits) {
-    const outfit = catalog.get(entry.name);
-    if (!outfit) {
-      onWarn?.(`ship "${ship.name}": outfit "${entry.name}" not in the catalog — skipped`);
-      continue;
-    }
-    outfits.push({ outfit, count: entry.count });
-  }
-  return outfits;
+  return resolveOwnedOutfits(ship.outfits, ship.name, catalog, onWarn);
 }
 
 // The display order for the outfits column (same order as the outfitter).

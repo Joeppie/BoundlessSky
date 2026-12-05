@@ -183,9 +183,17 @@ orbital positions, animated asteroids.
 
 ## The Outfitter
 
-- **Browsing only** — the outfitter lists the planet's own stock (the shops the planet
-  names) with thumbnails and details. **No install button** — installing outfits is
-  not modeled (Milestone 3), so there is no working install path and no fake button.
+- **Buy/install and sell work** — the outfitter lists the planet's own stock and can
+  buy & install an outfit (the reference's affordability and install checks, with its
+  messages verbatim) and sell one back at a depreciated refund. Installed outfits are
+  listed, and the owned ship's outfit list drives flight physics and jump readiness.
+- **No cargo or planetary storage** — an outfit leaves a ship only by being sold; there
+  is no "Sell Hull" / Uninstall-to-storage move, no quantity steppers, and planets do
+  not reprice stock over time (stock sells at full price).
+- **Licenses are recorded but inert** — buying a license records it (the reference's
+  `license: <root>` condition) but nothing gates on it yet.
+- **Linked outfits absent** — weapon-ammo auto-management is not modeled; installing
+  ammunition fires the reference's "ammunition for a weapon" check instead.
 - **Stock is read live from map planets.txt** — the shops a planet carries are the
   planet's own `outfitters`; never a hardcoded list.
 

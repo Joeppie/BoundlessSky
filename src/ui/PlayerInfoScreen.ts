@@ -16,8 +16,7 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Outfit } from '../game/Outfit';
 import {
   computeShipInfo,
-  resolveInstalledOutfits,
-  type InstalledOutfit,
+  resolveOwnedOutfits,
 } from '../game/ShipInfo';
 
 export interface PlayerInfoScreenOptions {
@@ -285,7 +284,9 @@ export class PlayerInfoScreen {
     }
 
     // --- compute the reference's stat table ---
-    const installed = resolveInstalledOutfits(model, this.catalog!, (m) => console.warn(m));
+    // The owned ship's live outfit list — outfits bought at an outfitter are
+    // installed on the ship, not on the shared model.
+    const installed = resolveOwnedOutfits(ship.outfits, model.name, this.catalog!, (m) => console.warn(m));
     const stats = computeShipInfo(model, installed);
     stats.name = ship.givenName;
 
@@ -303,7 +304,10 @@ export class PlayerInfoScreen {
 
     const headerRows: [string, string][] = [
       ['model:', model.name],
-      ['cost:', model.cost.toLocaleString('en-US')],
+      // The reference's "cost": the chassis plus the default outfits' value
+      // (ShipInfoDisplay: ship.Cost() = base + outfits — the price BuyShip
+      // charges).
+      ['cost:', this.player.shipCost(model, this.catalog!).toLocaleString('en-US')],
     ];
     const statsLines: [string, string][] = [];
 

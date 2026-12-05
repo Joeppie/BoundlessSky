@@ -14,13 +14,46 @@ import type { BookEntry } from './GameAction.ts';
 import { Account } from './Account.ts';
 import type { Date } from '../util/Date.ts';
 import type { Ship } from './Ship.ts';
+import type { Outfit } from './Outfit.ts';
 import type { Mission } from './Mission.ts';
+import { sellValue } from './Depreciation.ts';
+
+// The reference's OutfitterPanel::IsLicense / LicenseRoot
+// (OutfitterPanel.cpp:87-95): a license outfit is one whose name ends with
+// " License"; the root is the name without the suffix (the condition key is
+// "license: <root>"). Returns null when the name is not a license.
+export function licenseRoot(name: string): string | null {
+  const suffix = ' License';
+  return name.endsWith(suffix) ? name.slice(0, name.length - suffix.length) : null;
+}
+
+export interface OwnedOutfit {
+  // The outfit name as it appears in the outfit files, e.g. "X1700 Ion
+  // Thruster". One entry per acquisition — the reference's Depreciation
+  // records bin purchases by day, so entries with the same name are kept
+  // separate (selling takes the newest acquisition first).
+  name: string;
+  count: number;
+  // The day the outfit was acquired (Date::DaysSinceEpoch) — the depreciation
+  // record: the ship's purchase day for the model's default outfits
+  // (PlayerInfo::BuyShip → Depreciation::Buy), the purchase day for an outfit
+  // bought at an outfitter (PlayerInfo::AddStock's negative count).
+  boughtDay: number;
+}
 
 export interface OwnedShip {
   // The ship's model (from ships.txt).
   model: Ship;
   // The given name the player chose (or the model name when the name was left blank).
   givenName: string;
+  // The ship's live outfit list — the reference's Ship::outfits, per owned
+  // ship (never the shared model: the same model can be owned more than
+  // once). Starts as a copy of the model's default outfits; an outfit bought
+  // at an outfitter is added, a sold one removed.
+  outfits: OwnedOutfit[];
+  // The day (DaysSinceEpoch) the ship was bought — the depreciation record
+  // for the chassis and its default outfits.
+  boughtDay: number;
 }
 
 export class PlayerInfo {
@@ -179,19 +212,162 @@ export class PlayerInfo {
     this.specialLogs.get(category)!.set(heading, entry);
   }
 
-  // --- fleet ──────────────────────────────────────────────────────────────
+  // --- fleet and economy ----------------------------------------------------
 
-  // Whether the given model can be afforded with the current credits.
-  canAffordShip(model: Ship): boolean {
-    return this.account.credits >= model.cost;
+  // Today, in the reference's day numbering (Date::DaysSinceEpoch) — the day
+  // every purchase is recorded under. Without a date (an unloaded player),
+  // day 0: purchases and sales stay consistent with each other.
+  today(): number {
+    return this.date?.daysSinceEpoch() ?? 0;
   }
 
-  // Buy a ship: deduct its cost and add it to the fleet. Returns false (and
-  // changes nothing) when the player cannot pay.
-  buyShip(model: Ship, givenName: string): boolean {
-    if (!this.canAffordShip(model)) return false;
-    this.account.credits -= model.cost;
-    this.ships.push({ model, givenName });
+  // The price of a ship model — the reference's purchase price: the chassis
+  // (the listed cost) plus every default outfit at its cost. The reference
+  // charges exactly this (PlayerInfo::BuyShip: stockDepreciation.Value(*model)
+  // — the reference overload, hull + outfits; a planet's stock sells at full
+  // value with no purchase record) and shows it as the ship's "cost"
+  // (ShipInfoDisplay: ship.Cost() = base + outfits). Outfits the catalog does
+  // not define cannot be priced and are left out (the same skip-and-warn the
+  // outfit resolution does).
+  shipCost(model: Ship, catalog: Map<string, Outfit>): number {
+    let cost = model.cost;
+    for (const entry of model.outfits) {
+      const outfit = catalog.get(entry.name);
+      if (outfit) cost += outfit.cost * entry.count;
+    }
+    return cost;
+  }
+
+  // Whether the given model can be afforded with the current credits.
+  canAffordShip(model: Ship, catalog: Map<string, Outfit>): boolean {
+    return this.account.credits >= this.shipCost(model, catalog);
+  }
+
+  // Buy a ship: deduct its cost (chassis + default outfits) and add it to the
+  // fleet. Returns false (and changes nothing) when the player cannot pay.
+  // The reference's PlayerInfo::BuyShip also records the purchase day for the
+  // chassis and every default outfit (Depreciation::Buy), so a later sale
+  // depreciates from that day — recorded here too.
+  buyShip(model: Ship, givenName: string, catalog: Map<string, Outfit>): boolean {
+    const cost = this.shipCost(model, catalog);
+    if (this.account.credits < cost) return false;
+    this.account.credits -= cost;
+    const day = this.today();
+    this.ships.push({
+      model,
+      givenName,
+      outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
+      boughtDay: day,
+    });
+    return true;
+  }
+
+  // The sale value of an owned ship — the reference's
+  // FleetDepreciation().Value(ship, day): the chassis plus every installed
+  // outfit, each at its depreciated value. There is no storage in this
+  // milestone, so a sold ship always sells with its outfits (the reference's
+  // storeOutfits = false; "Sell" rather than "Sell Hull"). Outfits the
+  // catalog does not define cannot be priced and are left out (the same
+  // skip-and-warn the outfit resolution does).
+  shipSellValue(owned: OwnedShip, catalog: Map<string, Outfit>): number {
+    const day = this.today();
+    let value = sellValue(owned.model.cost, owned.boughtDay, day);
+    for (const entry of owned.outfits) {
+      const outfit = catalog.get(entry.name);
+      if (!outfit) continue;
+      value += sellValue(outfit.cost, entry.boughtDay, day) * entry.count;
+    }
+    return value;
+  }
+
+  // Sell a ship: pay its depreciated value (chassis + outfits) and remove it
+  // from the fleet. The reference's PlayerInfo::SellShip resets the flagship
+  // and FlagshipPtr picks the first available ship — here the flagship is
+  // ships[0], so removing the flagship promotes the next ship the same way.
+  // Returns the proceeds, or null when the ship is not in the fleet.
+  //
+  // The reference has no guard against selling the flagship or the last ship
+  // (ShipyardPanel::Sell → SellShip checks nothing) — the confirmation dialog
+  // is the only thing between the player and a stranded fleet, and it is
+  // kept.
+  sellShip(owned: OwnedShip, catalog: Map<string, Outfit>): number | null {
+    const index = this.ships.indexOf(owned);
+    if (index < 0) return null;
+    const proceeds = this.shipSellValue(owned, catalog);
+    this.account.credits += proceeds;
+    this.ships.splice(index, 1);
+    return proceeds;
+  }
+
+  // How many of an outfit the ship has installed (the reference's
+  // Ship::OutfitCount).
+  outfitCount(owned: OwnedShip, name: string): number {
+    return owned.outfits
+      .filter(e => e.name === name)
+      .reduce((sum, e) => sum + e.count, 0);
+  }
+
+  // The sale value of one installed outfit — the reference's
+  // FleetDepreciation().Value(outfit, day): the depreciated value of the
+  // newest acquisition of the name (the reference's fleet record sells the
+  // least depreciated items first — Depreciation::Depreciate walks the bins
+  // from the newest). Null when the ship has none.
+  outfitSellValue(owned: OwnedShip, outfit: Outfit): number | null {
+    const entry = this.newestOutfitEntry(owned, outfit.name);
+    if (!entry) return null;
+    return sellValue(outfit.cost, entry.boughtDay, this.today());
+  }
+
+  private newestOutfitEntry(owned: OwnedShip, name: string): OwnedOutfit | null {
+    let newest: OwnedOutfit | null = null;
+    for (const entry of owned.outfits) {
+      if (entry.name !== name) continue;
+      if (!newest || entry.boughtDay > newest.boughtDay) newest = entry;
+    }
+    return newest;
+  }
+
+  // Buy and install one outfit on one of the player's ships — the reference's
+  // MoveOutfit(Shop → Ship) at quantity 1: deduct the full cost (stock sells
+  // at full price with no purchase record) and record the purchase day. The
+  // install-feasibility check (checkCanBuyAndInstall) is the caller's job —
+  // it owns the error messages. Returns false (and changes nothing) when the
+  // player cannot pay.
+  buyOutfit(owned: OwnedShip, outfit: Outfit): boolean {
+    if (this.account.credits < outfit.cost) return false;
+    this.account.credits -= outfit.cost;
+    owned.outfits.push({ name: outfit.name, count: 1, boughtDay: this.today() });
+    return true;
+  }
+
+  // Sell one installed outfit back to the shop — the reference's
+  // MoveOutfit(Ship → Shop) at quantity 1: remove one from the newest
+  // acquisition of the name and pay its depreciated value. Returns the
+  // refund, or null when the ship has none installed.
+  sellOutfit(owned: OwnedShip, outfit: Outfit): number | null {
+    const entry = this.newestOutfitEntry(owned, outfit.name);
+    if (!entry) return null;
+    const refund = sellValue(outfit.cost, entry.boughtDay, this.today());
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      const index = owned.outfits.indexOf(entry);
+      if (index >= 0) owned.outfits.splice(index, 1);
+    }
+    this.account.credits += refund;
+    return refund;
+  }
+
+  // Buy a license — the reference's special license case (OutfitterPanel::
+  // MoveOutfit): a license is never installed on a ship; buying one pays the
+  // cost and records the "license: <root>" condition (the reference's
+  // PlayerInfo::AddLicense). The root is the name without the " License"
+  // suffix (OutfitterPanel::LicenseRoot). Returns false when the player
+  // cannot pay.
+  buyLicense(outfit: Outfit): boolean {
+    if (this.account.credits < outfit.cost) return false;
+    this.account.credits -= outfit.cost;
+    const root = licenseRoot(outfit.name);
+    if (root !== null) this.conditions.add(`license: ${root}`, 1);
     return true;
   }
 

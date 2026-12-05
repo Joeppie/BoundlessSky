@@ -74,7 +74,7 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
       activeMissions: game.player.acceptedMissions.map((m: any) => m.name),
     };
   });
-  expect(state.credits).toBe(300000);
+  expect(state.credits).toBe(142000);
   expect(state.active).toBe(1);
   expect(state.activeMissions).toContain('Intro [0]');
 });
