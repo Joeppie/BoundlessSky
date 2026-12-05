@@ -13,7 +13,7 @@
 //   node scripts/deploy-pages.mjs --no-push  build and commit, push nothing
 
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 const CONTENT_BASE = 'https://cdn.jsdelivr.net/gh/endless-sky/endless-sky@v0.11.4';
 const BRANCH = 'release';
@@ -31,14 +31,25 @@ if (!existsSync('dist/index.html')) {
 // 2. The source commit the site was built from, for the commit message.
 const source = git('rev-parse --short HEAD');
 
-// 3. An orphan commit holding dist/ alone, through a temporary index — the
-//    working tree and main's history are never touched. dist/ is gitignored on
-//    main, hence the forced add.
+// 3. An orphan commit holding the built site at the branch root — Pages serves
+//    the branch root, so the dist/ prefix must never appear. Staged with
+//    plumbing through a temporary index: the working tree and main's history
+//    are never touched.
+writeFileSync('dist/.nojekyll', ''); // belt-and-braces: no Jekyll processing
 const emptyTree = git('hash-object -t tree /dev/null');
 const env = { ...process.env, GIT_INDEX_FILE: '.git/deploy-index' };
 const run = (cmd) => execSync(cmd, { stdio: 'inherit', env, encoding: 'utf8' });
 run(`git read-tree ${emptyTree}`);
-run('git add -f dist');
+const files = execSync('find dist -type f', { encoding: 'utf8' })
+  .split('\n')
+  .map((line) => line.trim())
+  .filter(Boolean);
+if (files.length === 0) throw new Error('dist/ is empty — nothing to deploy');
+for (const file of files) {
+  const rel = file.slice('dist/'.length);
+  const blob = git(`hash-object -w -- "${file}"`);
+  run(`git update-index --add --cacheinfo 100644,${blob},"${rel}"`);
+}
 const tree = git('write-tree', { env });
 const message = `Pages release build of ${source}`;
 const commit = git(`commit-tree ${tree} -m ${JSON.stringify(message)}`, { env });
