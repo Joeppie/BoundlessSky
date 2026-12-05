@@ -17,6 +17,13 @@
 // - takeoff → sounds/takeoff.wav — played when the player departs a planet
 //   (PlayerInfo::TakeOff).
 //
+// Plus the reference's weapon sounds (the `sound` attribute of the weapon
+// blocks, played by Hardpoint::Fire at the muzzle — Hardpoint.cpp:505-509)
+// and the explosion tiers (effects.txt:155-224 — the "explode" effects a
+// destroyed ship rolls, each with its sound). The reference registers a
+// "name~.wav" file under the name without the "~" (audio/Audio.cpp:158-164),
+// so the laser sounds map to the "~" files.
+//
 // Audio is initialized on user gesture (the browser's autoplay policy), so
 // the loading panel unlocks it on first interaction.
 
@@ -28,7 +35,26 @@ export type UiSound =
   | 'failure'
   | 'hyperdrive'
   | 'landing'
-  | 'takeoff';
+  | 'takeoff'
+  // Weapon fire sounds (data/human/weapons.txt `sound` lines).
+  | 'blaster'
+  | 'laser'
+  | 'heavyLaser'
+  | 'meteor'
+  | 'javelin'
+  | 'rocket'
+  // The missile hit sound — played through the "missile hit" effect's sound
+  // line (effects.txt:246-252); the laser/blaster impact effects are
+  // sprite-only (weapons.txt:131, :308).
+  | 'missileHit'
+  // Explosion tiers (effects.txt "explosion" effects) and the final-explosion
+  // sounds a destroyed ship's last hit plays.
+  | 'explosionSmall'
+  | 'explosionMedium'
+  | 'explosionLarge'
+  | 'finalExplosionSmall'
+  | 'finalExplosionMedium'
+  | 'finalExplosionLarge';
 
 const SOUND_FILES: Record<UiSound, string> = {
   normal: '/content/sounds/ui/click.wav',
@@ -39,6 +65,19 @@ const SOUND_FILES: Record<UiSound, string> = {
   hyperdrive: '/content/sounds/hyperdrive.wav',
   landing: '/content/sounds/landing.wav',
   takeoff: '/content/sounds/takeoff.wav',
+  blaster: '/content/sounds/blaster.wav',
+  laser: '/content/sounds/laser~.wav',
+  heavyLaser: '/content/sounds/heavy laser~.wav',
+  meteor: '/content/sounds/meteor.wav',
+  javelin: '/content/sounds/javelin.wav',
+  rocket: '/content/sounds/rocket.wav',
+  missileHit: '/content/sounds/missile hit.wav',
+  explosionSmall: '/content/sounds/explosion small.wav',
+  explosionMedium: '/content/sounds/explosion medium.wav',
+  explosionLarge: '/content/sounds/explosion large.wav',
+  finalExplosionSmall: '/content/sounds/final explosion small.wav',
+  finalExplosionMedium: '/content/sounds/final explosion medium.wav',
+  finalExplosionLarge: '/content/sounds/final explosion large.wav',
 };
 
 export class Audio {
@@ -93,4 +132,31 @@ export class Audio {
       await this.context.resume();
     }
   }
+}
+
+// Maps a weapon's `sound` attribute (data/human/weapons.txt) onto the loaded
+// keys. Null when the name is not in the curated set — the shot is then
+// silent, never mis-sounded (the reference has dozens of weapon sounds; the
+// served weapons' six are loaded above).
+export function weaponSoundKey(soundName: string): UiSound | null {
+  switch (soundName) {
+    case 'blaster': return 'blaster';
+    case 'laser': return 'laser';
+    case 'heavy laser': return 'heavyLaser';
+    case 'meteor': return 'meteor';
+    case 'javelin': return 'javelin';
+    case 'rocket': return 'rocket';
+    default: return null;
+  }
+}
+
+// The explosion tier for one destroyed ship, by hull mass. Labeled heuristic:
+// the reference rolls the hull's weighted `explode` effect lines (ships.txt,
+// e.g. the Hawk's "tiny explosion" 15 / "small explosion" 5 — Ship.cpp:803-809)
+// and those lines are not parsed here, so a mass band stands in. `final` picks
+// the ship's "final explode" sound (played on the killing blow).
+export function explosionSoundKey(mass: number, final: boolean): UiSound {
+  const tier = mass < 100 ? 'Small' : mass < 250 ? 'Medium' : 'Large';
+  const key = (final ? 'finalExplosion' : 'explosion') + tier;
+  return key as UiSound;
 }

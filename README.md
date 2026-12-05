@@ -27,7 +27,9 @@ image, description with live conditions, the Shipyard/Outfitter/Player Info/Depa
 the shipyard opens over it at game start for a pilot with no ships), the shipyard (buy a ship
 from the planet's own stock; the purchase is silent) and the first quest (the "Intro [0]"
 mission: the planet menu offers its conversation once you own a ship; accept or decline).
-Milestone 2 adds the flight view, warp/hyperspace, the star map, touch steering and the
+Milestone 2 adds the flight view, warp/hyperspace, the star map, touch steering,
+beam and projectile weapons (Tab to fire, drawn by a shader effects layer) and the
+
 mobile layouts, and friendly in-system NPC traffic; the shipyard and outfitter now buy AND
 sell (ships and outfits) on the reference's depreciation model. The flow follows the
 reference's (StartConditionsPanel::OnConversationEnd, PlanetPanel::Step);

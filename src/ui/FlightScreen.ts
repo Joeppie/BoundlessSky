@@ -23,16 +23,35 @@
 // deceleration), and the departure sound (sounds/hyperdrive.wav) plays the
 // moment the ship begins entering hyperspace.
 // Not modeled (docs/LIMITS.md): jump fuel cost, landing accessibility/politics
-// checks, NPC ships and combat.
+// checks, NPC ships and combat. Weapons are implemented (src/game/Weapons.ts —
+// the reference's firing/projectile/damage models; Tab fires, the reference's
+// primary-weapon key): the player's installed weapon outfits fire, projectiles
+// and beams hit traffic ships and asteroids, and destroyed ships explode. The
+// effects are shader-drawn on a WebGL layer over the map
+// (src/render/EffectsLayer.ts). Recorded gaps: no ammunition consumption (no
+// cargo model), no turret auto-aim, no traffic return fire (so nothing damages
+// the player yet — the damage/destruction pipeline is wired and unit-tested),
+// and no game-over flow beyond the reference's destroyed message.
 
 import { createScreen } from './Panel';
 import { MapScreen } from './MapScreen';
 import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 import { loadSystem } from '../data/SystemData';
-import type { Audio } from '../audio/Audio';
+import { explosionSoundKey, weaponSoundKey, type Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
+import { PLAYER_GOVERNMENT } from '../game/Politics';
+import {
+  WeaponSystem,
+  createWeaponMounts,
+  loadWeaponInfos,
+  regenerateShields,
+  type Combatant,
+  type OutfitWeaponInfo,
+  type WeaponEvent,
+} from '../game/Weapons';
+import { EffectsLayer, weaponGlowColor, type ProjectileView } from '../render/EffectsLayer';
 import {
   stepScene,
   type ScenePlacement,
@@ -150,6 +169,14 @@ const SPRITE_WORLD_SCALE = 0.5;
 const STEP_SECONDS = 1 / 60;
 const MAX_STEPS_PER_FRAME = 8;
 
+// Collision radii in world units. The reference sweeps a projectile against
+// the ship's sprite mask (CollisionSet.cpp:188-190) and the asteroid field's
+// own masks (AsteroidField.cpp:127-155); one circle per hull and one per rock
+// is the labeled stand-in — a ship sprite draws ~25×35 world units at the
+// default zoom, an asteroid sprite ~35×35.
+const SHIP_RADIUS = 16;
+const ASTEROID_RADIUS = 17.5;
+
 // Friendly ambient hail lines, in the spirit of the reference's government
 // "friendly hail" phrases (data/human/hails.txt).
 const FRIENDLY_HAILS = [
@@ -261,6 +288,34 @@ export class FlightScreen {
   private messageText: HTMLElement | null = null;
   private messageTimer: number | null = null;
 
+  // --- weapons and effects (src/game/Weapons.ts, src/render/EffectsLayer.ts) ---
+  // The shader-drawn effects layer over the map (beams, bolts, impacts).
+  private effects: EffectsLayer | null = null;
+  // The fire command held (the reference's Command::PRIMARY — Tab,
+  // keys.txt:7 "Fire primary weapon" 9 = SDLK_TAB).
+  private firingHeld = false;
+  private weaponSystem: WeaponSystem | null = null;
+  private weaponInfoFailed = false;
+  // The player's shields/hull — the reference's levels.shields/hull
+  // (Entity.cpp). No enemy fire exists yet (traffic return fire is out of
+  // scope — recorded gap), so nothing currently lands on it; the damage and
+  // destruction pipeline is the shared one and is unit-tested.
+  private playerCombat: Combatant | null = null;
+  private gameOver = false;
+  // Traffic ships' combat adapters, built lazily from the hull catalog
+  // (shields/hull come from the ship model's attributes).
+  private trafficCombat = new Map<TrafficShip, { combat: Combatant; ship: TrafficShip }>();
+  private trafficCombatById = new Map<string, { combat: Combatant; ship: TrafficShip }>();
+  private nextCombatId = 1;
+  // The armament row and the shields/hull readouts (real values — the corner
+  // HUD's rings stay decorative, docs/LIMITS.md).
+  private weaponRowEl: HTMLElement | null = null;
+  private shieldsText: HTMLElement | null = null;
+  private hullText: HTMLElement | null = null;
+  private lastWeaponRowText = '';
+  private lastIntegrityText = '';
+  private blurHandler = (): void => { this.firingHeld = false; };
+
   constructor(options: FlightScreenOptions) {
     this.audio = options.audio;
     this.player = options.player;
@@ -278,6 +333,9 @@ export class FlightScreen {
 
     this.keyupHandler = (event) => this.handleKeyUp(event);
     window.addEventListener('keyup', this.keyupHandler);
+    // A window that loses focus never sees the Tab keyup — drop the held fire
+    // command so the weapons do not stay welded on.
+    window.addEventListener('blur', this.blurHandler);
 
     this.element = createScreen('flight-screen');
 
@@ -313,6 +371,10 @@ export class FlightScreen {
     const mapWrap = document.createElement('div');
     mapWrap.className = 'flight-map-wrap';
     mapWrap.append(this.loadingEl, this.mapSvg);
+    // The shader-drawn effects layer, stacked over the SVG map (its own WebGL
+    // canvas — the backdrop's context is behind the screens and paused here;
+    // see src/render/EffectsLayer.ts).
+    this.effects = new EffectsLayer(mapWrap);
 
     const hud = document.createElement('div');
     hud.className = 'flight-hud';
@@ -361,8 +423,39 @@ export class FlightScreen {
     maxValue.textContent = '—';
     this.maxSpeedText = maxValue;
     maxBox.append(maxLabel, maxValue);
-    readout.append(speedBox, maxBox);
+    // The shields/hull readouts — the reference's levels.shields/hull, live
+    // values (the corner HUD's rings stay decorative 100%, docs/LIMITS.md).
+    const shieldsBox = document.createElement('div');
+    shieldsBox.className = 'flight-speed-box';
+    const shieldsLabel = document.createElement('div');
+    shieldsLabel.className = 'flight-speed-label';
+    shieldsLabel.textContent = 'shields';
+    const shieldsValue = document.createElement('div');
+    shieldsValue.className = 'flight-speed-value flight-integrity';
+    shieldsValue.textContent = '—';
+    this.shieldsText = shieldsValue;
+    shieldsBox.append(shieldsLabel, shieldsValue);
+    const hullBox = document.createElement('div');
+    hullBox.className = 'flight-speed-box';
+    const hullLabel = document.createElement('div');
+    hullLabel.className = 'flight-speed-label';
+    hullLabel.textContent = 'hull';
+    const hullValue = document.createElement('div');
+    hullValue.className = 'flight-speed-value flight-integrity';
+    hullValue.textContent = '—';
+    this.hullText = hullValue;
+    hullBox.append(hullLabel, hullValue);
+    readout.append(speedBox, maxBox, shieldsBox, hullBox);
     hud.appendChild(readout);
+
+    // The armament row — the installed weapon outfits and their cooldown
+    // state (the reference's per-hardpoint reload counters, Hardpoint.cpp
+    // :499-503; one row here, updated on change).
+    const armament = document.createElement('div');
+    armament.className = 'flight-armament';
+    armament.textContent = 'armament…';
+    this.weaponRowEl = armament;
+    hud.appendChild(armament);
 
     const controls = document.createElement('div');
     controls.className = 'flight-controls';
@@ -371,7 +464,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. T targets a ship, H hails it. On touch: hold the map to steer toward your finger.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold the map to steer toward your finger.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -392,6 +485,21 @@ export class FlightScreen {
         this.jumpSpeed = scene.jumpSpeed;
         this.scramThreshold = scene.scramThreshold;
         this.spawnShip();
+        this.initPlayerCombat();
+        // The weapon specs load alongside the scene (the outfit catalog's
+        // numeric attributes carry no sprite/sound/ammo strings — Weapons.ts
+        // parses the same files for the full weapon blocks). Until they
+        // resolve the armament row reads "armament…", never a wrong list.
+        loadWeaponInfos((m) => console.warn(m))
+          .then((infos) => {
+            if (this.destroyed) return;
+            this.buildWeaponSystem(infos);
+          })
+          .catch((err) => {
+            if (this.destroyed) return;
+            console.warn('flight: weapon infos failed to load', err);
+            this.weaponInfoFailed = true;
+          });
         this.buildView();
         this.updateMaxSpeed();
         this.refreshControls();
@@ -1117,6 +1225,276 @@ export class FlightScreen {
     this.trafficVisuals = [];
   }
 
+  // --- weapons (src/game/Weapons.ts) ------------------------------------------
+
+  // The player's shields/hull combatant — the reference's levels.shields/hull,
+  // from the ship's base attributes (the Ship Info tab's numbers; shield
+  // generators add the regeneration rate, not the maximum — power.txt).
+  private initPlayerCombat(): void {
+    if (!this.shipInfo || this.playerCombat) return;
+    this.playerCombat = {
+      id: 'player',
+      x: this.state.x,
+      y: this.state.y,
+      vx: this.state.vx,
+      vy: this.state.vy,
+      radius: SHIP_RADIUS,
+      shields: this.shipInfo.shields,
+      maxShields: this.shipInfo.shields,
+      hull: this.shipInfo.hull,
+      maxHull: this.shipInfo.hull,
+      dead: false,
+    };
+  }
+
+  // Build the firing mounts from the installed outfits (the owned ship's live
+  // outfit list, resolved by the flight scene's ship info). An Ammunition
+  // outfit with no launcher installed fires through its launcher's spec — the
+  // labeled stand-in (Weapons.ts header; no cargo/ammo model).
+  private buildWeaponSystem(infos: Map<string, OutfitWeaponInfo>): void {
+    if (!this.shipInfo) return;
+    const installed = this.shipInfo.outfits.map(i => ({ name: i.outfit.name, count: i.count }));
+    this.weaponSystem = new WeaponSystem(createWeaponMounts(infos, installed));
+  }
+
+  // One step of the weapon system, in the reference's frame order: the ships
+  // moved first (stepFlight/stepTraffic above), then Ship::Fire, then the
+  // projectile move, then the collision sweep (Engine::Advance).
+  private stepWeapons(): void {
+    if (!this.weaponSystem || !this.physics || this.gameOver) return;
+    // A ship in hyperspace or landing issues no fire commands and its
+    // projectiles are not stepped (the view is handing over).
+    if (this.hyperspace || this.landing) return;
+    const pc = this.playerCombat;
+    if (!pc) return;
+    // Keep the player's combatant in sync with the flight state.
+    pc.x = this.state.x;
+    pc.y = this.state.y;
+    pc.vx = this.state.vx;
+    pc.vy = this.state.vy;
+    // Shield regeneration — 60 × the aggregated "shield generation" per second
+    // (Ship.cpp:5004-5067), immediate (the reference's "shield delay" is 0 by
+    // default and is not parsed here — labeled in Weapons.ts).
+    regenerateShields(pc, (this.shipInfo?.shieldsPerSecond ?? 0) / 60);
+
+    // The traffic combatants, synced from the traffic state.
+    const targets: Combatant[] = [];
+    for (const ship of this.traffic) {
+      if (ship.dead) continue;
+      const entry = this.trafficCombatant(ship);
+      if (!entry) continue;
+      entry.combat.x = ship.state.x;
+      entry.combat.y = ship.state.y;
+      entry.combat.vx = ship.state.vx;
+      entry.combat.vy = ship.state.vy;
+      entry.combat.dead = ship.dead;
+      targets.push(entry.combat);
+    }
+    // Drop the adapters of ships that left the system.
+    if (this.trafficCombat.size > 0) {
+      for (const [ship, entry] of this.trafficCombat) {
+        if (ship.dead || !this.traffic.includes(ship)) {
+          this.trafficCombat.delete(ship);
+          this.trafficCombatById.delete(entry.combat.id);
+        }
+      }
+    }
+
+    // The asteroid field's rocks (regular asteroids; minables are not hit —
+    // the reference's CollideMinables path is out of scope).
+    const asteroids = this.scene
+      ? this.scene.asteroids.filter(a => !a.minable).map(a => ({ x: a.x, y: a.y, radius: ASTEROID_RADIUS }))
+      : [];
+
+    const result = this.weaponSystem.step({
+      shooter: {
+        x: this.state.x,
+        y: this.state.y,
+        vx: this.state.vx,
+        vy: this.state.vy,
+        facing: this.state.facing,
+      },
+      // The fire command: Tab held (keys.txt:7), blocked while the star map
+      // takes the keyboard.
+      firing: this.firingHeld && !this.mapOpen,
+      targets,
+      asteroids,
+      // The reference's government filter (CollisionSet.cpp:184-187): a
+      // projectile hits a ship when that ship is an enemy of the shooter's
+      // government or is the shooter's current target — friendly hulls let the
+      // shot pass through unless targeted (T/click). Before the politics data
+      // loads, everything is hittable (the reference always has governments).
+      hittable: (c) => {
+        const entry = this.trafficCombatById.get(c.id);
+        if (!entry) return false;
+        const politics = this.trafficFleet?.politics ?? null;
+        if (!politics) return true;
+        return politics.isEnemy(PLAYER_GOVERNMENT, entry.ship.government) || this.targetShip === entry.ship;
+      },
+      rand: Math.random,
+    });
+    this.handleWeaponEvents(result.events);
+
+    // The player's destruction check — hull below 0 (Entity.cpp:237-240).
+    // Nothing damages the player yet (traffic return fire is out of scope —
+    // recorded gap), so this is a safety net that fires the moment any damage
+    // source is wired; the pipeline itself is unit-tested (Weapons.test.ts).
+    if (pc.hull < 0 && !this.gameOver) this.onPlayerDestroyed();
+  }
+
+  // The combat adapter for one traffic ship: shields/hull from the hull model
+  // (the catalog the fleet tick already loaded), built lazily.
+  private trafficCombatant(ship: TrafficShip): { combat: Combatant; ship: TrafficShip } | null {
+    const existing = this.trafficCombat.get(ship);
+    if (existing) return existing;
+    const model = this.trafficFleet?.catalog.get(ship.name);
+    if (!model) return null;
+    const combat: Combatant = {
+      id: `traffic-${this.nextCombatId++}`,
+      x: ship.state.x,
+      y: ship.state.y,
+      vx: ship.state.vx,
+      vy: ship.state.vy,
+      radius: SHIP_RADIUS,
+      shields: model.shields,
+      maxShields: model.shields,
+      hull: model.hull,
+      maxHull: model.hull,
+      dead: false,
+    };
+    const entry = { combat, ship };
+    this.trafficCombat.set(ship, entry);
+    this.trafficCombatById.set(combat.id, entry);
+    return entry;
+  }
+
+  // The view-side consequences of one step's weapon events: the fire sound and
+  // the beam quad, the impact flash, the destruction explosion + removal.
+  private handleWeaponEvents(events: WeaponEvent[]): void {
+    for (const event of events) {
+      switch (event.kind) {
+        case 'fire': {
+          const soundKey = weaponSoundKey(event.spec.sound);
+          if (soundKey) this.audio.play(soundKey);
+          if (event.beamLength > 0) {
+            // The pinned reference's "beam" weapons (velocity 300-400,
+            // lifetime 1 — weapons.txt:254/:318): the reference draws the
+            // stretched beam sprite for the one step the projectile lives;
+            // the glowing shimmering quad is the labeled stand-in.
+            const color = weaponGlowColor(event.spec.sprite, event.spec.category);
+            this.effects?.addBeam(event.x, event.y, event.aimX, event.aimY, event.beamLength, 5, color, 300);
+          }
+          break;
+        }
+        case 'hit': {
+          const color = weaponGlowColor(event.spec.sprite, event.spec.category);
+          this.effects?.addImpact(event.x, event.y, color, 1);
+          // The reference's missile hit plays its sound through the "missile
+          // hit" effect (effects.txt:246-252); the blaster/laser impact
+          // effects are sprite-only (weapons.txt:131, :308).
+          if (event.spec.hitEffect === 'missile hit') this.audio.play('missileHit');
+          break;
+        }
+        case 'destroyed': {
+          const entry = this.trafficCombatById.get(event.targetId);
+          if (entry) {
+            // Removal rides the traffic module's own dead-ship path (the
+            // sprite is dropped and the list filtered on the next frame).
+            entry.ship.dead = true;
+            if (this.targetShip === entry.ship) {
+              this.targetShip = null;
+              this.refreshShipTargetMarker();
+            }
+            // The reference posts no message for an NPC kill; this status line
+            // is the milestone's feedback, not a reference string.
+            this.setStatusMessage(`${entry.ship.name} destroyed.`);
+          }
+          const mass = entry?.ship.physics.mass ?? 200;
+          const strength = Math.max(0.6, Math.min(2, mass / 200));
+          this.effects?.addExplosion(event.x, event.y, strength);
+          this.audio.play(explosionSoundKey(mass, false));
+          break;
+        }
+        case 'expire':
+          // The projectile's die effect would appear here (Projectile.cpp
+          // :152-163) — not drawn in this milestone.
+          break;
+      }
+    }
+  }
+
+  // The player's ship destroyed — hull below 0. The reference's message is
+  // posted verbatim (Ship.cpp:4724-4727: "Your <model> \"<name>\" has been
+  // destroyed."). The reference's post-destruction flow (the ship written off,
+  // a replacement arranged through the story) is not trivial and not modeled —
+  // the game-over gap is the message plus the ship left drifting, recorded for
+  // docs/LIMITS.md.
+  private onPlayerDestroyed(): void {
+    this.gameOver = true;
+    this.autopilot = null;
+    this.firingHeld = false;
+    const pc = this.playerCombat;
+    if (pc) this.effects?.addExplosion(pc.x, pc.y, 2);
+    this.audio.play(explosionSoundKey(this.physics?.mass ?? 200, true));
+    const flagship = this.player.flagship();
+    const model = flagship?.model.name ?? 'ship';
+    const givenName = flagship?.givenName ?? '';
+    this.setStatusMessage(`Your ${model} "${givenName}" has been destroyed.`);
+  }
+
+  // Push the effects layer: the same camera numbers as the SVG world group,
+  // the live projectiles as bolts (beam weapons were drawn as beam quads at
+  // fire time), then one frame.
+  private renderEffects(): void {
+    const effects = this.effects;
+    if (!effects || !effects.available) return;
+    effects.setCamera(this.state.x, this.state.y, this.zoom(), this.mapRect.width / 2, this.mapRect.height / 2);
+    const views: ProjectileView[] = [];
+    if (this.weaponSystem) {
+      for (const p of this.weaponSystem.projectiles) {
+        if (p.spec.isBeam) continue;
+        views.push({ x: p.x, y: p.y, vx: p.vx, vy: p.vy, color: weaponGlowColor(p.spec.sprite, p.spec.category) });
+      }
+    }
+    effects.syncProjectiles(views);
+    effects.render(performance.now());
+  }
+
+  // The armament row — the installed weapons and their cooldown state, updated
+  // on change.
+  private refreshWeaponHud(): void {
+    if (!this.weaponRowEl) return;
+    let text: string;
+    if (this.weaponInfoFailed) {
+      text = 'armament unavailable';
+    } else if (!this.weaponSystem) {
+      text = 'armament…';
+    } else if (this.weaponSystem.mounts.length === 0) {
+      text = 'no weapons installed';
+    } else {
+      const parts = this.weaponSystem.mounts.map(
+        m => `${m.outfitName} ×${m.count} ${m.cooldown > 0 ? 'reloading' : 'ready'}`,
+      );
+      text = `Tab fire — ${parts.join(' · ')}`;
+    }
+    if (text === this.lastWeaponRowText) return;
+    this.lastWeaponRowText = text;
+    this.weaponRowEl.textContent = text;
+  }
+
+  // The shields/hull readouts — real values, updated on change.
+  private refreshIntegrity(): void {
+    if (!this.shieldsText || !this.hullText || !this.playerCombat) return;
+    const pc = this.playerCombat;
+    const shields = `${Math.ceil(Math.max(0, pc.shields))} / ${pc.maxShields}`;
+    const hull = `${Math.ceil(Math.max(0, pc.hull))} / ${pc.maxHull}`;
+    const pair = `${shields}|${hull}`;
+    if (pair === this.lastIntegrityText) return;
+    this.lastIntegrityText = pair;
+    this.shieldsText.textContent = shields;
+    this.hullText.textContent = hull;
+  }
+
   // A brief expanding ring at a world position — the flash of a ship arriving
   // or leaving through hyperspace.
   private addWarpFlash(x: number, y: number): void {
@@ -1297,6 +1675,9 @@ export class FlightScreen {
     };
     stepTraffic(this.traffic, ctx);
     this.drainTrafficVisuals();
+    // The weapons step rides the same engine step (the reference fires, moves
+    // projectiles and resolves collisions in Engine::Advance).
+    this.stepWeapons();
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------
@@ -1634,6 +2015,9 @@ export class FlightScreen {
     this.updateAsteroidTransforms();
     this.updatePlanetTransforms();
     this.updateTrafficTransforms();
+    this.refreshWeaponHud();
+    this.refreshIntegrity();
+    this.renderEffects();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;
       if (text !== this.lastSpeedText) {
@@ -1680,7 +2064,11 @@ export class FlightScreen {
   private refreshStatus(): void {
     if (!this.statusText) return;
     let text: string;
-    if (this.hyperspace) {
+    if (this.gameOver) {
+      // The game-over gap: the reference's post-destruction flow is not
+      // modeled — the ship is left drifting with the destroyed message.
+      text = 'destroyed';
+    } else if (this.hyperspace) {
       text = this.hyperspace.phase === 'entering' ? 'entering hyperspace…' : 'exiting hyperspace…';
     } else if (this.landing) {
       text = 'landing…';
@@ -1986,6 +2374,12 @@ export class FlightScreen {
 
   private handleKeyUp(event: KeyboardEvent): void {
     const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    // The fire command is held while Tab is held (Engine.cpp:2200 keeps
+    // PRIMARY active while the key is down).
+    if (canonical === 'Tab') {
+      this.firingHeld = false;
+      return;
+    }
     if (this.heldControlKeys.delete(canonical)) {
       this.refreshInputFromKeys();
     }
@@ -2001,6 +2395,16 @@ export class FlightScreen {
     }
     if (canonical === 'm') {
       this.openMap();
+      return true;
+    }
+
+    // The reference's fire key is Tab (keys.txt:7 — "Fire primary weapon" 9 =
+    // SDLK_TAB). Holding it holds the fire command; the weapons step gates on
+    // it (stepWeapons). Right-click firing (the mouse-steering alternate,
+    // Engine.cpp:2414-2439) is not modeled — no mouse steering here.
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      this.firingHeld = true;
       return true;
     }
 
@@ -2067,11 +2471,15 @@ export class FlightScreen {
   unmount(): void {
     this.destroyed = true;
     this.heldControlKeys.clear();
+    this.firingHeld = false;
     window.removeEventListener('keyup', this.keyupHandler);
     window.removeEventListener('resize', this.resizeHandler);
+    window.removeEventListener('blur', this.blurHandler);
     if (this.animationFrame !== null) cancelAnimationFrame(this.animationFrame);
     this.animationFrame = null;
     if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
+    this.effects?.destroy();
+    this.effects = null;
     this.element.classList.remove('is-visible');
   }
 }

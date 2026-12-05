@@ -381,3 +381,35 @@ The same honesty rules are in the code, next to the code:
 - `src/ui/OutfitterScreen.ts` — browsing only; no install button.
 - `src/ui/PlayerInfoScreen.ts` — untracked stats footnoted; no install button.
 - `src/ui/PlanetMenuScreen.ts` — unimplemented panels hidden.
+## Weapons (beam and projectile)
+
+- **Ammo is never expended.** Firing never deducts ammunition: the reference's
+  `Hardpoint::ExpendAmmo` reads cargo (Hardpoint.cpp:515-517) and this
+  milestone has no cargo model. At the pin, Meteor Missile and Javelin are
+  *ammunition* outfits, not weapons; an installed one fires through a labeled
+  stand-in carrying the consuming launcher's reference firing attributes, and a
+  real launcher skips the stand-in. Storage containers (Meteor Missile Box)
+  never fire.
+- **Turrets fire along the facing.** The reference swivels turrets onto the
+  target (AI.cpp:909 AimTurrets); ours fire forward like fixed guns.
+- **Nothing damages the player in-game yet.** Traffic never fires back, so the
+  player damage pipeline (shields/hull, regen, destruction with the reference's
+  verbatim destroyed message) is wired and unit-tested but has no source to
+  meet. It activates the moment any damage source lands.
+- **No game-over flow.** Destruction plays the reference's message, an
+  explosion and a status line; the reference's post-destruction flow is not
+  modeled.
+- **Missiles fly straight.** No homing or tracking (the Meteor stand-in's
+  homing/infrared absent); acceleration and drag integrate, turn does not.
+- **Weapons fire from the ship's position.** ships.txt `gun x y` offsets are
+  parsed as counts only.
+- **Collisions are circles.** One circle per hull and per rock stands in for
+  the reference's sprite masks; minables are not hittable (regular asteroids
+  stop projectiles); explosion tiers key off hull mass, not the per-hull
+  `explode` lines; die effects and submunitions are emitted but not drawn.
+- **Beams are fast short-lived projectiles.** At this pin the reference has no
+  Beam class and no `beams` attribute in the data — beams are velocity-300/400,
+  lifetime-1 projectiles; the shimmering quad in the effects layer is a labeled
+  stand-in for the reference's one-frame stretched beam sprite.
+- **The shields/hull readouts live on the flight HUD.** The corner-HUD rings
+  stay decorative; the flight view carries the live values.
