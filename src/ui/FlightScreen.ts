@@ -274,6 +274,12 @@ export class FlightScreen {
     this.mapSvg.setAttribute('tabindex', '0');
     this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again or press L to land, Shift+S to stop, Space to jump');
     this.mapSvg.addEventListener('click', (event) => this.handleClick(event));
+    // Touch steering (phone): press-and-hold the map (off a planet) turns the
+    // ship toward the held point — the touch substitute for the A/D turn keys.
+    this.mapSvg.addEventListener('pointerdown', (event) => this.handleSteerDown(event));
+    this.mapSvg.addEventListener('pointermove', (event) => this.handleSteerMove(event));
+    this.mapSvg.addEventListener('pointerup', () => this.endSteer());
+    this.mapSvg.addEventListener('pointercancel', () => this.endSteer());
 
     const mapWrap = document.createElement('div');
     mapWrap.className = 'flight-map-wrap';
@@ -336,7 +342,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. On touch: hold the map to steer toward your finger.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -1075,11 +1081,15 @@ export class FlightScreen {
   // manual maneuver key cancels the autopilot (the reference's
   // ShouldCancelAutopilot) — the target stays selected.
   private commandInput(): FlightInput {
+    // Touch steering folds into the turn axis: holding the map turns the ship
+    // toward the held point (a held keyboard turn key wins when both are set).
+    let turn = this.input.turn;
+    if (this.touchSteer && turn === 0) turn = this.touchTurnValue();
     const keyboard: FlightInput = {
       thrust: this.input.thrust,
       reverse: this.input.reverse,
       stop: this.input.stop,
-      turn: this.input.turn,
+      turn,
     };
     const manual = keyboard.thrust || keyboard.reverse || keyboard.turn !== 0;
     if (manual) {
@@ -1514,6 +1524,58 @@ export class FlightScreen {
   }
 
   // --- input + lifecycle ───────────────────────────────────────────────────
+
+  // --- touch steering (phone) ------------------------------------------------
+  // Press-and-hold the map (off a planet) to turn the ship toward the held
+  // point; release to stop. The phone's substitute for the A/D turn keys,
+  // which have no touch equivalent.
+  private touchSteer: { x: number; y: number } | null = null;
+  private steerRect: { left: number; top: number; width: number; height: number } | null = null;
+
+  private handleSteerDown(event: PointerEvent): void {
+    if (!this.system || !this.physics || !this.mapSvg) return;
+    if (this.hyperspace || this.landing || this.mapOpen) return;
+    const target = event.target as Element;
+    // A tap on a planet targets it (the click handler) — don't steer on it.
+    if (target.getAttribute && target.getAttribute('data-planet-name')) return;
+    const rect = this.mapSvg.getBoundingClientRect();
+    this.steerRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    this.touchSteer = { x: event.clientX, y: event.clientY };
+    try {
+      this.mapSvg.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+  }
+
+  private handleSteerMove(event: PointerEvent): void {
+    if (!this.touchSteer) return;
+    this.touchSteer = { x: event.clientX, y: event.clientY };
+  }
+
+  private endSteer(): void {
+    this.touchSteer = null;
+    this.steerRect = null;
+  }
+
+  // The turn axis toward the held point: the angle from the ship to the held
+  // world point, eased to zero as the ship aligns, so a hold settles at the
+  // target heading instead of spinning past it.
+  private touchTurnValue(): number {
+    if (!this.touchSteer || !this.steerRect || !this.physics) return 0;
+    const { left, top, width, height } = this.steerRect;
+    const zoom = this.zoom();
+    const wx = (this.touchSteer.x - left - width / 2) / zoom + this.state.x;
+    const wy = (this.touchSteer.y - top - height / 2) / zoom + this.state.y;
+    const dx = wx - this.state.x;
+    const dy = wy - this.state.y;
+    if (Math.hypot(dx, dy) < 1) return 0;
+    const targetDeg = (180 / Math.PI) * Math.atan2(dx, -dy);
+    let diff = (targetDeg - this.state.facing) % 360;
+    if (diff > 180) diff -= 360;
+    if (diff < -180) diff += 360;
+    return Math.max(-1, Math.min(1, diff / 45));
+  }
 
   private handleClick(event: MouseEvent): void {
     // Ignore clicks until the scene is loaded.
