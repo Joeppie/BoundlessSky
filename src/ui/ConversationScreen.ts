@@ -22,6 +22,7 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Audio } from '../audio/Audio';
 import type { DataNode } from '../data/DataNode';
 import type { Mission } from '../game/Mission';
+import { contentUrl } from '../util/content';
 
 const FORBIDDEN_CHARS = new Set(['/', '\\', '?', '*', ':', '|', '"', '<', '>', '~']);
 
@@ -465,7 +466,7 @@ export class ConversationScreen {
     }
     const img = this.sceneImg;
     img.style.opacity = '0';
-    img.src = `/content/images/${sceneName}.jpg`;
+    img.src = contentUrl(`images/${sceneName}.jpg`);
     const img2 = () => { img.style.opacity = '1'; };
     img.onload = img2;
     img.onerror = () => { img.style.opacity = '0'; };

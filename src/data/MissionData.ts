@@ -22,7 +22,7 @@ export interface LoadedIntroMission {
   mission: Mission;
 }
 
-const MISSIONS_URL = '/content/data/human/intro missions.txt';
+const MISSIONS_URL = 'data/human/intro missions.txt';
 
 // Pure parse: find the conversation + mission in a parsed intro missions root.
 export function parseIntroMission(root: DataNode, conditions: ConditionsStore, onWarn?: (message: string) => void): LoadedIntroMission {

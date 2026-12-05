@@ -230,10 +230,10 @@ export function parseWeaponInfos(root: DataNode, onWarn?: (message: string) => v
 // :90-95) — the weapons live in weapons.txt, but a weapon block can appear in
 // any of them, so all four are parsed. Memoized like the catalog's loader.
 const WEAPON_INFO_URLS = [
-  '/content/data/human/outfits.txt',
-  '/content/data/human/weapons.txt',
-  '/content/data/human/engines.txt',
-  '/content/data/human/power.txt',
+  'data/human/outfits.txt',
+  'data/human/weapons.txt',
+  'data/human/engines.txt',
+  'data/human/power.txt',
 ];
 
 let weaponInfosPromise: Promise<Map<string, OutfitWeaponInfo>> | null = null;

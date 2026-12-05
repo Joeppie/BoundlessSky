@@ -92,6 +92,7 @@ import {
   type JumpContext,
   NO_INPUT,
 } from '../game/FlightSim';
+import { contentUrl } from '../util/content';
 
 // A landable planet — a named world in the current system, with its spec. The
 // spec is null only for the synthetic center spawn of a system with no planets
@@ -852,7 +853,7 @@ export class FlightScreen {
     // Moons — scenery on their planets, never landable.
     for (const placement of scene.moons) {
       const moon = document.createElementNS(SVG_NS, 'image');
-      moon.setAttribute('href', `/content/images/${placement.moon.sprite}.png`);
+      moon.setAttribute('href', contentUrl(`images/${placement.moon.sprite}.png`));
       moon.setAttribute('x', String(placement.x - 50));
       moon.setAttribute('y', String(placement.y - 50));
       moon.setAttribute('width', '100');
@@ -998,7 +999,7 @@ export class FlightScreen {
   private asteroidImage(instance: AsteroidInstance): { el: SVGImageElement } {
     const img = document.createElementNS(SVG_NS, 'image');
     // "asteroid/small rock/spin" → "asteroid/small rock/spin-00.png"
-    img.setAttribute('href', `/content/images/${instance.sprite}-00.png`);
+    img.setAttribute('href', contentUrl(`images/${instance.sprite}-00.png`));
     img.setAttribute('x', '-17.5');
     img.setAttribute('y', '-17.5');
     img.setAttribute('width', '35');
@@ -1182,7 +1183,7 @@ export class FlightScreen {
   // The sprite element for one traffic ship.
   private createTrafficEl(ship: TrafficShip): SVGImageElement {
     const img = document.createElementNS(SVG_NS, 'image');
-    img.setAttribute('href', `/content/images/ship/${ship.sprite}.png`);
+    img.setAttribute('href', contentUrl(`images/ship/${ship.sprite}.png`));
     img.setAttribute('data-ship', ship.name);
     img.setAttribute('x', '-12.5');
     img.setAttribute('y', '-17.5');
@@ -1590,19 +1591,19 @@ export class FlightScreen {
 
   private starSpriteUrl(sprite?: string): string {
     const value = sprite ?? this.system?.sprite ?? '';
-    // "star/g5" → /content/images/star/g5.png
-    return `/content/images/${value}.png`;
+    // "star/g5" → content/images/star/g5.png (relative to the document)
+    return contentUrl(`images/${value}.png`);
   }
 
   private planetSpriteUrl(planet: SystemPlanet): string {
-    return `/content/images/${planet.sprite}.png`;
+    return contentUrl(`images/${planet.sprite}.png`);
   }
 
   private shipSpriteUrl(): string {
     const flagship = this.player.flagship();
     if (flagship?.model.sprite) {
       // The ship sprite is a framed sprite — frame 0 is the canonical view.
-      return `/content/images/${flagship.model.sprite}=0.png`;
+      return contentUrl(`images/${flagship.model.sprite}=0.png`);
     }
     return '';
   }

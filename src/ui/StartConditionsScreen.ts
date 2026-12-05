@@ -9,6 +9,7 @@ import type { Audio } from '../audio/Audio';
 import type { LoadedGameData } from '../data/GameData';
 import { StartState } from '../game/StartConditions';
 import type { StartConditions } from '../game/StartConditions';
+import { contentUrl } from '../util/content';
 
 const LOCKED_HINT = 'Complete this start’s conditions to unlock it.';
 
@@ -177,7 +178,7 @@ export class StartConditionsScreen {
     const unlocked = start.state === StartState.UNLOCKED;
     const thumbnail = start.getThumbnail();
     if (thumbnail) {
-      this.thumbnailEl.src = `/content/images/${thumbnail}.jpg`;
+      this.thumbnailEl.src = contentUrl(`images/${thumbnail}.jpg`);
       this.thumbnailEl.style.display = '';
     } else {
       this.thumbnailEl.style.display = 'none';

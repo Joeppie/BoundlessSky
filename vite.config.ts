@@ -62,6 +62,9 @@ async function serve(req: any, res: any, next: any) {
 }
 
 export default defineConfig({
+  // Relative asset URLs so the same build runs at a domain root, under a
+  // GitHub Pages project path, or from a preview server.
+  base: './',
   plugins: [contentPlugin()],
   test: {
     // e2e/ is driven by Playwright (npx playwright test), not Vitest.

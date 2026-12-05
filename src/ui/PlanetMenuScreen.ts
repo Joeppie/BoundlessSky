@@ -15,6 +15,7 @@ import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Planet } from '../game/Planet';
+import { contentUrl } from '../util/content';
 
 export interface PlanetMenuScreenOptions {
   audio: Audio;
@@ -198,7 +199,7 @@ export class PlanetMenuScreen {
 
     // Landscape.
     if (planet.landscape) {
-      this.landscapeEl.src = `/content/images/${planet.landscape}.jpg`;
+      this.landscapeEl.src = contentUrl(`images/${planet.landscape}.jpg`);
       this.landscapeEl.alt = `${planet.name} landscape`;
       this.landscapeEl.style.display = '';
     } else {

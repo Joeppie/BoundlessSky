@@ -12,6 +12,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { StartConditions, StartState } from '../game/StartConditions';
 import { ConditionsStore } from '../game/ConditionsStore';
+import { contentUrl } from '../util/content';
 
 export interface LoadedGameData {
   starts: StartConditions[];
@@ -30,14 +31,14 @@ export interface LoadGameDataOptions {
   onProgress?: (fraction: number, message: string) => void;
 }
 
-const STARTS_URL = '/content/data/starts.txt';
+const STARTS_URL = 'data/starts.txt';
 
 // Load the game data the start flow needs. This is the one entry point the
 // loading screen drives — it does real work (fetch + parse), so the UI can
 // report an honest progress bar.
 export async function loadGameData(onProgress?: (fraction: number, message: string) => void): Promise<LoadedGameData> {
   onProgress?.(0.05, 'Fetching start scenarios…');
-  const response = await fetch(STARTS_URL, { credentials: 'omit' });
+  const response = await fetch(contentUrl(STARTS_URL), { credentials: 'omit' });
   if (!response.ok) throw new Error(`could not load ${STARTS_URL} (HTTP ${response.status})`);
   const text = await response.text();
   onProgress?.(0.35, 'Parsing start scenarios…');

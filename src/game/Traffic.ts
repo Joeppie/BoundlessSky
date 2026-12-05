@@ -68,7 +68,8 @@ export type TrafficPhase = 'cruise' | 'landing' | 'mining';
 export interface TrafficShip {
   // The hull's model name (as in ships.txt) — also its display name.
   name: string;
-  // The reference ship sprite under images/ship/ (served at /content/images/).
+  // The reference ship sprite under images/ship/ (content-relative: the dev
+  // middleware serves it at /content/, the Pages build at <site>/content/).
   sprite: string;
   // The government the ship flies for (the fleet's).
   government: string;

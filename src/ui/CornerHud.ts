@@ -8,6 +8,7 @@
 // bars are omitted rather than faked as full.
 
 import type { PlayerInfo } from '../game/PlayerInfo';
+import { contentUrl } from '../util/content';
 
 export class CornerHud {
   readonly element: HTMLElement;
@@ -87,7 +88,7 @@ export class CornerHud {
       this.glyphWrap.style.display = '';
       const thumb = ship.model.thumbnail;
       if (thumb) {
-        this.glyphImg.src = `/content/images/${thumb}.png`;
+        this.glyphImg.src = contentUrl(`images/${thumb}.png`);
         this.glyphImg.style.display = '';
       } else {
         this.glyphImg.removeAttribute('src');

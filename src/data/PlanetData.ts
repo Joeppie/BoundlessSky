@@ -9,7 +9,7 @@ import { fetchText } from './fetchText';
 import { parsePlanet, type Planet } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
 
-const PLANETS_URL = '/content/data/map planets.txt';
+const PLANETS_URL = 'data/map planets.txt';
 
 let planetsPromise: Promise<DataNode> | null = null;
 let planetIndex: Map<string, DataNode> | null = null;

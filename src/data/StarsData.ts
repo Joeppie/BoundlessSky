@@ -13,7 +13,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 
-const STARS_URL = '/content/data/stars.txt';
+const STARS_URL = 'data/stars.txt';
 
 export interface StarMasses {
   // Sprite name → mass (e.g. "star/g5" → 3906.25). Both stars and planets.

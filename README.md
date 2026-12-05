@@ -68,3 +68,20 @@ ported to TypeScript.
 - `npx vitest run` — unit tests (Vitest)
 - `npx playwright test` — e2e suite (Playwright, port 5174)
 - `npm run build` — production build
+
+## Playing on GitHub Pages
+
+The game builds to a static site and is served from the `release` branch:
+<https://joeppie.github.io/BoundlessSky/>. Redeploy with:
+
+```bash
+npm run deploy:pages
+```
+
+The build bakes `VITE_CONTENT_BASE` — jsDelivr serving `endless-sky/endless-sky`
+at the same tag as the submodule — so the site ships only the built app and
+pulls its data, sprites and sounds from the pinned reference at runtime. Content
+URLs in the code are content-relative (`src/util/content.ts`), so the same code
+runs from the dev middleware (`/content/`), from a preview server, and from the
+Pages path. The `release` branch holds one orphan commit per deploy — the built
+site and nothing else.

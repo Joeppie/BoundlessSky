@@ -15,8 +15,8 @@ export interface Shipyard {
   ships: Ship[];
 }
 
-const SALES_URL = '/content/data/human/sales.txt';
-const SHIPS_URL = '/content/data/human/ships.txt';
+const SALES_URL = 'data/human/sales.txt';
+const SHIPS_URL = 'data/human/ships.txt';
 
 // Pure parse: resolve a named shipyard's stock from the parsed sales/ships
 // files. Exported so tests can feed the real data in.

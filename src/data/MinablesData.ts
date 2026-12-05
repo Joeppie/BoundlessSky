@@ -8,7 +8,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 
-const MINABLES_URL = '/content/data/harvesting.txt';
+const MINABLES_URL = 'data/harvesting.txt';
 
 export interface MinableInfo {
   // The sprite name (e.g. "asteroid/gold/spin").

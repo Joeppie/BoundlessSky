@@ -37,7 +37,7 @@ export interface GovernmentInfo {
   raidFleets: RaidFleetDef[];
 }
 
-const GOVERNMENTS_URL = '/content/data/governments.txt';
+const GOVERNMENTS_URL = 'data/governments.txt';
 
 // Pure parse: one `government` node. Exported so tests can feed the real file
 // in.

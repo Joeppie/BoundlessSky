@@ -324,7 +324,7 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
 // the save system reads ships.txt directly — the same file the shipyard
 // resolves from. Memoized like the other parsed-once files; a failed attempt
 // does not poison later ones.
-const SHIPS_URL = '/content/data/human/ships.txt';
+const SHIPS_URL = 'data/human/ships.txt';
 
 let shipModelsPromise: Promise<Map<string, Ship>> | null = null;
 

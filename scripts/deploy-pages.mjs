@@ -1,0 +1,55 @@
+// Publish the production site to the `release` branch GitHub Pages serves.
+//
+// The release branch holds only the built site — one orphan commit per deploy,
+// never the source history — so the repo stays light and the branch can be
+// rebuilt at any time with `npm run deploy:pages`.
+//
+// Content comes from the pinned reference at runtime: the build bakes
+// VITE_CONTENT_BASE (jsDelivr serving endless-sky/endless-sky at the same tag
+// as the submodule), so the Pages site ships no vendored images or data.
+//
+// Usage:
+//   node scripts/deploy-pages.mjs            build, commit, push
+//   node scripts/deploy-pages.mjs --no-push  build and commit, push nothing
+
+import { execSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+const CONTENT_BASE = 'https://cdn.jsdelivr.net/gh/endless-sky/endless-sky@v0.11.4';
+const BRANCH = 'release';
+const push = !process.argv.includes('--no-push');
+
+const sh = (cmd, opts = {}) => execSync(cmd, { stdio: 'inherit', ...opts });
+const git = (cmd, opts = {}) => execSync(`git ${cmd}`, { encoding: 'utf8', ...opts }).trim();
+
+// 1. The build, with the content base baked in.
+sh(`VITE_CONTENT_BASE=${CONTENT_BASE} npm run build`);
+if (!existsSync('dist/index.html')) {
+  throw new Error('build produced no dist/index.html');
+}
+
+// 2. The source commit the site was built from, for the commit message.
+const source = git('rev-parse --short HEAD');
+
+// 3. An orphan commit holding dist/ alone, through a temporary index — the
+//    working tree and main's history are never touched. dist/ is gitignored on
+//    main, hence the forced add.
+const emptyTree = git('hash-object -t tree /dev/null');
+const env = { ...process.env, GIT_INDEX_FILE: '.git/deploy-index' };
+const run = (cmd) => execSync(cmd, { stdio: 'inherit', env, encoding: 'utf8' });
+run(`git read-tree ${emptyTree}`);
+run('git add -f dist');
+const tree = git('write-tree', { env });
+const message = `Pages release build of ${source}`;
+const commit = git(`commit-tree ${tree} -m ${JSON.stringify(message)}`, { env });
+git(`update-ref refs/heads/${BRANCH} ${commit}`);
+execSync('rm -f .git/deploy-index');
+console.log(`release branch now at ${commit.slice(0, 7)} (${message})`);
+
+// 4. Publish. The branch is rewritten each deploy, so the push is forced.
+if (push) {
+  sh(`git push --force origin ${BRANCH}`);
+  console.log('pushed; GitHub Pages serves it at https://joeppie.github.io/BoundlessSky/');
+} else {
+  console.log('--no-push: the release branch is updated locally only');
+}

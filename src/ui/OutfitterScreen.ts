@@ -38,6 +38,7 @@ import type { OwnedShip } from '../game/PlayerInfo';
 import { resolveOwnedOutfits, type InstalledOutfit } from '../game/ShipInfo';
 import { checkCanBuyAndInstall, checkCanSell, creditString } from '../game/OutfitShop';
 import { licenseCost, OUTFIT_LICENSE_REFUSAL, outfitLicenseMoneyMessage } from '../game/Licenses';
+import { contentUrl } from '../util/content';
 
 export interface OutfitterScreenOptions {
   audio: Audio;
@@ -321,7 +322,7 @@ export class OutfitterScreen {
         if (outfit.thumbnail) {
           const img = document.createElement('img');
           img.className = 'outfitter-cell-image';
-          img.src = `/content/images/${outfit.thumbnail}.png`;
+          img.src = contentUrl(`images/${outfit.thumbnail}.png`);
           img.alt = '';
           img.addEventListener('error', () => { img.style.display = 'none'; });
           cell.appendChild(img);
@@ -348,7 +349,7 @@ export class OutfitterScreen {
     const detailImg = document.createElement('img');
     detailImg.className = 'outfitter-detail-image';
     if (outfit.thumbnail) {
-      detailImg.src = `/content/images/${outfit.thumbnail}.png`;
+      detailImg.src = contentUrl(`images/${outfit.thumbnail}.png`);
       detailImg.alt = outfit.name;
       detailImg.addEventListener('error', () => { detailImg.style.display = 'none'; });
     }
@@ -524,7 +525,7 @@ export class OutfitterScreen {
       });
       const img = document.createElement('img');
       img.className = 'outfitter-ship-image';
-      if (ship.model.thumbnail) img.src = `/content/images/${ship.model.thumbnail}.png`;
+      if (ship.model.thumbnail) img.src = contentUrl(`images/${ship.model.thumbnail}.png`);
       img.alt = '';
       img.addEventListener('error', () => { img.style.display = 'none'; });
       const label = document.createElement('div');

@@ -27,6 +27,7 @@
 // Audio is initialized on user gesture (the browser's autoplay policy), so
 // the loading panel unlocks it on first interaction.
 
+import { contentUrl } from '../util/content';
 export type UiSound =
   | 'normal'
   | 'soft'
@@ -57,27 +58,27 @@ export type UiSound =
   | 'finalExplosionLarge';
 
 const SOUND_FILES: Record<UiSound, string> = {
-  normal: '/content/sounds/ui/click.wav',
-  soft: '/content/sounds/ui/click soft.wav',
-  softBuzz: '/content/sounds/ui/buzz soft.wav',
-  target: '/content/sounds/ui/target.wav',
-  failure: '/content/sounds/ui/fail.wav',
-  hyperdrive: '/content/sounds/hyperdrive.wav',
-  landing: '/content/sounds/landing.wav',
-  takeoff: '/content/sounds/takeoff.wav',
-  blaster: '/content/sounds/blaster.wav',
-  laser: '/content/sounds/laser~.wav',
-  heavyLaser: '/content/sounds/heavy laser~.wav',
-  meteor: '/content/sounds/meteor.wav',
-  javelin: '/content/sounds/javelin.wav',
-  rocket: '/content/sounds/rocket.wav',
-  missileHit: '/content/sounds/missile hit.wav',
-  explosionSmall: '/content/sounds/explosion small.wav',
-  explosionMedium: '/content/sounds/explosion medium.wav',
-  explosionLarge: '/content/sounds/explosion large.wav',
-  finalExplosionSmall: '/content/sounds/final explosion small.wav',
-  finalExplosionMedium: '/content/sounds/final explosion medium.wav',
-  finalExplosionLarge: '/content/sounds/final explosion large.wav',
+  normal: 'sounds/ui/click.wav',
+  soft: 'sounds/ui/click soft.wav',
+  softBuzz: 'sounds/ui/buzz soft.wav',
+  target: 'sounds/ui/target.wav',
+  failure: 'sounds/ui/fail.wav',
+  hyperdrive: 'sounds/hyperdrive.wav',
+  landing: 'sounds/landing.wav',
+  takeoff: 'sounds/takeoff.wav',
+  blaster: 'sounds/blaster.wav',
+  laser: 'sounds/laser~.wav',
+  heavyLaser: 'sounds/heavy laser~.wav',
+  meteor: 'sounds/meteor.wav',
+  javelin: 'sounds/javelin.wav',
+  rocket: 'sounds/rocket.wav',
+  missileHit: 'sounds/missile hit.wav',
+  explosionSmall: 'sounds/explosion small.wav',
+  explosionMedium: 'sounds/explosion medium.wav',
+  explosionLarge: 'sounds/explosion large.wav',
+  finalExplosionSmall: 'sounds/final explosion small.wav',
+  finalExplosionMedium: 'sounds/final explosion medium.wav',
+  finalExplosionLarge: 'sounds/final explosion large.wav',
 };
 
 export class Audio {
@@ -102,7 +103,7 @@ export class Audio {
       const key = keys[i];
       onProgress?.((i + 1) / keys.length * 0.5, `Loading sounds… (${key})`);
       try {
-        const response = await fetch(SOUND_FILES[key], { credentials: 'omit' });
+        const response = await fetch(contentUrl(SOUND_FILES[key]), { credentials: 'omit' });
         if (!response.ok) continue;
         const bytes = await response.arrayBuffer();
         const buffer = await ctx.decodeAudioData(bytes);

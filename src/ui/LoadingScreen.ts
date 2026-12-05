@@ -4,6 +4,7 @@
 import { createScreen } from './Panel';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { Audio } from '../audio/Audio';
+import { contentUrl } from '../util/content';
 
 const MENU_SPRITES = [
   'images/_menu/title@1x.png',
@@ -130,7 +131,7 @@ export class LoadingScreen {
     // Phase 2: images (menu sprites + scenes + scenario thumbnails).
     const thumbs = data.starts.map(s => s.getThumbnail()).filter((name): name is string => !!name);
     const imageSet = new Set([...MENU_SPRITES, ...SCENE_SPRITES]);
-    for (const thumb of thumbs) imageSet.add(`images/${thumb}.jpg`);
+    for (const thumb of thumbs) imageSet.add(contentUrl(`images/${thumb}.jpg`));
     const images = [...imageSet].map(name => `${CONTENT_BASE}/${name}`);
 
     let imagesDone = 0;

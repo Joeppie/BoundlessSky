@@ -12,7 +12,7 @@ import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseSystem, type System } from '../game/System';
 
-const SYSTEMS_URL = '/content/data/map systems.txt';
+const SYSTEMS_URL = 'data/map systems.txt';
 
 let systemsPromise: Promise<DataNode> | null = null;
 let systemIndex: Map<string, DataNode> | null = null;

@@ -18,7 +18,7 @@ import { parseOutfit, type Outfit } from '../game/Outfit';
 // (loadOutfitCategories below); this only stands in if the fetch fails.
 export const OUTFIT_CATEGORIES = ['Guns', 'Turrets', 'Secondary Weapons', 'Ammunition', 'Systems', 'Power', 'Engines', 'Hand to Hand', 'Unique', 'Minerals', 'Special', 'Licenses'];
 
-const CATEGORIES_URL = '/content/data/categories.txt';
+const CATEGORIES_URL = 'data/categories.txt';
 
 let categoriesPromise: Promise<string[]> | null = null;
 
@@ -88,12 +88,12 @@ export function groupStockByCategory(
 }
 
 const OUTFIT_URLS = [
-  '/content/data/human/outfits.txt',
-  '/content/data/human/weapons.txt',
-  '/content/data/human/engines.txt',
-  '/content/data/human/power.txt',
+  'data/human/outfits.txt',
+  'data/human/weapons.txt',
+  'data/human/engines.txt',
+  'data/human/power.txt',
 ];
-const SALES_URL = '/content/data/human/sales.txt';
+const SALES_URL = 'data/human/sales.txt';
 
 let catalogPromise: Promise<Map<string, Outfit>> | null = null;
 

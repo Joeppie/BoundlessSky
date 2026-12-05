@@ -13,8 +13,9 @@ import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import { hasSave } from '../game/SaveLoad';
+import { contentUrl } from '../util/content';
 
-const CREDITS_URL = '/content/credits.txt';
+const CREDITS_URL = 'credits.txt';
 
 const IDLE_CREDITS = [
   'Welcome to Endless Sky!',
@@ -224,7 +225,7 @@ export class MenuScreen {
 
   private async loadCredits(): Promise<void> {
     try {
-      const response = await fetch(CREDITS_URL, { credentials: 'omit' });
+      const response = await fetch(contentUrl(CREDITS_URL), { credentials: 'omit' });
       if (!response.ok) throw new Error(String(response.status));
       const text = await response.text();
       // Skip the first few lines (welcome + version), keep the credits.

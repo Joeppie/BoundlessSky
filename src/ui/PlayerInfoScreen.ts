@@ -18,6 +18,7 @@ import {
   computeShipInfo,
   resolveOwnedOutfits,
 } from '../game/ShipInfo';
+import { contentUrl } from '../util/content';
 
 export interface PlayerInfoScreenOptions {
   audio: Audio;
@@ -375,7 +376,7 @@ export class PlayerInfoScreen {
     if (model.thumbnail) {
       const img = document.createElement('img');
       img.className = 'playerinfo-ship-image';
-      img.src = `/content/images/${model.thumbnail}.png`;
+      img.src = contentUrl(`images/${model.thumbnail}.png`);
       img.alt = model.name;
       img.addEventListener('error', () => { img.style.display = 'none'; });
       right.appendChild(img);
@@ -405,7 +406,7 @@ export class PlayerInfoScreen {
           const img = document.createElement('img');
           img.className = 'playerinfo-outfit-image';
           if (outfit.thumbnail) {
-            img.src = `/content/images/${outfit.thumbnail}.png`;
+            img.src = contentUrl(`images/${outfit.thumbnail}.png`);
             img.alt = '';
             img.addEventListener('error', () => { img.style.display = 'none'; });
           }
