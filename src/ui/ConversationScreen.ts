@@ -17,6 +17,7 @@
 import { createScreen } from './Panel';
 import { Conversation } from '../game/Conversation';
 import { replace } from '../util/Format';
+import { creditString } from '../game/OutfitShop';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Audio } from '../audio/Audio';
 import type { DataNode } from '../data/DataNode';
@@ -62,6 +63,18 @@ export class ConversationScreen {
   private endpoint = -2;
   private nameFirst = '';
   private nameLast = '';
+
+  // The reference's name-length rule (ConversationPanel.cpp:298-316): the two
+  // fields together must stay under the save-file length cap
+  // (Files::MaxFilenameLength(Files::Saves()) — 255 on this platform), and
+  // '~' is reserved for snapshot saves. No per-field cap of its own.
+  private static readonly NAME_MAX = 255;
+
+  private clampName(field: 'first' | 'last', value: string): string {
+    const other = field === 'first' ? this.nameLast : this.nameFirst;
+    const cap = ConversationScreen.NAME_MAX - 1 - other.length;
+    return value.length > cap ? value.slice(0, Math.max(0, cap)) : value;
+  }
   private nameFocused: 0 | 1 = 0;
   private flicker = 0;
   private currentScene: string | null = null;
@@ -110,7 +123,12 @@ export class ConversationScreen {
     kicker.textContent = options.kicker ?? (this.mode === 'start' ? INTRO_KICKER : MISSION_KICKER);
     const headerName = document.createElement('div');
     headerName.className = 'conversation-header-name';
-    headerName.textContent = options.title ?? (this.mode === 'start' ? 'The bank' : (this.mission?.title ?? 'Quest'));
+    // The reference shows no conversation title at all; the header names the
+    // mission when there is one and an explicit title when the caller gives
+    // one, and stays empty otherwise (never an invented name like "The bank"
+    // for a start that does not take place in one).
+    headerName.textContent = options.title ?? this.mission?.title ?? '';
+    if (!headerName.textContent) headerName.style.display = 'none';
     header.append(kicker, headerName);
 
     this.textCol = document.createElement('div');
@@ -138,10 +156,10 @@ export class ConversationScreen {
     this.firstNameInput.className = 'conversation-name-input';
     this.firstNameInput.autocomplete = 'off';
     this.firstNameInput.spellcheck = false;
-    this.firstNameInput.maxLength = 30;
     this.firstNameInput.placeholder = 'First';
     this.firstNameInput.addEventListener('input', () => {
-      this.nameFirst = this.firstNameInput.value;
+      this.nameFirst = this.clampName('first', this.firstNameInput.value);
+      if (this.firstNameInput.value !== this.nameFirst) this.firstNameInput.value = this.nameFirst;
     });
     this.firstNameInput.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') { e.preventDefault(); this.focusNameField(1 - this.nameFocused); }
@@ -157,10 +175,10 @@ export class ConversationScreen {
     this.lastNameInput.className = 'conversation-name-input';
     this.lastNameInput.autocomplete = 'off';
     this.lastNameInput.spellcheck = false;
-    this.lastNameInput.maxLength = 30;
     this.lastNameInput.placeholder = 'Last';
     this.lastNameInput.addEventListener('input', () => {
-      this.nameLast = this.lastNameInput.value;
+      this.nameLast = this.clampName('last', this.lastNameInput.value);
+      if (this.lastNameInput.value !== this.nameLast) this.lastNameInput.value = this.nameLast;
     });
     this.lastNameInput.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') { e.preventDefault(); this.focusNameField(1 - this.nameFocused); }
@@ -273,6 +291,11 @@ export class ConversationScreen {
     s.set('<bunks>', String(this.mission.passengers));
     s.set('<passengers>', this.mission.passengers === 1 ? 'passenger' : 'passengers');
     s.set('<fare>', this.mission.passengers === 1 ? 'a passenger' : `${this.mission.passengers} passengers`);
+    // The reference fills "<payment>" from the mission's apparent payment
+    // (Mission.cpp:1670-1671: Format::CreditString(abs(paymentApparent))).
+    if (this.mission.paymentApparent !== 0) {
+      s.set('<payment>', creditString(Math.abs(this.mission.paymentApparent)));
+    }
     for (const [key, value] of this.mission.substitutions) {
       s.set(key, value);
     }
@@ -280,10 +303,18 @@ export class ConversationScreen {
   }
 
   private substitutions(): Map<string, string> {
-    // Mission substitutions first, then the player's reserved set on top
-    // (the reference's AddPlayerSubstitutions runs last).
+    // The reference's precedence (ConversationPanel.cpp:68-82): the player's
+    // reserved substitutions apply on top of the mission's — except
+    // <system>, <date> and <day>, which the mission's own values keep
+    // (saved, applied over, then restored).
     const s = this.missionSubstitutions();
+    const saved = new Map<string, string>();
+    for (const key of ['<system>', '<date>', '<day>']) {
+      const value = s.get(key);
+      if (value) saved.set(key, value);
+    }
     for (const [key, value] of this.reservedSubstitutions()) s.set(key, value);
+    for (const [key, value] of saved) s.set(key, value);
     return s;
   }
 
@@ -295,10 +326,11 @@ export class ConversationScreen {
   private goto(index: number, selectedChoice: number = -1): void {
     if (!this.conversation) return;
 
-    // Scroll to the start of the new text (unless the conversation ended).
-    if (index >= 0) {
+    // The reference (ConversationPanel.cpp:413-415): the chosen option text
+    // is added for every goto except the first node — index 0 never appends,
+    // and a ended conversation (index < 0) still appends the choice.
+    if (index !== 0) {
       if (selectedChoice >= 0 && selectedChoice < this.choices.length) {
-        // The chosen option text is added to the display.
         this.paragraphs.push({ text: this.choices[selectedChoice].text, scene: null });
       }
     }

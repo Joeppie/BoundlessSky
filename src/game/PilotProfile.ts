@@ -13,10 +13,14 @@ export interface Gamerules {
   locked: boolean;
 }
 
+// The reference's Default preset values (data/gamerules.txt:42-44: "default
+// max escort count" 6, "default max escort crew" 1000, "default admin cap" 25)
+// — nothing consumes escorts or admin caps yet, but the defaults must not lie
+// about what the reference would start with.
 export const DEFAULT_GAMERULES: Gamerules = {
-  maxEscortCount: 0,
-  maxEscortCrew: 0,
-  adminCap: 1,
+  maxEscortCount: 6,
+  maxEscortCrew: 1000,
+  adminCap: 25,
   locked: false,
 };
 

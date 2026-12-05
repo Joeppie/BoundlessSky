@@ -22,6 +22,9 @@ export class Mission {
   passengers = 0;
   source = '';
   destination = '';
+  // The payment the mission shows up front (the reference's paymentApparent,
+  // Mission.cpp:1670-1671 fills "<payment>" from it).
+  paymentApparent = 0;
   toOffer: ConditionSet;
   toAccept: ConditionSet;
   // Unconditional substitutions (e.g. "<trade>" → "stock up on medical goods").
@@ -76,6 +79,8 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.landing = true;
     } else if (key === 'passengers' && hasValue) {
       mission.passengers = child.value(1);
+    } else if (key === 'payment' && hasValue) {
+      mission.paymentApparent = child.value(1);
     } else if (key === 'source' && hasValue) {
       mission.source = child.token(1);
     } else if (key === 'destination' && hasValue) {
@@ -97,6 +102,14 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'accept') {
       mission.onAccept = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'complete') {
+      // The complete action's payment is the apparent payment the
+      // conversation's "<payment>" substitution fills from (Mission.cpp:1670).
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) === 'payment' && grand.getSize() >= 2) {
+          mission.paymentApparent = grand.value(1);
+        }
+      }
     } else {
       // Unrecognized keys warn instead of dropping silently — deadline,
       // waypoint, npc, timers, "on complete" are Milestone 2+, and a pin bump

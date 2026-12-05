@@ -76,3 +76,13 @@ describe('Mission (Intro [0] from intro missions.txt)', () => {
     expect(conversationNode).toBeTruthy();
   });
 });
+
+describe('Mission payment (Intro [0])', () => {
+  it('reads the apparent payment the <payment> substitution fills from', () => {
+    const conditions = new ConditionsStore();
+    const mission = parseMission(missionNode(), conditions);
+    // intro missions.txt: `payment 10000` — Mission.cpp:1670-1671 fills
+    // "<payment>" from the apparent payment.
+    expect(mission.paymentApparent).toBe(10000);
+  });
+});
