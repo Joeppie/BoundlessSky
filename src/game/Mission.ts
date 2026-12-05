@@ -97,9 +97,13 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'accept') {
       mission.onAccept = GameAction.parse(child, conditions, onWarn);
+    } else {
+      // Unrecognized keys warn instead of dropping silently — deadline,
+      // waypoint, npc, timers, "on complete" are Milestone 2+, and a pin bump
+      // adding mission keys should show up here (the audit's drift detector).
+      const extra = child.getSize() >= 2 ? ` "${child.tokenOr(1)}"` : '';
+      onWarn?.(`mission "${mission.name}": unrecognized key "${key}"${extra}`);
     }
-    // Anything else (deadline, waypoint, npc, timers, "on complete", ...) is
-    // Milestone 2+ — ignored on purpose.
   }
 
   if (mission.displayName.length === 0) mission.displayName = mission.name;

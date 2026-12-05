@@ -57,6 +57,9 @@ export class Background {
   private mouse = { x: 0.5, y: 0.5 };
   private time = 0;
   private running = false;
+  // Set by the flight view (which renders its own full-screen map) so the
+  // starfield stops rendering instead of burning GPU underneath it.
+  private paused = false;
 
   start(container: HTMLElement): void {
     if (this.scene) return;
@@ -69,6 +72,7 @@ export class Background {
       return;
     }
 
+    this.paused = false;
     this.running = true;
     this.animate();
     window.addEventListener('pointermove', this.onPointerMove);
@@ -83,7 +87,9 @@ export class Background {
     const containerEl = container;
     const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power' });
     renderer.setSize(containerEl.clientWidth, containerEl.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Cap at 1 — a full-screen WebGL starfield at 2x costs more fill than it
+    // gains on its 900 points. Retina users get the same look at half the cost.
+    renderer.setPixelRatio(1);
     renderer.setClearColor(0x000000, 0);
     containerEl.appendChild(renderer.domElement);
     renderer.domElement.id = 'backdrop-canvas';
@@ -122,7 +128,7 @@ export class Background {
     if (document.hidden) {
       this.running = false;
       cancelAnimationFrame(this.scene.frameId);
-    } else if (!this.running) {
+    } else if (!this.running && !this.paused) {
       this.running = true;
       this.animate();
     }
@@ -178,7 +184,7 @@ export class Background {
     for (const child of this.scene.scene.children) {
       const mat = child as THREE.Points;
       if (mat instanceof THREE.Points) {
-        (mat.material as THREE.ShaderMaterial).uniforms.uScale.value = Math.min(window.devicePixelRatio, 2);
+        (mat.material as THREE.ShaderMaterial).uniforms.uScale.value = 1;
       }
     }
   };
@@ -216,8 +222,24 @@ export class Background {
     scene.frameId = requestAnimationFrame(this.animate);
   }
 
+  // Stop or start the animation loop. While paused, the already-rendered
+  // frame stays on screen — the flight map covers it anyway.
+  setPaused(paused: boolean): void {
+    if (!this.scene) return;
+    if (paused === this.paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.running = false;
+      cancelAnimationFrame(this.scene.frameId);
+    } else if (!document.hidden) {
+      this.running = true;
+      this.animate();
+    }
+  }
+
   stop(): void {
     if (!this.scene) return;
+    this.paused = false;
     this.running = false;
     cancelAnimationFrame(this.scene.frameId);
     window.removeEventListener('resize', this.resize);

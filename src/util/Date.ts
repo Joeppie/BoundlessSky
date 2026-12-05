@@ -49,11 +49,70 @@ export class Date {
     return DAYS[offset];
   }
 
+  // The reference's Date::DaysSinceEpoch — day number in the reference's
+  // timeline (used for orbital angle).
+  daysSinceEpoch(): number {
+    if (!this.valid()) return 0;
+    const MDAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let day = this.day;
+    let month = this.month;
+    let year = this.year;
+    day += MDAYS[month - 1];
+    // Leap day after February in leap years.
+    if (month > 2 && !(year % 4) && ((year % 100) || !(year % 400))) ++day;
+    --year;
+    let days = day;
+    days += 146097 * Math.floor(year / 400);
+    year %= 400;
+    days += 36524 * Math.floor(year / 100);
+    year %= 100;
+    days += 1461 * Math.floor(year / 4);
+    year %= 4;
+    days += 365 * year;
+    return days;
+  }
+
   // "the 16th of November"
   longString(): string {
     if (!this.valid()) return '';
     const month = MONTHS_LONG[this.month - 1] ?? `?${this.month}`;
     return `the ${this.day}${daySuffix(this.day)} of ${month}`;
+  }
+
+  // Advance (or rewind, for negative days) by whole days — a port of the
+  // reference's Date::operator+ / operator++ (endless-sky/source/Date.cpp).
+  // An uninitialized date does nothing, exactly like the reference.
+  advance(days: number): void {
+    if (!this.valid() || !days) return;
+    let day = this.day;
+    let month = this.month;
+    let year = this.year;
+    day += days;
+    // The reference's leap-year count: !(year % 4) - !(year % 100) + !(year % 400).
+    const isLeap = (y: number) => (y % 4 === 0 ? 1 : 0) - (y % 100 === 0 ? 1 : 0) + (y % 400 === 0 ? 1 : 0);
+    const MDAYS = [31, 28 + isLeap(year), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    while (day > MDAYS[month - 1]) {
+      day -= MDAYS[month - 1];
+      ++month;
+      if (month == 13) {
+        month = 1;
+        ++year;
+        // If we cycle to a new year, recalculate the days in February.
+        MDAYS[1] = 28 + isLeap(year);
+      }
+    }
+    while (day < 1) {
+      --month;
+      if (month == 0) {
+        month = 12;
+        --year;
+        MDAYS[1] = 28 + isLeap(year);
+      }
+      day += MDAYS[month - 1];
+    }
+    this.day = day;
+    this.month = month;
+    this.year = year;
   }
 }
 

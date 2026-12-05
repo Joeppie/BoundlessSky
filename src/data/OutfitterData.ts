@@ -13,7 +13,40 @@ import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseOutfit, type Outfit } from '../game/Outfit';
 
+// The pinned fallback order — the categories.txt "outfit" list at the pinned
+// reference (v0.11.4, data/categories.txt:41-53). The real source is the file
+// (loadOutfitCategories below); this only stands in if the fetch fails.
 export const OUTFIT_CATEGORIES = ['Guns', 'Turrets', 'Secondary Weapons', 'Ammunition', 'Systems', 'Power', 'Engines', 'Hand to Hand', 'Unique', 'Minerals', 'Special', 'Licenses'];
+
+const CATEGORIES_URL = '/content/data/categories.txt';
+
+let categoriesPromise: Promise<string[]> | null = null;
+
+// The outfit category display order — categories.txt (the reference's outfit
+// CategoryList). Memoized; the pinned fallback above stands in on failure.
+export function loadOutfitCategories(onWarn?: (message: string) => void): Promise<string[]> {
+  if (!categoriesPromise) {
+    const promise = (async () => {
+      try {
+        const text = await fetchText(CATEGORIES_URL);
+        const root = parseData(text, { onWarn });
+        for (const node of root.children) {
+          if (node.tokenOr(0) !== 'category' || node.tokenOr(1) !== 'outfit') continue;
+          const names = node.children.map(child => child.tokenOr(0)).filter(Boolean);
+          if (names.length > 0) return names;
+        }
+        onWarn?.('categories.txt has no "outfit" category node — using pinned order');
+      } catch (err) {
+        onWarn?.(`categories.txt failed to load — using pinned order (${err instanceof Error ? err.message : err})`);
+      }
+      return [...OUTFIT_CATEGORIES];
+    })();
+    // A failed attempt must not poison later attempts — the next call refetches.
+    promise.catch(() => { categoriesPromise = null; });
+    categoriesPromise = promise;
+  }
+  return categoriesPromise;
+}
 
 // Parse one sales.txt root node into a stock set of bare outfit names for the
 // outfitters named in `names`. Throws a clear error when a name is missing.
@@ -32,7 +65,11 @@ export function parseOutfitterStockSet(salesNode: DataNode, names: string[]): Se
 
 // Group a catalog by category for the given stock names, in the categories.txt
 // display order (Guns → Licenses), with unlisted categories after.
-export function groupStockByCategory(catalog: Map<string, Outfit>, stockSet: Set<string>): Map<string, Outfit[]> {
+export function groupStockByCategory(
+  catalog: Map<string, Outfit>,
+  stockSet: Set<string>,
+  categories: string[] = OUTFIT_CATEGORIES,
+): Map<string, Outfit[]> {
   const grouped = new Map<string, Outfit[]>();
   for (const outfit of catalog.values()) {
     if (!stockSet.has(outfit.name)) continue;
@@ -41,7 +78,7 @@ export function groupStockByCategory(catalog: Map<string, Outfit>, stockSet: Set
     grouped.get(category)!.push(outfit);
   }
   const ordered = new Map<string, Outfit[]>();
-  for (const category of OUTFIT_CATEGORIES) {
+  for (const category of categories) {
     if (grouped.has(category)) ordered.set(category, grouped.get(category)!);
   }
   for (const [category, outfits] of grouped) {
@@ -102,7 +139,11 @@ export async function loadOutfitterStock(
   outfitterNames: string[],
   onWarn?: (message: string) => void,
 ): Promise<Map<string, Outfit[]>> {
-  const [catalog, salesNode] = await Promise.all([loadCatalog(onWarn), loadSales(onWarn)]);
+  const [catalog, salesNode, categories] = await Promise.all([
+    loadCatalog(onWarn),
+    loadSales(onWarn),
+    loadOutfitCategories(onWarn),
+  ]);
   const stockSet = parseOutfitterStockSet(salesNode, outfitterNames);
-  return groupStockByCategory(catalog, stockSet);
+  return groupStockByCategory(catalog, stockSet, categories);
 }

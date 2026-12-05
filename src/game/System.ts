@@ -1,35 +1,130 @@
 // The system — a milestone-scoped subset of the reference's System (endless-sky/
-// source/System.h/.cpp): the name, government, the star sprite, the jump
-// neighbors, and the objects the system contains (the star, the named planets
-// and the scenery). Planet specs themselves come from map planets.txt via the
-// existing Planet parser — this module only maps what the system carries.
+// source/System.h/.cpp): the name, government, the stars, the map position,
+// the jump neighbors, the departure distances, the belt radius, the
+// asteroid/minable definitions, and the objects the system contains (the
+// planets and their moons). Planet specs themselves come from map planets.txt
+// via the existing Planet parser — this module only maps what the system
+// carries.
+//
+// The object model follows the reference's StellarObject rules
+// (System::LoadObjectHelper):
+//   - an object is a STAR when its sprite name starts with "star/" — stars
+//     carry no distance of their own when they sit at the system center, and
+//     multi-star systems place their stars at their distances;
+//   - every object carries an optional "offset" (the reference's binary-orbit
+//     offset, added to the orbital angle) and an optional explicit "period"
+//     (which overrides the mass-derived period);
+//   - objects at distance 0 stay at the system center (the reference keeps
+//     them; it does not skip them).
 
 import type { DataNode } from '../data/DataNode';
+
+export interface MoonObject {
+  // The sprite name, e.g. "planet/ice7-b".
+  sprite: string;
+  // Orbital distance from the parent (unscaled, as in the file).
+  distance: number;
+  // The reference's offset (degrees) and explicit period (0 = unset).
+  offset: number;
+  period: number;
+}
+
+// The reference's neighbor distance (System.cpp:50 DEFAULT_NEIGHBOR_DISTANCE):
+// PlayerInfo::Visit marks everything within it seen when a system is visited.
+export const NEIGHBOR_DISTANCE = 100;
 
 export interface SystemPlanet {
   // The name from the system file (null = scenery — not a landable planet).
   name: string | null;
   sprite: string;
   // Orbital distance from the system center (unscaled, as in the file).
+  // 0 = the object sits at the system center.
   distance: number;
+  // The reference's offset (degrees) and explicit period (0 = unset).
+  offset: number;
+  period: number;
+  // Nested moon objects (scenery, never landable — the reference does not treat
+  // them as landable either).
+  moons: MoonObject[];
+}
+
+export interface SystemStar {
+  // The star's sprite name, e.g. "star/g5".
+  sprite: string;
+  // Orbital distance from the system center (0 = at the center — the normal
+  // single-star case; multi-star systems orbit their stars).
+  distance: number;
+  // The reference's offset (degrees) and explicit period (0 = unset).
+  offset: number;
+  period: number;
+}
+
+export interface SystemAsteroid {
+  // The full sprite name, e.g. "asteroid/small rock/spin".
+  sprite: string;
+  count: number;
+  // The energy level — in the reference it drives spin rate, velocity and
+  // explosion energy.
+  energy: number;
+  // The file's own name: "small rock" for a regular asteroid, "copper" for a
+  // minable.
+  name: string;
+  // True when this is a minable (placed on the belt ellipse) — false = a
+  // regular asteroid of the tiled field.
+  minable: boolean;
 }
 
 export interface System {
   name: string;
   government: string;
   attributes: string[];
-  // The star's sprite name, e.g. "star/g5" (empty when unset).
+  // The system's stars, in file order (the reference's isStar rule: the sprite
+  // starts with "star/").
+  stars: SystemStar[];
+  // The primary star's sprite (stars[0], '' when the system has none) — kept
+  // for the single-star systems and the star-mass lookup.
   sprite: string;
+  // The system's map position (the systems.txt "pos" line) — the reference's
+  // jump directions and departure calculations work in this plane.
+  pos: { x: number; y: number };
+  // The departure distances (the "departure" line): the ship must be outside
+  // the hyperspace departure distance to jump (Ship::IsReadyToJump).
+  hyperDepartureDistance: number;
+  jumpDepartureDistance: number;
   // Jump-neighbor system names (the system's `link` lines).
   links: string[];
-  // The planets in the system, in file order. The star is not a planet.
+  // The planets in the system, in file order. The stars are not planets.
   planets: SystemPlanet[];
+  // The asteroid belt radius — the reference defaults to 1500.
+  belt: number;
+  // Regular and minable asteroids, in file order.
+  asteroids: SystemAsteroid[];
 }
 
-// Pure parse: read a `system` node into a System. Sub-objects (moons) are not
-// listed as planets — they are scenery, and the reference does not treat them
-// as landable either.
-export function parseSystem(node: DataNode, onWarn?: (message: string) => void): System {
+export interface ParseSystemOptions {
+  onWarn?: (message: string) => void;
+  // Resolves a minable name (e.g. "copper") to its full sprite name
+  // (e.g. "asteroid/gold/spin"). Return null for an unknown name. Only the
+  // `minables` lines need it — regular asteroids derive their sprite from the
+  // file name.
+  resolveMinable?: (name: string) => string | null;
+}
+
+const DEFAULT_BELT = 1500;
+
+function numericChild(node: DataNode, key: string): number {
+  for (const child of node.children) {
+    if (child.tokenOr(0) === key) {
+      const n = Number(child.tokenOr(1));
+      return Number.isFinite(n) ? n : 0;
+    }
+  }
+  return 0;
+}
+
+// Pure parse: read a `system` node into a System.
+export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): System {
+  const onWarn = options.onWarn;
   if (node.tokenOr(0) !== 'system') {
     throw new Error(`node is not a system (line ${node.lineNumber})`);
   }
@@ -37,9 +132,15 @@ export function parseSystem(node: DataNode, onWarn?: (message: string) => void):
     name: node.tokenOr(1),
     government: '',
     attributes: [],
+    stars: [],
     sprite: '',
+    pos: { x: 0, y: 0 },
+    hyperDepartureDistance: 0,
+    jumpDepartureDistance: 0,
     links: [],
     planets: [],
+    belt: DEFAULT_BELT,
+    asteroids: [],
   };
 
   for (const child of node.children) {
@@ -51,40 +152,94 @@ export function parseSystem(node: DataNode, onWarn?: (message: string) => void):
     } else if (key === 'link') {
       const name = child.tokenOr(1);
       if (name && !system.links.includes(name)) system.links.push(name);
-    } else if (key === 'object') {
-      // An object is a node with a quoted name (or none) and children for the
-      // sprite/distance lines — e.g. `object "New Boston"` carrying
-      // `sprite planet/cloud6` and `distance 513.86`. Sub-objects (moons) are
-      // nested inside the planet object and never appear here.
-      const objectName = child.tokenOr(1) || null;
-      let sprite = '';
-      let distance = 0;
-      for (const grand of child.children) {
-        const key0 = grand.tokenOr(0);
-        if (key0 === 'sprite') {
-          sprite = grand.tokenOr(1);
-        } else if (key0 === 'distance') {
-          const n = Number(grand.tokenOr(1));
-          distance = Number.isFinite(n) ? n : 0;
+    } else if (key === 'pos' && child.getSize() >= 3) {
+      const x = Number(child.tokenOr(1));
+      const y = Number(child.tokenOr(2));
+      if (Number.isFinite(x) && Number.isFinite(y)) system.pos = { x, y };
+    } else if (key === 'departure') {
+      // `departure 1000` sets both distances (the hyper value is the absolute
+      // value); the children override per type: `link <v>` for hyperspace,
+      // `jump <v>` for jump drives (System::Load).
+      if (child.getSize() >= 2) {
+        const n = Number(child.tokenOr(1));
+        if (Number.isFinite(n)) {
+          system.jumpDepartureDistance = n;
+          system.hyperDepartureDistance = Math.abs(n);
         }
-        // `offset`, `angle`, `rotation` etc. are render variations — not used by the flight view.
       }
-      if (sprite === '') continue;
-      // The star is the unnamed object at distance 0 (the system's center).
-      if (sprite.startsWith('star/') && distance === 0 && !objectName) {
-        system.sprite = sprite;
+      for (const grand of child.children) {
+        const type = grand.tokenOr(0);
+        if (grand.getSize() < 2) continue;
+        const n = Number(grand.tokenOr(1));
+        if (!Number.isFinite(n)) continue;
+        if (type === 'link') system.hyperDepartureDistance = n;
+        else if (type === 'jump') system.jumpDepartureDistance = Math.abs(n);
+      }
+    } else if (key === 'belt') {
+      const n = Number(child.tokenOr(1));
+      if (Number.isFinite(n) && n > 0) system.belt = n;
+    } else if (key === 'asteroids' || key === 'minables') {
+      // `asteroids "small rock" 1 1.9188` — name, count, energy.
+      // `minables copper 7 2.11726` — minable name, count, energy.
+      const name = child.tokenOr(1);
+      const count = Math.max(0, Number(child.tokenOr(2)) || 0);
+      const energy = Number(child.tokenOr(3)) || 0;
+      if (!name) {
+        onWarn?.(`system "${system.name}": asteroid line with no name (line ${child.lineNumber})`);
         continue;
       }
-      if (distance <= 0) continue;
-      system.planets.push({
-        name: objectName,
-        sprite,
-        distance,
-      });
-    } else if (key === 'asteroids' || key === 'minables' || key === 'trade' || key === 'fleet' || key === 'speed' || key === 'hidden' || key === 'shrouded' || key === '"jump range"' || key === 'haze' || key === 'belt' || key === 'pos' || key === 'hazard') {
+      if (key === 'minables') {
+        const sprite = options.resolveMinable?.(name) ?? null;
+        if (!sprite) {
+          // An unknown minable — skip it rather than invent a sprite.
+          onWarn?.(`system "${system.name}": unknown minable "${name}" (line ${child.lineNumber})`);
+          continue;
+        }
+        system.asteroids.push({ sprite, count, energy, name, minable: true });
+      } else {
+        system.asteroids.push({ sprite: `asteroid/${name}/spin`, count, energy, name, minable: false });
+      }
+    } else if (key === 'object') {
+      // An object is a node with an optional name and children for the
+      // sprite/distance/offset/period lines — e.g. `object "New Boston"`
+      // carrying `sprite planet/cloud6` and `distance 513.86`. Nested
+      // `object` children are its moons (scenery).
+      const objectName = child.tokenOr(1) || null;
+      const sprite = numericString(child, 'sprite');
+      const distance = numericChild(child, 'distance');
+      const offset = numericChild(child, 'offset');
+      const period = numericChild(child, 'period');
+      const moons: MoonObject[] = [];
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) !== 'object') continue;
+        const moonSprite = numericString(grand, 'sprite');
+        if (!moonSprite) continue;
+        moons.push({
+          sprite: moonSprite,
+          distance: numericChild(grand, 'distance'),
+          offset: numericChild(grand, 'offset'),
+          period: numericChild(grand, 'period'),
+        });
+      }
+      if (sprite === '') continue;
+      // The reference's star rule (System::LoadObjectHelper): an object is a
+      // star when its sprite name starts with "star/".
+      if (sprite.startsWith('star/')) {
+        system.stars.push({ sprite, distance: Math.max(distance, 0), offset, period });
+        if (!system.sprite) system.sprite = sprite;
+        continue;
+      }
+      if (distance < 0) {
+        onWarn?.(`system "${system.name}": object "${objectName ?? sprite}" has a negative distance (line ${child.lineNumber})`);
+        continue;
+      }
+      // Distance-0 objects stay at the system center (the reference keeps
+      // them); so do the named and scenery planets alike.
+      system.planets.push({ name: objectName, sprite, distance, offset, period, moons });
+    } else if (key === 'trade' || key === 'fleet' || key === 'hazard' || key === 'haze'
+      || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
+      || key === 'starfield' || key === 'raid' || key === 'arrival' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.
-      continue;
-    } else if (key === 'description') {
       continue;
     } else {
       onWarn?.(`system "${system.name}": unrecognized key "${key}" (line ${child.lineNumber})`);
@@ -92,4 +247,11 @@ export function parseSystem(node: DataNode, onWarn?: (message: string) => void):
   }
 
   return system;
+}
+
+function numericString(node: DataNode, key: string): string {
+  for (const child of node.children) {
+    if (child.tokenOr(0) === key) return child.tokenOr(1);
+  }
+  return '';
 }

@@ -1,0 +1,109 @@
+// The universe layer for the star map — a lightweight index over the same
+// "map systems.txt" the system loader parses (SystemData): every system's
+// name, map position and jump links, without building the full System objects
+// (the map charts the whole galaxy; the flight view builds one system at a
+// time). Plus route plotting: the reference's DistanceMap::Plan reduced to
+// this milestone's model (hyperdrive hops under the player's knowledge;
+// jump-drive ranges, fuel and departure limits are Milestone 4+,
+// docs/LIMITS.md).
+
+import type { DataNode } from './DataNode.ts';
+import { loadSystemsRoot } from './SystemData.ts';
+
+export interface UniverseEntry {
+  name: string;
+  // The system's map position (the systems.txt "pos" line) — the reference's
+  // System::Position on the star map.
+  pos: { x: number; y: number };
+  links: string[];
+}
+
+let universePromise: Promise<Map<string, UniverseEntry>> | null = null;
+
+async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<string, UniverseEntry>> {
+  const root: DataNode = await loadSystemsRoot(onWarn);
+  const entries = new Map<string, UniverseEntry>();
+  for (const node of root.children) {
+    if (node.tokenOr(0) !== 'system') continue;
+    const name = node.tokenOr(1);
+    if (!name || entries.has(name)) continue;
+    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [] };
+    for (const child of node.children) {
+      const key = child.tokenOr(0);
+      if (key === 'link') {
+        const link = child.tokenOr(1);
+        if (link && !entry.links.includes(link)) entry.links.push(link);
+      } else if (key === 'pos' && child.getSize() >= 3) {
+        const x = Number(child.tokenOr(1));
+        const y = Number(child.tokenOr(2));
+        if (Number.isFinite(x) && Number.isFinite(y)) entry.pos = { x, y };
+      }
+    }
+    entries.set(name, entry);
+  }
+  return entries;
+}
+
+// The galaxy index, memoized over the same fetch as the system loader.
+export function loadUniverse(onWarn?: (message: string) => void): Promise<Map<string, UniverseEntry>> {
+  if (!universePromise) {
+    universePromise = buildUniverse(onWarn);
+    // A failed attempt must not poison later attempts — the next call refetches.
+    universePromise.catch(() => { universePromise = null; });
+  }
+  return universePromise;
+}
+
+// Plot a course from `from` to `to` over hyperlane links, under the
+// reference's knowledge gate (DistanceMap::CheckLink, reduced to hyperdrives):
+// a hop a→b is takeable when b is SEEN and at least one end is VISITED. So a
+// route reaches one hop past the charted frontier and grows as the pilot
+// visits systems (PlayerInfo::Visit marks a system and everything within the
+// neighbor distance seen). The reference's search minimizes fuel, then days,
+// then danger; hyperdrive fuel is a constant 100 per link
+// (Outfit::DEFAULT_HYPERDRIVE_COST), which reduces to fewest hops — a
+// breadth-first search. Returns the route in jump order (from … to), or null
+// when no route exists under the gate.
+export function planRoute(
+  universe: Map<string, UniverseEntry>,
+  visited: Set<string>,
+  seen: Set<string>,
+  from: string,
+  to: string,
+): string[] | null {
+  if (!universe.has(from) || !universe.has(to)) return null;
+  // Can never go where you don't know about.
+  if (!seen.has(to)) return null;
+  if (from === to) return [from];
+  const previous = new Map<string, string>();
+  const reached = new Set<string>([from]);
+  const queue: string[] = [from];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const entry = universe.get(current);
+    if (!entry) continue;
+    for (const link of entry.links) {
+      if (reached.has(link)) continue;
+      // The knowledge gate: the far end must be seen, and one of the two ends
+      // visited (an unknown link is only trusted from a visited system).
+      if (!seen.has(link)) continue;
+      if (!visited.has(current) && !visited.has(link)) continue;
+      reached.add(link);
+      previous.set(link, current);
+      if (link === to) {
+        const route: string[] = [to];
+        let cursor = current;
+        while (cursor !== from) {
+          const prev = previous.get(cursor);
+          if (prev === undefined) return null;
+          route.push(cursor);
+          cursor = prev;
+        }
+        route.push(from);
+        return route.reverse();
+      }
+      queue.push(link);
+    }
+  }
+  return null;
+}

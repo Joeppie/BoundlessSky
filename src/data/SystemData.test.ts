@@ -33,6 +33,74 @@ describe('parseSystem (the real Rutilicus system)', () => {
     expect(newBoston.distance).toBeCloseTo(513.86, 2);
     expect(system.planets.filter(p => p.name === null).length).toBe(4);
   });
+
+  it('reads the moons — ice7-b on gas14, ganymede + rock0 on gas16-b', () => {
+    const gas14 = system.planets.find(p => p.sprite === 'planet/gas14')!;
+    expect(gas14.moons.length).toBe(1);
+    expect(gas14.moons[0].sprite).toBe('planet/ice7-b');
+    expect(gas14.moons[0].distance).toBeCloseTo(249, 2);
+    const gas16b = system.planets.find(p => p.sprite === 'planet/gas16-b')!;
+    expect(gas16b.moons.length).toBe(2);
+    expect(gas16b.moons.map(m => m.sprite)).toEqual(['planet/ganymede', 'planet/rock0']);
+    expect(gas16b.moons.map(m => m.distance)).toEqual([237, 356]);
+  });
+
+  it('reads the belt', () => {
+    expect(system.belt).toBeCloseTo(1771, 2);
+  });
+
+  it('reads the regular asteroids — 76 of them', () => {
+    const regular = system.asteroids.filter(a => !a.minable);
+    expect(regular.length).toBe(6);
+    expect(regular.reduce((sum, a) => sum + a.count, 0)).toBe(76);
+    expect(regular.map(a => a.sprite)).toEqual([
+      'asteroid/small rock/spin',
+      'asteroid/medium rock/spin',
+      'asteroid/large rock/spin',
+      'asteroid/small metal/spin',
+      'asteroid/medium metal/spin',
+      'asteroid/large metal/spin',
+    ]);
+  });
+});
+
+describe('parseSystem (minables — resolved via a sprite resolver)', () => {
+  const resolveMinable = (name: string) => {
+    const table: Record<string, string> = {
+      copper: 'asteroid/gold/spin',
+      lead: 'asteroid/lead/spin',
+      titanium: 'asteroid/titanium/spin',
+    };
+    return table[name] ?? null;
+  };
+  it('reads minable counts — 7 copper, 14 lead, 9 titanium', () => {
+    const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
+    const node = root.children.find(n => n.tokenOr(0) === 'system' && n.tokenOr(1) === 'Rutilicus')!;
+    const system = parseSystem(node, { resolveMinable });
+    const minables = system.asteroids.filter(a => a.minable);
+    expect(minables.map(a => [a.name, a.count])).toEqual([
+      ['copper', 7],
+      ['lead', 14],
+      ['titanium', 9],
+    ]);
+    expect(minables.map(a => a.sprite)).toEqual([
+      'asteroid/gold/spin',
+      'asteroid/lead/spin',
+      'asteroid/titanium/spin',
+    ]);
+  });
+
+  it('skips unknown minables with a warning, not an invented sprite', () => {
+    const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
+    const node = root.children.find(n => n.tokenOr(0) === 'system' && n.tokenOr(1) === 'Rutilicus')!;
+    const warnings: string[] = [];
+    const system = parseSystem(node, {
+      onWarn: (m) => warnings.push(m),
+      resolveMinable: () => null,
+    });
+    expect(system.asteroids.filter(a => a.minable).length).toBe(0);
+    expect(warnings.length).toBe(3);
+  });
 });
 
 describe('parseSystem (jump neighbors — warp destinations)', () => {

@@ -1,25 +1,56 @@
 // The flight view — the ship flies through the system with the reference's
-// movement model: fixed 60 Hz steps, momentum, drag only while thrusting,
-// turn rates in degrees/step, autopilot move-to with reverse-to-stop, and
-// the camera centered on the ship. Not modeled: fuel costs, cloaking,
-// hyperspace animation — warp is a jump to the next system, as in the
-// milestone (real jump neighbors, honest limits in docs/LIMITS.md).
+// models: fixed 60 Hz steps, momentum, drag only while thrusting, the
+// reference's turn/thrust derivation (FlightSim), the reference's placement of
+// the system (SystemScene, animated asteroids), and the reference's command
+// model for the player:
+//   - click a planet → target it (the reference's orbit-view click:
+//     Engine.cpp sets the flagship's target stellar);
+//   - click the targeted planet again, or press L → the LAND autopilot:
+//     MoveToPlanet to the target + land once CanLand() (AI.cpp's autopilot
+//     LAND branch);
+//   - Shift+S → the STOP command: the reference's Stop order runs until the
+//     ship is stopped (AI.cpp's autopilot STOP branch);
+//   - click a warp destination, or press J / Space → the JUMP command: the
+//     reference's PrepareForHyperspace maneuvers (out of the departure
+//     distance, slow below the jump speed, facing the target system) and the
+//     jump starts when IsReadyToJump() (Ship.cpp DoInitializeMovement);
+//   - any manual thrust/turn key cancels the autopilot (the reference's
+//     ShouldCancelAutopilot) — the target stays.
+// The hyperspace effects are the reference's (Engine.cpp:1165-1176 +
+// shader/StarField.cpp:186-231): while the ship is in hyperspace the starfield
+// stretches into streaks along the direction of travel, intensity ramping with
+// the hyperspace percentage (0→1 over the 100 entry frames, 1→0 over the exit
+// deceleration), and the departure sound (sounds/hyperdrive.wav) plays the
+// moment the ship begins entering hyperspace.
+// Not modeled (docs/LIMITS.md): jump fuel cost, landing accessibility/politics
+// checks, NPC ships and combat.
 
 import { createScreen } from './Panel';
+import { MapScreen } from './MapScreen';
+import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
+import { loadSystem } from '../data/SystemData';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
-import type { ShipPhysics } from '../game/FlightSim';
+import { stepScene, type ScenePlacement, type AsteroidInstance } from '../game/SystemScene';
+import type { ShipInfo } from '../game/ShipInfo';
 import {
   createFlightState,
   stepFlight,
-  canWarp,
   canLand,
   flyTo,
   stopCommand,
+  isReadyToJump,
+  prepareForHyperspace,
+  directionUnit,
+  hyperspaceExitPosition,
+  hyperspaceExitVelocity,
+  HYPERSPACE_ENTRY_STEPS,
+  HYPERSPACE_ACCEL,
   type FlightState,
   type FlightInput,
+  type JumpContext,
   NO_INPUT,
 } from '../game/FlightSim';
 
@@ -29,13 +60,20 @@ export interface LandableTarget {
   spec: Planet;
 }
 
-// A jump-neighbor system — either a warp destination (named planet with a
-// spec) or a disabled row (no landable named planet in this milestone).
-export interface WarpRow {
+// The resolved flight scene — everything the view needs for one system visit.
+export interface FlightScene {
   system: System;
-  planet: SystemPlanet | null;
-  spec: Planet | null;
-  disabledReason: string | null;
+  scene: ScenePlacement;
+  spawnPlanet: LandableTarget;
+  landable: LandableTarget[];
+  physics: import('../game/FlightSim').ShipPhysics;
+  // The ship's computed stats (the landing zoom rate comes from here).
+  shipInfo: ShipInfo;
+  hasHyperdrive: boolean;
+  // The installed drive's "jump speed" and "scram drive" threshold — the
+  // reference's IsReadyToJump inputs.
+  jumpSpeed: number;
+  scramThreshold: number;
 }
 
 export interface FlightScreenOptions {
@@ -45,24 +83,30 @@ export interface FlightScreenOptions {
   // is departing from.
   systemName: string;
   planetName: string;
-  // Resolve the whole flight scene (system, spawn planet, physics).
-  loadFlight: () => Promise<{
-    system: System;
-    spawnPlanet: LandableTarget;
-    landable: LandableTarget[];
-    physics: ShipPhysics;
-    hasHyperdrive: boolean;
-    jumpSpeed: number;
-  }>;
-  // Lazy warp options — only loaded when the warp picker opens.
-  loadDestinations: (system: System) => Promise<WarpRow[]>;
+  // Resolve the whole flight scene (system, spawn planet, physics). The
+  // scene carries the reference's SetDate placement of the planets, moons,
+  // stars and the asteroids' dynamics.
+  loadFlight: () => Promise<FlightScene>;
+  // Plot a course on the star map (the reference's MapPanel::Select): resolves
+  // with the route-error string to show on the map, or null.
+  plotRoute: (systemName: string) => Promise<{ error: string | null }>;
+  // Whether the flagship has any drive — the star map's route-error precedence.
+  checkDrive: () => Promise<boolean>;
   onLand: (spec: Planet, system: System) => void;
-  onWarp: (system: System, planetName: string) => void;
+  // The jump: (destination system, destination planet — null when the course
+  // was plotted on the star map and no travel destination was picked, the
+  // ship's facing and speed at the moment of the jump — the arrival exits
+  // hyperspace with them).
+  onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
   onAbort: () => void;
   onMenu: () => void;
   // Whether the ship is launching from a planet (the reference's takeoff:
-  // velocity 1 u/step in a random heading). Warp arrivals spawn stopped.
+  // velocity 1 u/step in a random heading).
   launchedFromPlanet?: boolean;
+  // A hyperspace arrival (set after a jump): the ship exits hyperspace
+  // HYPERSPACE_EXIT_DISTANCE from the target planet, facing `facingDeg`,
+  // decelerating from `speed` to the exit velocity.
+  arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -70,41 +114,54 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // The reference's zoom ladder and default (Preferences: zoomIndex = 4).
 const ZOOM_LEVELS = [0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
 const DEFAULT_ZOOM_INDEX = 4;
+// The reference draws every sprite at half its natural pixel size at the
+// default view zoom (Drawable.h: "A zoom of 1 means the sprite should be
+// drawn at half size. For objects whose sprites should be full size, use
+// zoom = 2." — the default ViewZoom is zooms[4] = 1., Preferences.cpp). So
+// one sprite pixel is two world units: every body's world size is its
+// sprite's natural dimensions halved (the drawn disc then matches the
+// reference's landing radius, StellarObject::Radius).
+const SPRITE_WORLD_SCALE = 0.5;
 const STEP_SECONDS = 1 / 60;
 const MAX_STEPS_PER_FRAME = 8;
 
+// The player's autopilot modes — the reference's autoPilot commands
+// (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
+type Autopilot = 'stop' | 'land' | 'jump' | null;
+
+// The hyperspace phases — the reference's DoHyperspaceLogic: 100 steps of
+// entry (the ship keeps its velocity), the system switch (handled by the
+// caller via onWarp), then the exit deceleration.
+type HyperspacePhase = 'entering' | 'exiting';
+
 export class FlightScreen {
   readonly element: HTMLElement;
+  // The flight map covers the whole viewport — the WebGL backdrop pauses here.
+  readonly pausesBackground = true;
   private audio: Audio;
   private player: PlayerInfo;
   private systemName: string;
   private planetName: string;
-  private loadFlight: () => Promise<{
-    system: System;
-    spawnPlanet: LandableTarget;
-    landable: LandableTarget[];
-    physics: ShipPhysics;
-    hasHyperdrive: boolean;
-    jumpSpeed: number;
-  }>;
-  private loadDestinations: (system: System) => Promise<WarpRow[]>;
+  private loadFlight: () => Promise<FlightScene>;
+  private plotRoute: (systemName: string) => Promise<{ error: string | null }>;
+  private checkDrive: () => Promise<boolean>;
   private onLand: (spec: Planet, system: System) => void;
-  private onWarp: (system: System, planetName: string) => void;
+  private onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
   private onAbort: () => void;
   private onMenu: () => void;
   private launchedFromPlanet: boolean;
+  private arrival: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
 
   private destroyed = false;
   private system: System | null = null;
+  private scene: ScenePlacement | null = null;
   private spawnPlanet: LandableTarget | null = null;
   private landable: LandableTarget[] = [];
-  private physics: ShipPhysics | null = null;
+  private physics: FlightScene['physics'] | null = null;
+  private shipInfo: ShipInfo | null = null;
   private hasHyperdrive = false;
   private jumpSpeed = 0;
-  private destinationsLoaded = false;
-  private destinations: WarpRow[] = [];
-  private warpPickerOpen = false;
-  private warpAnimation = false;
+  private scramThreshold = 0;
   private state: FlightState = createFlightState(0, 0, 0);
   private input: FlightInput = { ...NO_INPUT };
   private keyupHandler: (event: KeyboardEvent) => void;
@@ -112,15 +169,28 @@ export class FlightScreen {
   private lastTimestamp = 0;
   private accumulator = 0;
   private zoomIndex = DEFAULT_ZOOM_INDEX;
-  // The world position the autopilot is driving to (set by a right-click).
-  private moveTarget: { x: number; y: number } | null = null;
-  // The planet the ship is being flown toward (set by clicking a planet).
+  // The planet the ship is targeted at (the reference's target stellar —
+  // set by clicking a planet in the orbit view).
   private targetPlanet: LandableTarget | null = null;
+  // The jump target (the reference's target system — set by plotting a course
+  // on the star map, or by the jump command's facing-nearest fallback) with
+  // the planet to arrive at, if one was picked.
+  private warpTarget: { system: System; planetName: string | null } | null = null;
+  // The star map overlay (the reference's MapDetailPanel pushed over the
+  // space view) — open with 'm'.
+  private mapScreen: MapScreen | null = null;
+  private mapOpen = false;
+  // The active autopilot mode (STOP / LAND / JUMP), or null.
+  private autopilot: Autopilot = null;
+  // The landing sequence (DoLandingLogic): the ship eases toward the planet
+  // center while the view "zooms" (the ship sprite scales down).
+  private landing: { target: LandableTarget; x: number; y: number; count: number; total: number } | null = null;
+  // The hyperspace sequence (DoHyperspaceLogic).
+  private hyperspace: { phase: HyperspacePhase; count: number; exitV: number } | null = null;
   // Planet radii in world units, from the rendered sprite dimensions.
   private planetRadii = new Map<SystemPlanet, number>();
-  private starRadius = 80;
 
-  // The marker shown where the autopilot is driving to.
+  // The marker shown where the ship is targeted.
   private targetMarker: SVGGElement | null = null;
   // The SVG's size in CSS pixels, cached on build/resize — reading
   // getBoundingClientRect() every frame forces a synchronous layout, so it is
@@ -129,6 +199,9 @@ export class FlightScreen {
   private resizeHandler = () => this.cacheMapRect();
   private shipsGroup: SVGGElement | null = null;
   private worldGroup: SVGGElement | null = null;
+  // The asteroid elements, paired with their scene instances so the step loop
+  // can update their transforms (the reference animates the whole field).
+  private asteroidEls: { el: SVGImageElement; instance: AsteroidInstance; last: string }[] = [];
   private speedText: HTMLElement | null = null;
   private maxSpeedText: HTMLElement | null = null;
   private warpButton: HTMLButtonElement | null = null;
@@ -139,7 +212,20 @@ export class FlightScreen {
   private zoomReadout: HTMLElement | null = null;
   private mapSvg: SVGSVGElement | null = null;
   private loadingEl: HTMLElement | null = null;
-  private overlayEl: HTMLElement | null = null;
+  // The hyperspace streaks (the reference's motion-blur starfield,
+  // shader/StarField.cpp): a screen-space group of stretched star lines shown
+  // while the ship is in hyperspace, replacing the decorative starfield.
+  private starfieldGroup: SVGGElement | null = null;
+  private warpGroup: SVGGElement | null = null;
+  private warpLines: SVGLineElement[] = [];
+  private warpSeeds: { x: number; y: number; jit: number }[] = [];
+  // The HUD navigation line — the reference's "navigation mode"/"destination"
+  // strings (Engine.cpp:778-813).
+  private navText: HTMLElement | null = null;
+  private lastNavText = '';
+  // The transient message line (reference game messages, AI.cpp:4934+).
+  private messageText: HTMLElement | null = null;
+  private messageTimer: number | null = null;
 
   constructor(options: FlightScreenOptions) {
     this.audio = options.audio;
@@ -147,12 +233,14 @@ export class FlightScreen {
     this.systemName = options.systemName;
     this.planetName = options.planetName;
     this.loadFlight = options.loadFlight;
-    this.loadDestinations = options.loadDestinations;
+    this.plotRoute = options.plotRoute;
+    this.checkDrive = options.checkDrive;
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
     this.onAbort = options.onAbort;
     this.onMenu = options.onMenu;
     this.launchedFromPlanet = options.launchedFromPlanet !== false;
+    this.arrival = options.arrival ?? null;
 
     this.keyupHandler = (event) => this.handleKeyUp(event);
     window.addEventListener('keyup', this.keyupHandler);
@@ -179,12 +267,7 @@ export class FlightScreen {
     this.mapSvg = document.createElementNS(SVG_NS, 'svg');
     this.mapSvg.setAttribute('class', 'flight-map');
     this.mapSvg.setAttribute('tabindex', '0');
-    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to fly to it, right-click to set a move target');
-    this.mapSvg.addEventListener('contextmenu', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.handleContextMenu(event);
-    });
+    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again or press L to land, Shift+S to stop, Space to jump');
     this.mapSvg.addEventListener('click', (event) => this.handleClick(event));
 
     const mapWrap = document.createElement('div');
@@ -193,6 +276,22 @@ export class FlightScreen {
 
     const hud = document.createElement('div');
     hud.className = 'flight-hud';
+
+    // The navigation line — the reference's HUD block (Engine.cpp:778-813):
+    // "Hyperspace:" / "Landing on:" / "Can land on:" / "Cannot land on:" /
+    // "Navigation:" plus the destination.
+    const nav = document.createElement('div');
+    nav.className = 'flight-nav';
+    this.navText = nav;
+    hud.appendChild(nav);
+
+    // The transient message line — the reference posts command failures and
+    // the jump-autopilot engagement as game messages (AI.cpp:4934, 5081-5099)
+    // with a FAILURE sound; this is where they show in the flight view.
+    const message = document.createElement('div');
+    message.className = 'flight-message';
+    this.messageText = message;
+    hud.appendChild(message);
 
     const status = document.createElement('div');
     status.className = 'flight-status is-loading';
@@ -208,7 +307,7 @@ export class FlightScreen {
     speedLabel.className = 'flight-speed-label';
     speedLabel.textContent = 'speed';
     const speedValue = document.createElement('div');
-    speedValue.className = 'flight-speed-value';
+    speedValue.className = 'flight-speed-value flight-speed-current';
     speedValue.textContent = '—';
     this.speedText = speedValue;
     speedBox.append(speedLabel, speedValue);
@@ -218,7 +317,7 @@ export class FlightScreen {
     maxLabel.className = 'flight-speed-label';
     maxLabel.textContent = 'max speed';
     const maxValue = document.createElement('div');
-    maxValue.className = 'flight-speed-value';
+    maxValue.className = 'flight-speed-value flight-speed-max';
     maxValue.textContent = '—';
     this.maxSpeedText = maxValue;
     maxBox.append(maxLabel, maxValue);
@@ -232,7 +331,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to fly to it. Right-click to set a move target. W/Arrow-up thrust, S/Arrow-down reverse, A/D turn. Space warps, L lands when over a planet.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -241,40 +340,26 @@ export class FlightScreen {
     this.element.appendChild(inner);
 
     this.loadFlight()
-      .then(({ system, spawnPlanet, landable, physics, hasHyperdrive, jumpSpeed }) => {
+      .then((scene) => {
         if (this.destroyed) return;
-        this.system = system;
-        this.spawnPlanet = spawnPlanet;
-        this.landable = landable;
-        this.physics = physics;
-        this.hasHyperdrive = hasHyperdrive;
-        this.jumpSpeed = jumpSpeed;
-        // The reference's takeoff (Engine::Place): the ship launches from the
-        // planet at 1 unit/step in a random heading. The milestone launches
-        // the flagship the same way — velocity 1 u/step in a random heading —
-        // and the player takes over from there.
-        const start = this.planetSystemPosition(spawnPlanet.planet);
-        if (this.launchedFromPlanet) {
-          const takeoffHeading = Math.floor(Math.random() * 360);
-          const takeoffHeadingRad = (takeoffHeading * Math.PI) / 180;
-          // Random offset within the planet's radius — like the reference's
-          // takeoff (planet + angle.Unit() * Random::Real() * radius).
-          const takeoffRadius = this.planetRadius(spawnPlanet.planet);
-          const offset = Math.random() * takeoffRadius;
-          const startX = start.x + Math.sin(takeoffHeadingRad) * offset;
-          const startY = start.y - Math.cos(takeoffHeadingRad) * offset;
-          this.state = createFlightState(startX, startY, takeoffHeading);
-          this.state.vx = Math.sin(takeoffHeadingRad);
-          this.state.vy = -Math.cos(takeoffHeadingRad);
-          this.state.speed = 1;
-        } else {
-          // Warp arrival — the milestone does not model the hyperspace
-          // animation, so the ship arrives stopped at the destination planet.
-          this.state = createFlightState(start.x, start.y, 0);
-        }
+        this.system = scene.system;
+        this.scene = scene.scene;
+        this.spawnPlanet = scene.spawnPlanet;
+        this.landable = scene.landable;
+        this.physics = scene.physics;
+        this.shipInfo = scene.shipInfo;
+        this.hasHyperdrive = scene.hasHyperdrive;
+        this.jumpSpeed = scene.jumpSpeed;
+        this.scramThreshold = scene.scramThreshold;
+        this.spawnShip();
         this.buildView();
         this.updateMaxSpeed();
         this.refreshControls();
+        // A plotted course chains through arrivals: the reference's MovePlayer
+        // targets the plan's back every frame, so after exiting hyperspace at
+        // a plan hop the jump autopilot simply continues to the next one. A
+        // plan alone never triggers the autopilot (the JUMP command does).
+        if (this.arrival && this.player.hasTravelPlan()) this.targetPlanHop(false);
         this.startLoop();
       })
       .catch((err) => {
@@ -287,23 +372,90 @@ export class FlightScreen {
       });
   }
 
+  // --- the spawn ───────────────────────────────────────────────────────────
+
+  private spawnShip(): void {
+    if (!this.spawnPlanet || !this.physics) return;
+    if (this.arrival) {
+      // The hyperspace arrival (DoHyperspaceLogic): the ship exits
+      // hyperspace HYPERSPACE_EXIT_DISTANCE from the target planet, on the
+      // side opposite its facing, with its velocity along the facing — the
+      // exit deceleration then brings it to the exit velocity.
+      const target = this.arrivalTargetPoint();
+      const exit = hyperspaceExitPosition(target.x, target.y, this.arrival.facingDeg);
+      const facing = directionUnit(this.arrival.facingDeg);
+      this.state = createFlightState(exit.x, exit.y, this.arrival.facingDeg);
+      this.state.vx = facing.x * this.arrival.speed;
+      this.state.vy = facing.y * this.arrival.speed;
+      this.state.speed = this.arrival.speed;
+      // The exit phase counts the hyperspace percentage back down from its
+      // peak (the reference's hyperspaceCount runs 100→0 while the ship
+      // decelerates), which drives the streak fade-out.
+      this.hyperspace = {
+        phase: 'exiting',
+        count: HYPERSPACE_ENTRY_STEPS,
+        exitV: hyperspaceExitVelocity(this.physics),
+      };
+      return;
+    }
+    // The reference's takeoff (Engine::Place): the ship launches from the
+    // planet at 1 unit/step in a random heading, at a random offset within
+    // the planet's radius — and the player takes over from there.
+    const start = this.planetSystemPosition(this.spawnPlanet.planet);
+    if (this.launchedFromPlanet) {
+      const takeoffHeading = Math.floor(Math.random() * 360);
+      const takeoffHeadingRad = (takeoffHeading * Math.PI) / 180;
+      const takeoffRadius = this.planetRadius(this.spawnPlanet.planet);
+      const offset = Math.random() * takeoffRadius;
+      const startX = start.x + Math.sin(takeoffHeadingRad) * offset;
+      const startY = start.y - Math.cos(takeoffHeadingRad) * offset;
+      this.state = createFlightState(startX, startY, takeoffHeading);
+      this.state.vx = Math.sin(takeoffHeadingRad);
+      this.state.vy = -Math.cos(takeoffHeadingRad);
+      this.state.speed = 1;
+    } else {
+      this.state = createFlightState(start.x, start.y, 0);
+    }
+  }
+
+  // The arrival target: the destination planet's position when it is in this
+  // system, else the system center. (The reference falls back to the first
+  // planet with a spaceport; services are not modeled — docs/LIMITS.md.)
+  private arrivalTargetPoint(): { x: number; y: number } {
+    const name = this.arrival?.targetPlanetName;
+    if (name && this.scene) {
+      for (const placement of this.scene.planets) {
+        if (placement.planet.name === name) return { x: placement.x, y: placement.y };
+      }
+    }
+    // No destination planet picked (a star-map course): the reference exits at
+    // the first planet with services; services are not modeled, so the first
+    // landable named planet stands in, else the system center.
+    if (this.scene && this.landable.length > 0) {
+      const first = this.landable[0];
+      for (const placement of this.scene.planets) {
+        if (placement.planet === first.planet) return { x: placement.x, y: placement.y };
+      }
+    }
+    return { x: 0, y: 0 };
+  }
+
   // --- geometry ──────────────────────────────────────────────────────────
 
-  private planetAngle(planet: SystemPlanet): number {
-    // Planets are not modelled as orbiting in this milestone — they sit at
-    // their file's distance, at angle 0 (straight down the map, like the
-    // reference's static arrangement). Documented in the code, not faked.
-    void planet;
-    return 0;
+  private scenePlanet(planet: SystemPlanet) {
+    if (!this.scene) return null;
+    for (const placement of this.scene.planets) {
+      if (placement.planet === planet) return placement;
+    }
+    return null;
   }
 
   private planetSystemPosition(planet: SystemPlanet): { x: number; y: number } {
-    const angle = this.planetAngle(planet);
-    // Clock orientation, y down — 0 degrees = up (0, -d).
-    return {
-      x: Math.sin((angle * Math.PI) / 180) * planet.distance,
-      y: -Math.cos((angle * Math.PI) / 180) * planet.distance,
-    };
+    const placement = this.scenePlanet(planet);
+    if (placement) return { x: placement.x, y: placement.y };
+    // Fallback — unreachable in a properly loaded scene; keeps numeric
+    // callers safe instead of crashing.
+    return { x: 0, y: planet.distance };
   }
 
   private zoom(): number {
@@ -311,7 +463,7 @@ export class FlightScreen {
   }
 
   private planetRadius(planet: SystemPlanet): number {
-    return this.planetRadii.get(planet) ?? 80;
+    return this.planetRadii.get(planet) ?? 45;
   }
 
   // --- controls ─────────────────────────────────────────────────────────
@@ -339,22 +491,20 @@ export class FlightScreen {
     this.landButton = document.createElement('button');
     this.landButton.type = 'button';
     this.landButton.className = 'flight-button flight-button--land';
-    this.landButton.textContent = 'Land';
+    // The reference's LAND command key is 'l' (keys.txt "Land on planet /
+    // station").
+    this.landButton.innerHTML = '<span class="menu-key">L</span> Land';
     this.landButton.disabled = true;
     this.landButton.addEventListener('mouseenter', () => this.audio.play('soft'));
-    this.landButton.addEventListener('click', () => this.tryLand());
+    this.landButton.addEventListener('click', () => this.engageLand());
 
     this.warpButton = document.createElement('button');
     this.warpButton.type = 'button';
     this.warpButton.className = 'flight-button flight-button--warp';
-    this.warpButton.textContent = 'Warp';
-    this.warpButton.disabled = true;
+    // The reference's jump key is 'j' (keys.txt "Initiate hyperspace jump").
+    this.warpButton.innerHTML = '<span class="menu-key">J</span> Jump';
     this.warpButton.addEventListener('mouseenter', () => this.audio.play('soft'));
-    this.warpButton.addEventListener('click', () => {
-      if (!this.physics || !this.hasHyperdrive || !canWarp(this.state, this.physics, this.jumpSpeed)) return;
-      this.audio.play('normal');
-      this.openWarpPicker();
-    });
+    this.warpButton.addEventListener('click', () => this.engageJump());
 
     const abort = document.createElement('button');
     abort.type = 'button';
@@ -393,13 +543,16 @@ export class FlightScreen {
   // --- the map ─────────────────────────────────────────────────────────────
 
   private drawStarfield(group: SVGGElement): void {
-    // A seeded pseudo-random starfield — deterministic so the view is stable.
+    // A seeded pseudo-random starfield — decoration, not data (the system
+    // has no background starfield in the reference either).
     let seed = 1337;
     const next = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    const radius = Math.max(...this.landable.map(l => l.planet.distance), 300) * 2.2;
+    const radius = this.scene
+      ? Math.max(300, ...this.scene.planets.map(p => Math.hypot(p.x, p.y))) * 1.9
+      : 300;
     for (let i = 0; i < 90; i += 1) {
       const angle = next() * Math.PI * 2;
       const distance = radius * (0.15 + next() * 0.85);
@@ -416,91 +569,152 @@ export class FlightScreen {
   }
 
   private buildView(): void {
-    if (!this.mapSvg || !this.spawnPlanet || !this.system) return;
+    if (!this.mapSvg || !this.spawnPlanet || !this.system || !this.scene) return;
     const svg = this.mapSvg;
+    const scene = this.scene;
     svg.innerHTML = '';
+    this.asteroidEls = [];
 
     this.worldGroup = document.createElementNS(SVG_NS, 'g');
     this.worldGroup.setAttribute('class', 'flight-world');
 
-    // Starfield — static seeded dots behind the world (no fiction beyond
-    // the sprite positions themselves).
+    // Starfield — static decorative dots (no data behind it). While the ship
+    // is in hyperspace this group is replaced by the streak layer.
     const starfield = document.createElementNS(SVG_NS, 'g');
     starfield.setAttribute('class', 'flight-starfield');
     this.drawStarfield(starfield);
     this.worldGroup.appendChild(starfield);
+    this.starfieldGroup = starfield;
 
-    // Orbit rings — faint reference for the real orbital distances.
+    // Orbit rings — faint reference for the real orbital distances, centered
+    // on the star (the belt is its own faint ring).
+    const rings = document.createElementNS(SVG_NS, 'g');
+    rings.setAttribute('class', 'flight-rings');
     for (const target of this.landable) {
       const orbitRing = document.createElementNS(SVG_NS, 'circle');
       orbitRing.setAttribute('cx', '0');
       orbitRing.setAttribute('cy', '0');
       orbitRing.setAttribute('r', String(target.planet.distance));
       orbitRing.setAttribute('class', 'flight-orbit');
-      this.worldGroup.appendChild(orbitRing);
+      rings.appendChild(orbitRing);
     }
+    const beltRing = document.createElementNS(SVG_NS, 'circle');
+    beltRing.setAttribute('cx', '0');
+    beltRing.setAttribute('cy', '0');
+    beltRing.setAttribute('r', String(scene.belt));
+    beltRing.setAttribute('class', 'flight-belt');
+    rings.appendChild(beltRing);
+    this.worldGroup.appendChild(rings);
 
-    // The star at the system center — drawn at its natural sprite size.
-    const star = document.createElementNS(SVG_NS, 'image');
-    star.setAttribute('href', this.starSpriteUrl());
-    star.setAttribute('x', '-110');
-    star.setAttribute('y', '-110');
-    star.setAttribute('width', '220');
-    star.setAttribute('height', '220');
-    star.setAttribute('class', 'flight-star');
-    star.addEventListener('load', () => {
-      const w = (star as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
-      const h = (star as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
-      if (w > 0 && h > 0) {
-        star.setAttribute('x', String(-w / 2));
-        star.setAttribute('y', String(-h / 2));
-        star.setAttribute('width', String(w));
-        star.setAttribute('height', String(h));
-      }
-    });
-    this.worldGroup.appendChild(star);
-
-    // Planets.
-    for (const target of this.landable) {
-      const planet = target.planet;
-      const pos = this.planetSystemPosition(planet);
-      const spriteUrl = this.planetSpriteUrl(planet);
-      const spriteEl = document.createElementNS(SVG_NS, 'image');
-      spriteEl.setAttribute('href', spriteUrl);
-      spriteEl.setAttribute('x', String(pos.x));
-      spriteEl.setAttribute('y', String(pos.y));
-      spriteEl.setAttribute('width', '180');
-      spriteEl.setAttribute('height', '180');
-      spriteEl.setAttribute('class', 'flight-planet');
-      spriteEl.setAttribute('data-planet-name', planet.name ?? '');
-      // Center the sprite on the planet's position.
-      spriteEl.setAttribute('x', String(pos.x - 90));
-      spriteEl.setAttribute('y', String(pos.y - 90));
-      spriteEl.addEventListener('load', () => {
-        // Centre the label over the actual sprite (which may differ from 180px).
-        const w = (spriteEl as unknown as { naturalWidth?: number }).naturalWidth ?? 180;
-        const h = (spriteEl as unknown as { naturalHeight?: number }).naturalHeight ?? 180;
-        spriteEl.setAttribute('x', String(pos.x - w / 2));
-        spriteEl.setAttribute('y', String(pos.y - h / 2));
-        spriteEl.setAttribute('width', String(w));
-        spriteEl.setAttribute('height', String(h));
-        const radius = Math.min(w, h) / 2;
-        if (radius > 0) {
-          this.planetRadii.set(planet, radius);
-          this.refreshControls();
+    // The stars — every "star/" object of the system at its SetDate position
+    // (a single-star system has one at the center; multi-star systems orbit).
+    for (const placement of scene.stars) {
+      const star = document.createElementNS(SVG_NS, 'image');
+      star.setAttribute('href', this.starSpriteUrl(placement.star.sprite));
+      star.setAttribute('x', '-110');
+      star.setAttribute('y', '-110');
+      star.setAttribute('width', '220');
+      star.setAttribute('height', '220');
+      star.setAttribute('class', 'flight-star');
+      star.setAttribute('transform', `translate(${placement.x}, ${placement.y})`);
+      star.addEventListener('load', () => {
+        const w = (star as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
+        const h = (star as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
+        if (w > 0 && h > 0) {
+          const sw = w * SPRITE_WORLD_SCALE;
+          const sh = h * SPRITE_WORLD_SCALE;
+          star.setAttribute('x', String(-sw / 2));
+          star.setAttribute('y', String(-sh / 2));
+          star.setAttribute('width', String(sw));
+          star.setAttribute('height', String(sh));
         }
       });
-      spriteEl.addEventListener('error', () => this.planetRadii.set(planet, 80));
-      this.worldGroup.appendChild(spriteEl);
+      this.worldGroup.appendChild(star);
+    }
 
-      const label = document.createElementNS(SVG_NS, 'text');
-      label.setAttribute('x', String(pos.x));
-      label.setAttribute('y', String(pos.y - 96));
-      label.setAttribute('class', 'flight-planet-label');
-      label.setAttribute('text-anchor', 'middle');
-      label.setAttribute('data-planet-name', planet.name ?? '');
-      label.textContent = planet.name ?? '';
-      this.worldGroup.appendChild(label);
+    // Regular asteroids and minables — the system's real counts and energies,
+    // placed with the reference's math and animated every step (stepScene).
+    const asteroids = document.createElementNS(SVG_NS, 'g');
+    asteroids.setAttribute('class', 'flight-asteroids');
+    for (const instance of scene.asteroids) {
+      const img = this.asteroidImage(instance);
+      asteroids.appendChild(img.el);
+      this.asteroidEls.push({ el: img.el, instance, last: '' });
+    }
+    this.worldGroup.appendChild(asteroids);
+
+    // Planets — named and scenery — at their SetDate positions.
+    for (const placement of scene.planets) {
+      const planet = placement.planet;
+      const pos = { x: placement.x, y: placement.y };
+      // Only named planets get a label — scenery worlds stay unlabeled.
+      let label: SVGTextElement | null = null;
+      if (planet.name) {
+        label = document.createElementNS(SVG_NS, 'text');
+        label.setAttribute('x', String(pos.x));
+        label.setAttribute('y', String(pos.y - 55));
+        label.setAttribute('class', 'flight-planet-label');
+        label.setAttribute('text-anchor', 'middle');
+        label.setAttribute('data-planet-name', planet.name);
+        label.textContent = planet.name;
+        this.worldGroup.appendChild(label);
+      }
+      const spriteEl = document.createElementNS(SVG_NS, 'image');
+      spriteEl.setAttribute('href', this.planetSpriteUrl(planet));
+      spriteEl.setAttribute('x', String(pos.x - 45));
+      spriteEl.setAttribute('y', String(pos.y - 45));
+      spriteEl.setAttribute('width', '90');
+      spriteEl.setAttribute('height', '90');
+      spriteEl.setAttribute('class', 'flight-planet');
+      spriteEl.setAttribute('data-planet-name', planet.name ?? '');
+      spriteEl.addEventListener('load', () => {
+        // Centre the label over the actual sprite (which may differ from 90px).
+        const w = (spriteEl as unknown as { naturalWidth?: number }).naturalWidth ?? 180;
+        const h = (spriteEl as unknown as { naturalHeight?: number }).naturalHeight ?? 180;
+        const sw = w * SPRITE_WORLD_SCALE;
+        const sh = h * SPRITE_WORLD_SCALE;
+        spriteEl.setAttribute('x', String(pos.x - sw / 2));
+        spriteEl.setAttribute('y', String(pos.y - sh / 2));
+        spriteEl.setAttribute('width', String(sw));
+        spriteEl.setAttribute('height', String(sh));
+        if (label) label.setAttribute('y', String(pos.y - sh / 2 - 10));
+        // Named planets are landable — record the radius for the landing gate
+        // (the reference's StellarObject::Radius: half the sprite's smaller
+        // dimension, in world units — one sprite pixel is two world units).
+        if (planet.name) {
+          const radius = (Math.min(w, h) / 2) * SPRITE_WORLD_SCALE;
+          if (radius > 0) {
+            this.planetRadii.set(planet, radius);
+            this.refreshControls();
+          }
+        }
+      });
+      spriteEl.addEventListener('error', () => {
+        if (planet.name) this.planetRadii.set(planet, 45);
+      });
+      this.worldGroup.appendChild(spriteEl);
+    }
+
+    // Moons — scenery on their planets, never landable.
+    for (const placement of scene.moons) {
+      const moon = document.createElementNS(SVG_NS, 'image');
+      moon.setAttribute('href', `/content/images/${placement.moon.sprite}.png`);
+      moon.setAttribute('x', String(placement.x - 50));
+      moon.setAttribute('y', String(placement.y - 50));
+      moon.setAttribute('width', '100');
+      moon.setAttribute('height', '100');
+      moon.setAttribute('class', 'flight-moon');
+      moon.addEventListener('load', () => {
+        const w = (moon as unknown as { naturalWidth?: number }).naturalWidth ?? 100;
+        const h = (moon as unknown as { naturalHeight?: number }).naturalHeight ?? 100;
+        const sw = w * SPRITE_WORLD_SCALE;
+        const sh = h * SPRITE_WORLD_SCALE;
+        moon.setAttribute('x', String(placement.x - sw / 2));
+        moon.setAttribute('y', String(placement.y - sh / 2));
+        moon.setAttribute('width', String(sw));
+        moon.setAttribute('height', String(sh));
+      });
+      this.worldGroup.appendChild(moon);
     }
 
     // The ship.
@@ -508,19 +722,157 @@ export class FlightScreen {
     this.shipsGroup.setAttribute('class', 'flight-ship');
     const shipImg = document.createElementNS(SVG_NS, 'image');
     shipImg.setAttribute('href', this.shipSpriteUrl());
-    shipImg.setAttribute('x', '-25');
-    shipImg.setAttribute('y', '-35');
-    shipImg.setAttribute('width', '50');
-    shipImg.setAttribute('height', '70');
+    shipImg.setAttribute('x', '-12.5');
+    shipImg.setAttribute('y', '-17.5');
+    shipImg.setAttribute('width', '25');
+    shipImg.setAttribute('height', '35');
+    shipImg.addEventListener('load', () => {
+      // The reference draws ship sprites at half their natural size at the
+      // default view zoom (Drawable.h) — one sprite pixel is two world units.
+      const w = (shipImg as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
+      const h = (shipImg as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
+      if (w > 0 && h > 0) {
+        const sw = w * SPRITE_WORLD_SCALE;
+        const sh = h * SPRITE_WORLD_SCALE;
+        shipImg.setAttribute('x', String(-sw / 2));
+        shipImg.setAttribute('y', String(-sh / 2));
+        shipImg.setAttribute('width', String(sw));
+        shipImg.setAttribute('height', String(sh));
+      }
+    });
     this.shipsGroup.appendChild(shipImg);
     this.worldGroup.appendChild(this.shipsGroup);
 
     svg.appendChild(this.worldGroup);
     this.loadingEl!.style.display = 'none';
     this.cacheMapRect();
+    this.buildWarpStreaks();
     window.addEventListener('resize', this.resizeHandler);
     this.updateCamera();
     this.refreshShipTransform();
+  }
+
+  // The hyperspace streak layer: screen-space lines over the map, stretched
+  // along the direction of travel while the ship is in hyperspace (the
+  // reference's motion-blur starfield, shader/StarField.cpp:215-230).
+  private buildWarpStreaks(): void {
+    if (!this.mapSvg) return;
+    const warp = document.createElementNS(SVG_NS, 'g');
+    warp.setAttribute('class', 'flight-warp');
+    warp.style.display = 'none';
+    this.warpGroup = warp;
+    this.warpLines = [];
+    this.warpSeeds = [];
+    let seed = 4242;
+    const next = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const width = this.mapRect.width || 1200;
+    const height = this.mapRect.height || 800;
+    for (let i = 0; i < 130; i += 1) {
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('class', 'flight-warp-streak');
+      line.setAttribute('stroke-width', (0.6 + next() * 1.2).toFixed(2));
+      warp.appendChild(line);
+      this.warpLines.push(line);
+      this.warpSeeds.push({ x: next() * width, y: next() * height, jit: next() });
+    }
+    this.mapSvg.appendChild(warp);
+  }
+
+  // The hyperspace percentage (the reference's GetHyperspacePercentage / 100,
+  // Engine.cpp:1667): ramps 0→1 over the 100 entry frames, then 1→0 over the
+  // exit deceleration.
+  private hyperspacePct(): number {
+    if (!this.hyperspace) return 0;
+    return Math.max(0, Math.min(1, this.hyperspace.count / HYPERSPACE_ENTRY_STEPS));
+  }
+
+  // One frame of the streak layer. The reference stretches the starfield along
+  // the blur vector — the direction of travel, not the facing
+  // (shader/StarField.cpp:215-230) — with the length proportional to the blur
+  // and the alpha dimming as stars stretch (shaders/starfield.vert:29-32). The
+  // blur here is the ship's velocity in screen pixels, amplified by the
+  // hyperspace percentage the way the reference amplifies its motion blur
+  // (Engine.cpp:1170: motionBlur *= base + pow(pct * k, 2)).
+  private updateWarpStreaks(): void {
+    if (!this.warpGroup) return;
+    const pct = this.hyperspacePct();
+    if (pct <= 0) {
+      if (this.warpGroup.style.display !== 'none') this.warpGroup.style.display = 'none';
+      if (this.starfieldGroup) this.starfieldGroup.style.display = '';
+      return;
+    }
+    if (this.warpGroup.style.display === 'none') this.warpGroup.style.display = '';
+    if (this.starfieldGroup) this.starfieldGroup.style.display = 'none';
+
+    const speed = this.state.speed;
+    let ux = 1;
+    let uy = 0;
+    if (speed > 0.0001) {
+      ux = this.state.vx / speed;
+      uy = this.state.vy / speed;
+    }
+    const width = this.mapRect.width || 1200;
+    const height = this.mapRect.height || 800;
+    // px per frame: the ship's own motion at the view zoom plus the
+    // percentage-squared flow the reference's blur amplification gives.
+    const flow = pct * pct * 30 + pct * 2;
+    const baseElong = pct * speed * this.zoom() * 0.9 + pct * pct * 140;
+    for (let i = 0; i < this.warpSeeds.length; i += 1) {
+      const s = this.warpSeeds[i];
+      s.x -= ux * flow;
+      s.y -= uy * flow;
+      if (s.x < -60) s.x += width + 120;
+      if (s.x > width + 60) s.x -= width + 120;
+      if (s.y < -60) s.y += height + 120;
+      if (s.y > height + 60) s.y -= height + 120;
+      const elong = baseElong * (0.5 + s.jit);
+      const alpha = (0.05 + 0.55 * pct) * (4 / (4 + elong / 6));
+      const line = this.warpLines[i];
+      line.setAttribute('x1', s.x.toFixed(1));
+      line.setAttribute('y1', s.y.toFixed(1));
+      line.setAttribute('x2', (s.x - ux * elong).toFixed(1));
+      line.setAttribute('y2', (s.y - uy * elong).toFixed(1));
+      line.setAttribute('opacity', alpha.toFixed(3));
+    }
+  }
+
+  // A regular or minable asteroid <image>, centered on its instance position
+  // at the reference's drawn size (half the sprite's natural pixels). The
+  // step loop updates its transform.
+  private asteroidImage(instance: AsteroidInstance): { el: SVGImageElement } {
+    const img = document.createElementNS(SVG_NS, 'image');
+    // "asteroid/small rock/spin" → "asteroid/small rock/spin-00.png"
+    img.setAttribute('href', `/content/images/${instance.sprite}-00.png`);
+    img.setAttribute('x', '-17.5');
+    img.setAttribute('y', '-17.5');
+    img.setAttribute('width', '35');
+    img.setAttribute('height', '35');
+    img.setAttribute('class', instance.minable ? 'flight-minable' : 'flight-asteroid');
+    img.addEventListener('load', () => {
+      const w = (img as unknown as { naturalWidth?: number }).naturalWidth ?? 70;
+      const h = (img as unknown as { naturalHeight?: number }).naturalHeight ?? 70;
+      const sw = w * SPRITE_WORLD_SCALE;
+      const sh = h * SPRITE_WORLD_SCALE;
+      img.setAttribute('x', String(-sw / 2));
+      img.setAttribute('y', String(-sh / 2));
+      img.setAttribute('width', String(sw));
+      img.setAttribute('height', String(sh));
+    });
+    return { el: img };
+  }
+
+  // Push every asteroid's new position/rotation into the DOM — change
+  // detected, so a still object costs nothing.
+  private updateAsteroidTransforms(): void {
+    for (const entry of this.asteroidEls) {
+      const transform = `translate(${entry.instance.x.toFixed(1)}, ${entry.instance.y.toFixed(1)}) rotate(${entry.instance.angle.toFixed(1)})`;
+      if (transform === entry.last) continue;
+      entry.el.setAttribute('transform', transform);
+      entry.last = transform;
+    }
   }
 
   private cacheMapRect(): void {
@@ -530,10 +882,10 @@ export class FlightScreen {
     this.lastCameraTransform = '';
   }
 
-  private starSpriteUrl(): string {
-    const sprite = this.system?.sprite || '';
+  private starSpriteUrl(sprite?: string): string {
+    const value = sprite ?? this.system?.sprite ?? '';
     // "star/g5" → /content/images/star/g5.png
-    return `/content/images/${sprite}.png`;
+    return `/content/images/${value}.png`;
   }
 
   private planetSpriteUrl(planet: SystemPlanet): string {
@@ -569,9 +921,10 @@ export class FlightScreen {
 
       let steps = 0;
       while (this.accumulator >= STEP_SECONDS && steps < MAX_STEPS_PER_FRAME) {
-        if (this.physics && !this.warpAnimation) {
-          this.advanceOneStep();
-        }
+        // A step can end this screen (a jump or a landing hands over to the
+        // next screen, which unmounts this one) — never step past that.
+        if (this.destroyed) break;
+        if (this.physics) this.advanceOneStep();
         this.accumulator -= STEP_SECONDS;
         steps += 1;
       }
@@ -586,24 +939,126 @@ export class FlightScreen {
     this.animationFrame = requestAnimationFrame(tick);
   }
 
+  // One engine step (1/60 s) — the reference's frame order: hyperspace logic
+  // first (a ship in hyperspace does nothing else), then the landing logic,
+  // then the command phase (DoInitializeMovement + DoMovement), then the
+  // asteroid field steps after the ships moved (Engine::Advance).
   private advanceOneStep(): void {
+    if (this.hyperspace) {
+      this.stepHyperspace();
+      return;
+    }
+    if (this.landing) {
+      this.stepLanding();
+      return;
+    }
     const input = this.commandInput();
     stepFlight(this.state, input, this.physics!);
+    if (this.scene) stepScene(this.scene);
+  }
 
-    // The reference auto-engages LAND once the ship can land on the target
-    // planet — the ship slows over the planet and the landing flow engages.
-    const target = this.targetPlanet;
-    if (target && this.physics) {
-      const pos = this.planetSystemPosition(target.planet);
-      const radius = this.planetRadius(target.planet);
-      if (canLand(this.state, this.physics, pos.x, pos.y, radius)) {
-        this.onLand(target.spec, this.system!);
-        return;
+  // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------
+
+  private beginJump(): void {
+    if (!this.physics || !this.warpTarget) return;
+    this.hyperspace = {
+      phase: 'entering',
+      count: 0,
+      exitV: hyperspaceExitVelocity(this.physics),
+    };
+    this.autopilot = null;
+    // The reference's departure sound the moment the flagship begins entering
+    // hyperspace (Engine.cpp:1801-1820): "hyperdrive" for a hyperdrive ship.
+    // The flagship plays no arrival sound — the reference's "hyperdrive in" is
+    // for other ships entering the player's system.
+    this.audio.play('hyperdrive');
+  }
+
+  private stepHyperspace(): void {
+    if (!this.hyperspace || !this.physics) return;
+    if (this.hyperspace.phase === 'entering') {
+      // The entry frames: no forces are applied — the ship keeps its
+      // velocity — for HYPER_C steps, then the system switches.
+      this.hyperspace.count += 1;
+      this.state.x += this.state.vx;
+      this.state.y += this.state.vy;
+      if (this.hyperspace.count >= HYPERSPACE_ENTRY_STEPS) {
+        const target = this.warpTarget!;
+        const speed = this.state.speed;
+        const facing = this.state.facing;
+        // Clear the phase first: the handover replaces this screen (and
+        // unmounts it), and no further step may run the jump again.
+        this.hyperspace = null;
+        // The system switch is the caller's: it advances the date and builds
+        // the destination's flight view with the arrival parameters.
+        this.onWarp(target.system, target.planetName, facing, speed);
       }
+      return;
+    }
+    // The exit frames: the velocity decelerates along the facing (HYPER_A per
+    // step) until it is at or below the exit velocity, then it is set to the
+    // exit velocity along the facing. The percentage counts down with it.
+    this.hyperspace.count = Math.max(0, this.hyperspace.count - 1);
+    const facing = directionUnit(this.state.facing);
+    this.state.vx -= HYPERSPACE_ACCEL * facing.x;
+    this.state.vy -= HYPERSPACE_ACCEL * facing.y;
+    this.state.speed = Math.hypot(this.state.vx, this.state.vy);
+    const alongFacing = this.state.vx * facing.x + this.state.vy * facing.y;
+    if (alongFacing <= this.hyperspace.exitV) {
+      this.state.vx = facing.x * this.hyperspace.exitV;
+      this.state.vy = facing.y * this.hyperspace.exitV;
+      this.state.speed = this.hyperspace.exitV;
+      this.hyperspace = null;
+    }
+    this.state.x += this.state.vx;
+    this.state.y += this.state.vy;
+  }
+
+  // --- the landing sequence (DoLandingLogic) ---------------------------------
+
+  private beginLanding(): void {
+    if (!this.targetPlanet || !this.physics || !this.shipInfo) return;
+    const pos = this.planetSystemPosition(this.targetPlanet.planet);
+    const total = Math.max(1, Math.round(1 / this.shipInfo.landingSpeed));
+    this.landing = {
+      target: this.targetPlanet,
+      x: pos.x,
+      y: pos.y,
+      count: 0,
+      total,
+    };
+    this.autopilot = null;
+  }
+
+  private stepLanding(): void {
+    if (!this.landing) return;
+    // The reference: while landing, the ship eases toward the planet center
+    // (position = .97 × position + .03 × target) and the view zooms in by
+    // landingSpeed per step; at zoom 0 the ship has landed.
+    this.state.x = 0.97 * this.state.x + 0.03 * this.landing.x;
+    this.state.y = 0.97 * this.state.y + 0.03 * this.landing.y;
+    this.landing.count += 1;
+    if (this.landing.count >= this.landing.total) {
+      const target = this.landing.target;
+      this.landing = null;
+      // The reference's landing sound (PlayerInfo::Land, PlayerInfo.cpp:1730).
+      this.audio.play('landing');
+      this.onLand(target.spec, this.system!);
     }
   }
 
-  // The command for one step: keyboard input, or the autopilot.
+  // The ship's visual scale during the landing zoom (1 = in flight).
+  private landingScale(): number {
+    if (!this.landing) return 1;
+    const progress = this.landing.count / this.landing.total;
+    return Math.max(0, 1 - progress);
+  }
+
+  // --- commands and the autopilot --------------------------------------------
+
+  // The command for one step: manual keys, or the active autopilot. Any
+  // manual maneuver key cancels the autopilot (the reference's
+  // ShouldCancelAutopilot) — the target stays selected.
   private commandInput(): FlightInput {
     const keyboard: FlightInput = {
       thrust: this.input.thrust,
@@ -611,50 +1066,130 @@ export class FlightScreen {
       stop: this.input.stop,
       turn: this.input.turn,
     };
-    // Keyboard overrides the autopilot.
-    if (this.input.thrust || this.input.reverse || this.input.turn !== 0) {
-      if (this.moveTarget || this.targetPlanet) {
-        this.moveTarget = null;
-        this.targetPlanet = null;
-        this.refreshTargetMarker();
-      }
+    const manual = keyboard.thrust || keyboard.reverse || keyboard.turn !== 0;
+    if (manual) {
+      // Manual maneuver keys cancel the autopilot (the reference's
+      // ShouldCancelAutopilot). The target stays selected — only the
+      // autopilot disengages.
+      this.autopilot = null;
       return keyboard;
     }
-    if (this.targetPlanet) {
+    if (!this.autopilot) return keyboard;
+
+    if (this.autopilot === 'stop') {
+      // The reference's Stop order runs until the ship is stopped.
+      const result = stopCommand(this.state, this.physics!);
+      if (result.done) {
+        this.autopilot = null;
+        return { ...NO_INPUT };
+      }
+      return result.input;
+    }
+    if (this.autopilot === 'land' && this.targetPlanet) {
       const target = this.targetPlanet;
       const pos = this.planetSystemPosition(target.planet);
       const radius = this.planetRadius(target.planet);
-      const result = flyTo(this.state, this.physics!, pos.x, pos.y, radius, 1.0);
-      if (result.done) {
-        return stopCommand(this.state, this.physics!);
+      // The reference's LAND autopilot: MoveToPlanet to the target, and the
+      // landing engages the moment CanLand() is true.
+      if (canLand(this.state, this.physics!, pos.x, pos.y, radius)) {
+        this.beginLanding();
+        return { ...NO_INPUT };
       }
-      return result.input;
+      return flyTo(this.state, this.physics!, pos.x, pos.y, radius, 1.0).input;
     }
-    if (this.moveTarget) {
-      const result = flyTo(this.state, this.physics!, this.moveTarget.x, this.moveTarget.y, 10, 0.1);
-      if (result.done) {
-        // The order is complete — the ship parks; clear the marker.
-        this.moveTarget = null;
-        this.refreshTargetMarker();
-        return stopCommand(this.state, this.physics!);
+    if (this.autopilot === 'jump' && this.warpTarget) {
+      const ctx = this.jumpContext(this.warpTarget.system.pos);
+      const readiness = isReadyToJump(ctx);
+      if (readiness.ready) {
+        this.beginJump();
+        return { ...NO_INPUT };
       }
-      return result.input;
+      // Not ready — the reference's PrepareForHyperspace maneuvers.
+      return prepareForHyperspace(ctx);
     }
-    // No order — the ship coasts (momentum) with whatever the keyboard says.
-    return keyboard;
+    return { ...NO_INPUT };
+  }
+
+  // The jump context for the reference's IsReadyToJump / PrepareForHyperspace.
+  private jumpContext(targetPosition: { x: number; y: number } | null): JumpContext {
+    return {
+      state: this.state,
+      physics: this.physics!,
+      hasHyperdrive: this.hasHyperdrive,
+      jumpSpeed: this.jumpSpeed,
+      scramThreshold: this.scramThreshold,
+      systemPosition: this.system?.pos ?? { x: 0, y: 0 },
+      targetPosition,
+      departureDistance: this.system?.hyperDepartureDistance ?? 0,
+    };
+  }
+
+  // The LAND command: engage the landing autopilot on the targeted planet.
+  private engageLand(): void {
+    if (!this.physics || this.landing || this.hyperspace) return;
+    if (!this.targetPlanet) {
+      this.setStatusText('Click a planet to target it, then land.');
+      return;
+    }
+    this.audio.play('soft');
+    const pos = this.planetSystemPosition(this.targetPlanet.planet);
+    const radius = this.planetRadius(this.targetPlanet.planet);
+    if (canLand(this.state, this.physics!, pos.x, pos.y, radius)) {
+      this.beginLanding();
+      return;
+    }
+    this.autopilot = 'land';
+  }
+
+  // The JUMP command: with a target, engage the jump autopilot (the
+  // reference's PrepareForHyperspace + IsReadyToJump); without one, open the
+  // destination picker. Failures post the reference's messages (AI.cpp:5081-5099)
+  // with the FAILURE sound.
+  private engageJump(): void {
+    if (!this.physics || this.hyperspace) return;
+    if (this.landing) {
+      this.setStatusMessage('You cannot jump while landing.');
+      this.audio.play('failure');
+      return;
+    }
+    if (this.warpTarget) {
+      if (!this.hasHyperdrive) {
+        this.setStatusMessage('You do not have a hyperdrive installed.');
+        this.audio.play('failure');
+        return;
+      }
+      this.audio.play('soft');
+      this.autopilot = 'jump';
+      return;
+    }
+    // A plotted course on the star map: target the plan's back (AI.cpp:4487).
+    if (this.player.hasTravelPlan()) {
+      this.targetPlanHop(true);
+      return;
+    }
+    // Nothing plotted: the facing-nearest neighbor, else the star map.
+    void this.engageFacingNearestOrMap();
+  }
+
+  // The STOP command (Shift+S): the reference's Stop order runs until stopped.
+  private engageStop(): void {
+    if (!this.physics || this.landing || this.hyperspace) return;
+    this.autopilot = 'stop';
   }
 
   private lastShipTransform = '';
 
   private refreshShipTransform(): void {
     if (!this.shipsGroup) return;
-    const transform = `translate(${this.state.x}, ${this.state.y}) rotate(${this.state.facing})`;
+    const scale = this.landingScale();
+    const transform = `translate(${this.state.x}, ${this.state.y}) rotate(${this.state.facing})`
+      + (scale < 1 ? ` scale(${scale.toFixed(3)})` : '');
     if (transform === this.lastShipTransform) return;
     this.shipsGroup.setAttribute('transform', transform);
     this.lastShipTransform = transform;
   }
 
-  // The marker shown where the autopilot is driving to.
+  // The marker shown where the ship is targeted.
   private refreshTargetMarker(): void {
     if (!this.worldGroup) return;
     if (this.targetMarker) {
@@ -662,28 +1197,18 @@ export class FlightScreen {
       this.targetMarker = null;
     }
 
+    if (!this.targetPlanet) return;
+
     const marker = document.createElementNS(SVG_NS, 'g');
     marker.setAttribute('class', 'flight-target-marker');
-
-    if (this.moveTarget) {
-      const cross = document.createElementNS(SVG_NS, 'circle');
-      cross.setAttribute('cx', String(this.moveTarget.x));
-      cross.setAttribute('cy', String(this.moveTarget.y));
-      cross.setAttribute('r', '12');
-      cross.setAttribute('class', 'flight-target-ring');
-      marker.appendChild(cross);
-    } else if (this.targetPlanet) {
-      const pos = this.planetSystemPosition(this.targetPlanet.planet);
-      const radius = this.planetRadius(this.targetPlanet.planet);
-      const ring = document.createElementNS(SVG_NS, 'circle');
-      ring.setAttribute('cx', String(pos.x));
-      ring.setAttribute('cy', String(pos.y));
-      ring.setAttribute('r', String(radius));
-      ring.setAttribute('class', 'flight-target-ring flight-target-ring--landing');
-      marker.appendChild(ring);
-    } else {
-      if (!this.moveTarget && !this.targetPlanet) return;
-    }
+    const pos = this.planetSystemPosition(this.targetPlanet.planet);
+    const radius = this.planetRadius(this.targetPlanet.planet);
+    const ring = document.createElementNS(SVG_NS, 'circle');
+    ring.setAttribute('cx', String(pos.x));
+    ring.setAttribute('cy', String(pos.y));
+    ring.setAttribute('r', String(radius));
+    ring.setAttribute('class', 'flight-target-ring flight-target-ring--landing');
+    marker.appendChild(ring);
 
     this.worldGroup.appendChild(marker);
     this.targetMarker = marker;
@@ -715,6 +1240,7 @@ export class FlightScreen {
   private updateHud(): void {
     this.refreshShipTransform();
     this.updateCamera();
+    this.updateAsteroidTransforms();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;
       if (text !== this.lastSpeedText) {
@@ -722,44 +1248,127 @@ export class FlightScreen {
         this.lastSpeedText = text;
       }
     }
+    this.refreshStatus();
+    this.refreshNav();
     this.refreshControls();
+    this.updateWarpStreaks();
+  }
+
+  // The HUD navigation line — the reference's "navigation mode" +
+  // "destination" strings (Engine.cpp:778-813): while jumping it reads
+  // "Hyperspace: <destination system>"; over a targeted planet it reads
+  // "Landing on:" / "Can land on:" / "Cannot land on:"; otherwise
+  // "Navigation: no destination".
+  private refreshNav(): void {
+    if (!this.navText) return;
+    const isJumping = !!this.hyperspace || this.autopilot === 'jump';
+    let mode: string;
+    let dest: string;
+    if (!isJumping && this.targetPlanet && this.physics) {
+      const pos = this.planetSystemPosition(this.targetPlanet.planet);
+      const radius = this.planetRadius(this.targetPlanet.planet);
+      mode = this.autopilot === 'land'
+        ? 'Landing on:'
+        : (canLand(this.state, this.physics, pos.x, pos.y, radius) ? 'Can land on:' : 'Cannot land on:');
+      dest = this.targetPlanet.planet.name ?? '';
+    } else if (this.warpTarget) {
+      mode = 'Hyperspace:';
+      dest = this.warpTarget.system.name;
+    } else {
+      mode = 'Navigation:';
+      dest = 'no destination';
+    }
+    const text = `${mode} ${dest}`;
+    if (text === this.lastNavText) return;
+    this.navText.textContent = text;
+    this.lastNavText = text;
+  }
+
+  private refreshStatus(): void {
+    if (!this.statusText) return;
+    let text: string;
+    if (this.hyperspace) {
+      text = this.hyperspace.phase === 'entering' ? 'entering hyperspace…' : 'exiting hyperspace…';
+    } else if (this.landing) {
+      text = 'landing…';
+    } else if (this.autopilot === 'stop') {
+      text = 'stopping…';
+    } else if (this.autopilot === 'land' && this.targetPlanet) {
+      text = `flying to ${this.targetPlanet.planet.name}`;
+    } else if (this.autopilot === 'jump' && this.warpTarget) {
+      const readiness = isReadyToJump(this.jumpContext(this.warpTarget.system.pos));
+      text = readiness.ready ? 'jumping…' : `jump: ${readiness.reason}`;
+    } else if (this.state.speed < 0.001) {
+      text = 'stopped';
+    } else {
+      text = 'coasting';
+    }
+    this.setStatusText(text);
+  }
+
+  private setStatusText(text: string): void {
+    if (!this.statusText || text === this.lastStatusText) return;
+    this.statusText.textContent = text;
+    this.statusText.className = 'flight-status';
+    if (text === 'stopped') this.statusText.classList.add('is-loading');
+    this.lastStatusText = text;
+  }
+
+  // The transient message line: shows a reference message for a few seconds
+  // (the reference's Messages::Add log lines), then clears itself.
+  private setStatusMessage(text: string): void {
+    if (!this.messageText) return;
+    this.messageText.textContent = text;
+    if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
+    this.messageTimer = window.setTimeout(() => {
+      this.messageTimer = null;
+      if (this.messageText) this.messageText.textContent = '';
+    }, 4000);
   }
 
   private refreshControls(): void {
     if (!this.physics || !this.system) return;
-    const speed = this.state.speed;
 
     if (this.warpButton) {
-      const stopped = canWarp(this.state, this.physics, this.jumpSpeed);
-      const ready = stopped && this.hasHyperdrive;
-      const title = !this.hasHyperdrive
-        ? 'No hyperdrive installed'
-        : !stopped
-          ? 'Slow below the hyperdrive jump speed to warp'
-          : 'Warp to another system';
-      if (!ready !== this.lastWarpDisabled || title !== this.lastWarpTitle) {
-        this.warpButton.disabled = !ready;
+      let title: string;
+      let disabled = false;
+      if (!this.hasHyperdrive) {
+        title = 'No hyperdrive installed';
+        disabled = true;
+      } else if (!this.warpTarget) {
+        title = 'Plot a course on the star map (M)';
+      } else {
+        const readiness = isReadyToJump(this.jumpContext(this.warpTarget.system.pos));
+        title = readiness.ready
+          ? `Jump to ${this.warpTarget.system.name}`
+          : readiness.reason;
+      }
+      if (disabled !== this.lastWarpDisabled || title !== this.lastWarpTitle) {
+        this.warpButton.disabled = disabled;
         this.warpButton.title = title;
-        this.lastWarpDisabled = !ready;
+        this.lastWarpDisabled = disabled;
         this.lastWarpTitle = title;
       }
     }
 
-    const landTarget = this.targetPlanet ?? this.landingTarget();
     if (this.landButton) {
       let ready = false;
       let hint = '';
-      if (landTarget) {
-        const pos = this.planetSystemPosition(landTarget.planet);
-        const radius = this.planetRadius(landTarget.planet);
+      if (this.targetPlanet) {
+        const pos = this.planetSystemPosition(this.targetPlanet.planet);
+        const radius = this.planetRadius(this.targetPlanet.planet);
         ready = canLand(this.state, this.physics, pos.x, pos.y, radius);
         const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
         if (!ready) {
           if (dist > radius) hint = 'Not over the planet';
           else hint = 'Too fast — slow to land';
         }
+      } else {
+        hint = 'Click a planet to target it';
       }
-      const title = landTarget ? (ready ? 'Land' : hint || 'Land') : 'Pick a planet to land on';
+      const title = this.targetPlanet
+        ? (ready ? 'Land' : hint || 'Land')
+        : 'Pick a planet to land on';
       if (ready !== this.lastLandDisabled || title !== this.lastLandTitle) {
         this.landButton.disabled = !ready;
         this.landButton.title = title;
@@ -767,245 +1376,148 @@ export class FlightScreen {
         this.lastLandTitle = title;
       }
     }
-
-    if (this.statusText) {
-      let text = 'coasting';
-      if (this.warpAnimation) text = 'jumping…';
-      else if (this.state.speed < 0.001) text = 'stopped';
-      else if (this.targetPlanet || this.moveTarget) text = 'flying';
-      if (text !== this.lastStatusText) {
-        this.statusText.textContent = text;
-        this.statusText.className = 'flight-status';
-        if (text === 'stopped') this.statusText.classList.add('is-loading');
-        this.lastStatusText = text;
-      }
-    }
   }
 
-  private landingTarget(): LandableTarget | null {
-    if (this.landable.length === 0) return null;
-    return this.landable[0];
-  }
+  // --- the star map (the reference's MapPanel) ─────────────────────────────
 
-  private tryLand(): void {
-    const target = this.targetPlanet ?? this.landingTarget();
-    if (!target || !this.physics) return;
-    const pos = this.planetSystemPosition(target.planet);
-    const radius = this.planetRadius(target.planet);
-    if (!canLand(this.state, this.physics, pos.x, pos.y, radius)) return;
+  // Open the star map over the flight view — the reference pushes
+  // MapDetailPanel over the space view, which keeps simulating underneath.
+  private openMap(): void {
+    if (this.mapOpen || !this.system) return;
+    this.mapOpen = true;
     this.audio.play('normal');
-    this.onLand(target.spec, this.system!);
-  }
-
-  // --- warp picker ────────────────────────────────────────────────────────
-
-  private openWarpPicker(): void {
-    if (this.warpPickerOpen || !this.system) return;
-    this.warpPickerOpen = true;
-    this.audio.play('soft');
-    const system = this.system;
-    this.loadDestinations(system)
-      .then((rows) => {
-        if (this.destroyed) return;
-        this.destinations = rows;
-        this.destinationsLoaded = true;
-        this.renderWarpPicker();
-      })
-      .catch((err) => {
-        console.warn('flight: destinations failed to load', err);
-        this.destinations = [];
-        this.destinationsLoaded = true;
-        this.renderWarpPicker();
-      });
-    this.renderWarpPicker();
-  }
-
-  private renderWarpPicker(): void {
-    if (!this.overlayEl) {
-      this.overlayEl = document.createElement('div');
-      this.overlayEl.className = 'flight-overlay';
-      this.element.appendChild(this.overlayEl);
-    }
-    const overlay = this.overlayEl!;
-    overlay.innerHTML = '';
-    overlay.style.display = 'grid';
-
-    const card = document.createElement('div');
-    card.className = 'flight-warp-card';
-
-    const title = document.createElement('h2');
-    title.className = 'flight-warp-title';
-    title.textContent = 'Warp to…';
-    const sub = document.createElement('div');
-    sub.className = 'flight-warp-sub';
-    sub.textContent = `Real jump neighbors of ${this.systemName} — jump-range and fuel costs are not modeled (Milestone 3).`;
-    card.append(title, sub);
-
-    if (!this.destinationsLoaded) {
-      const loading = document.createElement('div');
-      loading.className = 'flight-warp-loading';
-      loading.textContent = 'Loading jump destinations…';
-      card.appendChild(loading);
-      overlay.appendChild(card);
-      return;
-    }
-
-    if (this.destinations.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'flight-warp-sub';
-      empty.textContent = 'No jump destination here has a landable named planet in this milestone.';
-      card.appendChild(empty);
-      overlay.appendChild(card);
-      return;
-    }
-
-    const list = document.createElement('div');
-    list.className = 'flight-warp-list';
-    for (const row of this.destinations) {
-      const rowEl = document.createElement('div');
-      rowEl.className = 'flight-warp-row';
-      if (row.planet && row.spec) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'flight-warp-button';
-        const planetLabel = document.createElement('span');
-        planetLabel.className = 'flight-warp-planet';
-        planetLabel.textContent = row.planet.name ?? '';
-        const systemLabel = document.createElement('span');
-        systemLabel.className = 'flight-warp-system';
-        systemLabel.textContent = `${row.system.name} — jump neighbor`;
-        btn.append(planetLabel, systemLabel);
-        btn.addEventListener('mouseenter', () => this.audio.play('soft'));
-        btn.addEventListener('click', () => {
-          this.audio.play('normal');
-          this.confirmWarp(row);
-        });
-        rowEl.appendChild(btn);
-      } else {
-        const disabled = document.createElement('div');
-        disabled.className = 'flight-warp-disabled';
-        const planetLabel = document.createElement('span');
-        planetLabel.className = 'flight-warp-planet';
-        planetLabel.textContent = row.system.name;
-        const systemLabel = document.createElement('span');
-        systemLabel.className = 'flight-warp-system';
-        systemLabel.textContent = row.disabledReason ?? 'no landable named planet here';
-        disabled.append(planetLabel, systemLabel);
-        rowEl.appendChild(disabled);
-      }
-      list.appendChild(rowEl);
-    }
-    card.appendChild(list);
-
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'flight-warp-close';
-    close.textContent = 'Cancel';
-    close.addEventListener('mouseenter', () => this.audio.play('soft'));
-    close.addEventListener('click', () => { this.audio.play('soft'); this.closeWarpPicker(); });
-    card.appendChild(close);
-
-    overlay.appendChild(card);
-  }
-
-  private closeWarpPicker(): void {
-    this.warpPickerOpen = false;
-    if (this.overlayEl) this.overlayEl.style.display = 'none';
-  }
-
-  private confirmWarp(row: WarpRow): void {
-    if (!this.physics || !row.planet || !row.spec) return;
-    if (!canWarp(this.state, this.physics, this.jumpSpeed)) return;
-    if (!this.hasHyperdrive) return;
-    this.closeWarpPicker();
-    this.warpAnimation = true;
-    this.heldControlKeys.clear();
-    this.input = { ...NO_INPUT };
-    this.moveTarget = null;
-    this.targetPlanet = null;
-    const overlay = this.overlayEl;
-    if (overlay) {
-      overlay.innerHTML = '';
-      overlay.style.display = 'grid';
-      overlay.className = 'flight-overlay flight-overlay--jump';
-      const card = document.createElement('div');
-      card.className = 'flight-warp-card';
-      const jump = document.createElement('div');
-      jump.className = 'flight-jump-title';
-      jump.textContent = `Jumping to ${row.system.name}…`;
-      const note = document.createElement('div');
-      note.className = 'flight-warp-sub';
-      note.textContent = row.planet.name ?? '';
-      card.append(jump, note);
-      overlay.appendChild(card);
-    }
-    window.setTimeout(() => {
+    loadUniverse((m) => console.warn(m)).then((universe) => {
       if (this.destroyed) return;
-      this.onWarp(row.system, row.planet!.name!);
-    }, 1000);
+      this.mapScreen = new MapScreen({
+        audio: this.audio,
+        player: this.player,
+        universe,
+        onPlot: (name) => this.plotRoute(name),
+        checkDrive: () => this.checkDrive(),
+        onClose: () => this.closeMap(),
+      });
+      this.mapScreen.setJumpingTo(this.isJumpingTarget());
+      this.element.appendChild(this.mapScreen.element);
+      this.mapScreen.mount();
+    });
+  }
+
+  private closeMap(): void {
+    if (!this.mapOpen) return;
+    this.mapOpen = false;
+    this.mapScreen?.unmount();
+    this.mapScreen = null;
+  }
+
+  // The system the flagship is jumping to right now — the map's blue
+  // jump-in-progress segment (MapPanel.cpp:1457).
+  private isJumpingTarget(): string | null {
+    if (!this.warpTarget) return null;
+    if (!this.hyperspace && this.autopilot !== 'jump') return null;
+    return this.warpTarget.system.name;
+  }
+
+  // Target a system with the jump autopilot. With `announce`, post the
+  // reference's engage message (AI.cpp:4934).
+  private setWarpTarget(system: System, planetName: string | null, announce: boolean): void {
+    this.warpTarget = { system, planetName };
+    if (!this.hasHyperdrive) {
+      this.setStatusMessage('You do not have a hyperdrive installed.');
+      this.audio.play('failure');
+      return;
+    }
+    this.autopilot = 'jump';
+    if (announce) this.setStatusMessage(`Engaging autopilot to jump to the ${system.name} system.`);
+  }
+
+  // Target the plan's back hop — the reference's AI.cpp:4487: the flagship's
+  // target is always the travel plan's back, which is what chains multi-jump
+  // courses through arrivals.
+  private targetPlanHop(announce: boolean): void {
+    const next = this.player.travelPlanNext();
+    if (!next) return;
+    loadSystem(next, (m) => console.warn(m)).then((system) => {
+      if (this.destroyed) return;
+      this.setWarpTarget(system, null, announce);
+    }).catch((err) => console.warn('flight: plan hop failed to load', err));
+  }
+
+  // The jump command with no target and no course: the reference's fallback is
+  // the link neighbor most aligned with the ship's facing (AI.cpp:4889-4911);
+  // with none, open the star map to plot a course.
+  private async engageFacingNearestOrMap(): Promise<void> {
+    if (this.destroyed) return;
+    let universe: Map<string, UniverseEntry> | null = null;
+    try {
+      universe = await loadUniverse((m) => console.warn(m));
+    } catch {
+      universe = null;
+    }
+    if (this.destroyed) return;
+    const name = universe ? this.nearestFacingNeighborName(universe) : null;
+    if (name) {
+      try {
+        const system = await loadSystem(name, (m) => console.warn(m));
+        if (this.destroyed) return;
+        this.setWarpTarget(system, null, true);
+      } catch (err) {
+        console.warn('flight: facing-nearest neighbor failed to load', err);
+      }
+      return;
+    }
+    this.openMap();
+  }
+
+  // The seen link neighbor whose direction from here best matches the facing
+  // (max facing·direction, the reference's dot product over Links()).
+  private nearestFacingNeighborName(universe: Map<string, UniverseEntry>): string | null {
+    if (!this.system) return null;
+    const here = universe.get(this.system.name);
+    if (!here) return null;
+    const facing = directionUnit(this.state.facing);
+    let best: string | null = null;
+    let bestDot = -Infinity;
+    for (const link of here.links) {
+      if (!this.player.hasSeen(link)) continue;
+      const entry = universe.get(link);
+      if (!entry) continue;
+      const dx = entry.pos.x - here.pos.x;
+      const dy = entry.pos.y - here.pos.y;
+      const len = Math.hypot(dx, dy);
+      if (len <= 0) continue;
+      const dot = (dx / len) * facing.x + (dy / len) * facing.y;
+      if (dot > bestDot) {
+        bestDot = dot;
+        best = link;
+      }
+    }
+    return best;
   }
 
   // --- input + lifecycle ───────────────────────────────────────────────────
 
   private handleClick(event: MouseEvent): void {
-    // Ignore clicks until the scene is loaded — the loading overlay covers
-    // the map and the state is still at the default spawn point.
+    // Ignore clicks until the scene is loaded.
     if (!this.system || !this.physics) return;
+    if (this.hyperspace || this.landing) return;
     const target = event.target as Element;
     const planetName = target.getAttribute('data-planet-name');
-    if (planetName) {
-      const targetPlanet = this.landable.find(l => l.planet.name === planetName);
-      if (!targetPlanet) return;
-      this.audio.play('soft');
-      if (this.targetPlanet && this.targetPlanet.planet.name === planetName) {
-        // Second click on the targeted planet — LAND (the reference's
-        // click-on-target-planet-again command).
-        this.tryLand();
-        return;
-      }
-      this.targetPlanet = targetPlanet;
-      this.moveTarget = null;
-      this.refreshTargetMarker();
-      this.refreshControls();
+    if (!planetName) return;
+    const planet = this.landable.find(l => l.planet.name === planetName);
+    if (!planet) return;
+    if (this.targetPlanet && this.targetPlanet.planet.name === planetName) {
+      // Clicking the already-targeted planet — the reference issues the LAND
+      // command (Engine.cpp: the click on the current target stellar), which
+      // engages the landing autopilot.
+      this.engageLand();
       return;
     }
-    // Click on empty space — set a move target (fly-to).
-    const view = this.viewPoint(event);
-    if (view) {
-      this.targetPlanet = null;
-      this.moveTarget = view;
-      this.audio.play('soft');
-      this.refreshTargetMarker();
-      this.refreshControls();
-    }
-  }
-
-  private handleContextMenu(event: MouseEvent): void {
-    if (!this.system || !this.physics) return;
-    const view = this.viewPoint(event);
-    if (!view) return;
-    // Right-click — set a move target.
-    this.targetPlanet = null;
-    this.moveTarget = view;
+    // Clicking another planet targets it (the reference's orbit-view click:
+    // SetTargetStellar + the TARGET sound).
     this.audio.play('soft');
+    this.targetPlanet = planet;
     this.refreshTargetMarker();
     this.refreshControls();
-  }
-
-  // Convert a mouse event on the SVG into world coordinates. Called only on
-  // clicks (not per frame), so the live layout read is fine here.
-  private viewPoint(event: MouseEvent): { x: number; y: number } | null {
-    if (!this.mapSvg) return null;
-    const rect = this.mapSvg.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const px = event.clientX - rect.left - cx;
-    const py = event.clientY - rect.top - cy;
-    const z = this.zoom();
-    return {
-      x: this.state.x + px / z,
-      y: this.state.y + py / z,
-    };
   }
 
   // The set of currently-held control keys — the authority for thrust/reverse/turn.
@@ -1025,33 +1537,44 @@ export class FlightScreen {
     if (this.heldControlKeys.delete(canonical)) {
       this.refreshInputFromKeys();
     }
-    // Releasing the last turn key clears the turn — handled via refreshInputFromKeys.
   }
 
   handleKey(event: KeyboardEvent): boolean {
     const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
 
+    // The star map takes the keyboard while it is open (the reference's map
+    // panel is non-interruptible): 'm' / Escape / 'd' close it, +/- zoom.
+    if (this.mapOpen) {
+      return this.mapScreen ? this.mapScreen.handleKey(event) : true;
+    }
+    if (canonical === 'm') {
+      this.openMap();
+      return true;
+    }
+
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (this.warpPickerOpen) {
-        this.closeWarpPicker();
-        return true;
-      }
       this.audio.play('normal');
       this.onAbort();
       return true;
     }
-    if (event.key === ' ' || event.key === 'r' || event.key === 'R') {
-      if (this.physics && this.hasHyperdrive && canWarp(this.state, this.physics, this.jumpSpeed) && !this.warpPickerOpen) {
-        event.preventDefault();
-        this.audio.play('normal');
-        this.openWarpPicker();
-        return true;
-      }
-      return false;
+    // Shift+S / Shift+Down — the reference's STOP command (shift+BACK): the
+    // Stop order runs until the ship is stopped.
+    if (event.shiftKey && (canonical === 's' || canonical === 'ArrowDown')) {
+      event.preventDefault();
+      this.engageStop();
+      return true;
     }
-    if (event.key === 'l' || event.key === 'L') {
-      this.tryLand();
+    // The reference's jump key is 'j' (keys.txt "Initiate hyperspace jump");
+    // Space and R stay as alternates.
+    if (event.key === ' ' || canonical === 'j' || event.key === 'r' || event.key === 'R') {
+      event.preventDefault();
+      this.engageJump();
+      return true;
+    }
+    if (canonical === 'l') {
+      event.preventDefault();
+      this.engageLand();
       return true;
     }
     if (event.key === '+' || event.key === '=' || event.key === 'x' || event.key === 'X') {
@@ -1062,9 +1585,10 @@ export class FlightScreen {
       this.zoomOut();
       return true;
     }
-    // Control keys — hold-to-drive.
+    // Control keys — hold-to-drive. Any of these cancels the autopilot
+    // (commandInput), exactly like the reference's maneuver keys.
     const controlKeys = ['w', 'ArrowUp', 's', 'ArrowDown', 'a', 'ArrowLeft', 'd', 'ArrowRight'];
-    if (controlKeys.includes(canonical)) {
+    if (controlKeys.includes(canonical) && !event.shiftKey) {
       event.preventDefault();
       this.heldControlKeys.add(canonical);
       this.refreshInputFromKeys();
@@ -1084,6 +1608,7 @@ export class FlightScreen {
     window.removeEventListener('resize', this.resizeHandler);
     if (this.animationFrame !== null) cancelAnimationFrame(this.animationFrame);
     this.animationFrame = null;
+    if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
     this.element.classList.remove('is-visible');
   }
 }

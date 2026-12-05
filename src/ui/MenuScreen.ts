@@ -3,7 +3,7 @@
 // Shows the title, a credits marquee (from the reference's credits.txt), the
 // pilot card (hidden until a pilot is loaded) and two actions:
 //   - NEW PILOT — start the new-pilot flow (StartConditionsPanel)
-//   - CONTINUE — go to the landing splash (the pilot's start state)
+//   - CONTINUE — go to the planet menu (the pilot's start state)
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -32,10 +32,6 @@ export class MenuScreen {
   private onContinue: () => void;
   private onQuit: () => void;
   private player: PlayerInfo | null = null;
-  private creditsOffset = 0;
-  private creditsFrame = 0;
-  private creditsPaused = false;
-  private destroyed = false;
 
   constructor(audio: Audio, onNewPilot: () => void, onContinue: () => void, onQuit: () => void) {
     this.audio = audio;
@@ -68,8 +64,6 @@ export class MenuScreen {
     this.creditsTrack = document.createElement('div');
     this.creditsTrack.className = 'menu-marquee-track';
     this.creditsViewport.appendChild(this.creditsTrack);
-    this.creditsViewport.addEventListener('pointerenter', () => { this.creditsPaused = true; });
-    this.creditsViewport.addEventListener('pointerleave', () => { this.creditsPaused = false; });
 
     marquee.appendChild(this.creditsViewport);
 
@@ -191,25 +185,13 @@ export class MenuScreen {
       row.textContent = line;
       this.creditsTrack.appendChild(row);
     }
-    this.creditsOffset = 0;
-    this.creditsTrack.style.transform = 'translateY(0)';
-    this.startMarquee();
-  }
-
-  private startMarquee(): void {
-    cancelAnimationFrame(this.creditsFrame);
-    const tick = () => {
-      if (this.destroyed) return;
-      if (!this.creditsPaused) {
-        const total = this.creditsTrack.scrollHeight / 2;
-        if (total > 0) {
-          this.creditsOffset = (this.creditsOffset + 0.35) % total;
-          this.creditsTrack.style.transform = `translateY(-${this.creditsOffset}px)`;
-        }
-      }
-      this.creditsFrame = requestAnimationFrame(tick);
-    };
-    this.creditsFrame = requestAnimationFrame(tick);
+    // One measurement at fill time (not per frame): one period of the track
+    // (one copy of the lines) scrolls at ~21 px/s, the same speed the old
+    // JS marquee used. The browser animates it via the compositor.
+    const trackHeight = this.creditsTrack.scrollHeight;
+    const onePeriod = trackHeight > 0 ? trackHeight / 2 : 2000;
+    const duration = Math.max(30, onePeriod / 21);
+    this.creditsTrack.style.animation = `menuMarquee ${duration.toFixed(1)}s linear infinite`;
   }
 
   mount(): void {
@@ -217,8 +199,6 @@ export class MenuScreen {
   }
 
   unmount(): void {
-    this.destroyed = true;
-    cancelAnimationFrame(this.creditsFrame);
     this.element.classList.remove('is-visible');
   }
 

@@ -1,5 +1,6 @@
-// The planet menu — the milestone-1 tail of the start flow: after the landing
-// splash, the player arrives at the start planet and the planet panel opens.
+// The planet menu — the planet panel: it pops over the space view when the
+// player lands or starts a pilot (the reference's PlanetPanel), and its step
+// offers any offerable mission's conversation.
 //
 // Faithful to the reference's PlanetPanel (endless-sky/source/PlanetPanel.cpp +
 // the "planet" interface): landscape image on top, the description in the
@@ -76,14 +77,16 @@ export class PlanetMenuScreen {
     this.playerInfoButton = document.createElement('button');
     this.playerInfoButton.type = 'button';
     this.playerInfoButton.className = 'planet-menu-button planet-menu-button--left planet-menu-playerinfo';
-    this.playerInfoButton.innerHTML = 'Player Info';
+    // The reference's "planet" interface accelerators (interfaces.txt:1629-1733):
+    // Player _Info (i), _Shipyard (s), _Outfitter (o), _Depart (d).
+    this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
     this.playerInfoButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.playerInfoButton.addEventListener('click', () => { this.audio.play('normal'); this.onPlayerInfo(); });
 
     this.shipyardButton = document.createElement('button');
     this.shipyardButton.type = 'button';
     this.shipyardButton.className = 'planet-menu-button planet-menu-button--primary planet-menu-shipyard';
-    this.shipyardButton.innerHTML = 'Shipyard';
+    this.shipyardButton.innerHTML = '<span class="menu-key">S</span> Shipyard';
     this.shipyardButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.shipyardButton.addEventListener('click', () => {
       const planet = this.planet;
@@ -95,7 +98,7 @@ export class PlanetMenuScreen {
     this.outfitterButton = document.createElement('button');
     this.outfitterButton.type = 'button';
     this.outfitterButton.className = 'planet-menu-button planet-menu-button--primary planet-menu-outfitter';
-    this.outfitterButton.innerHTML = 'Outfitter';
+    this.outfitterButton.innerHTML = '<span class="menu-key">O</span> Outfitter';
     this.outfitterButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.outfitterButton.addEventListener('click', () => {
       const planet = this.planet;
@@ -107,7 +110,7 @@ export class PlanetMenuScreen {
     this.departButton = document.createElement('button');
     this.departButton.type = 'button';
     this.departButton.className = 'planet-menu-button planet-menu-button--depart planet-menu-depart';
-    this.departButton.innerHTML = '<span class="menu-key">Esc</span> Depart';
+    this.departButton.innerHTML = '<span class="menu-key">D</span> Depart';
     this.departButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.departButton.addEventListener('click', () => {
       this.audio.play('normal');
@@ -235,7 +238,7 @@ export class PlanetMenuScreen {
 
     // Buttons.
     this.playerInfoButton.style.display = '';
-    this.playerInfoButton.innerHTML = 'Player Info';
+    this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
     this.shipyardButton.style.display = planet.shipyards.length > 0 ? '' : 'none';
     this.shipyardButton.disabled = false;
     this.outfitterButton.style.display = planet.outfitters.length > 0 ? '' : 'none';
@@ -248,6 +251,14 @@ export class PlanetMenuScreen {
   // --- keyboard + lifecycle ──────────────────────────────────────────────
 
   handleKey(event: KeyboardEvent): boolean {
+    const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    // The reference's planet-panel keys (PlanetPanel.cpp:284-288 and the
+    // "planet" interface accelerators): d departs, i/s/o open the panels.
+    if (canonical === 'd' && this.player.ships.length > 0 && !this.loading) {
+      this.audio.play('normal');
+      this.onDepart();
+      return true;
+    }
     if (event.key === 'Escape') {
       if (this.player.ships.length > 0) {
         this.audio.play('normal');
@@ -255,6 +266,21 @@ export class PlanetMenuScreen {
         return true;
       }
       return false;
+    }
+    if (canonical === 'i' && !this.loading && !this.failure) {
+      this.audio.play('normal');
+      this.onPlayerInfo();
+      return true;
+    }
+    if (canonical === 's' && this.planet && this.planet.shipyards.length > 0) {
+      this.audio.play('normal');
+      this.onShipyard(this.planet);
+      return true;
+    }
+    if (canonical === 'o' && this.planet && this.planet.outfitters.length > 0) {
+      this.audio.play('normal');
+      this.onOutfitter(this.planet);
+      return true;
     }
     if ((event.key === 'r' || event.key === 'R') && this.failure) {
       this.audio.play('normal');

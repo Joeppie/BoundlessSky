@@ -7,10 +7,28 @@
 // - TARGET → sounds/ui/target.wav
 // - FAILURE → sounds/ui/fail.wav
 //
+// Plus the reference's engine sounds (endless-sky/source/Engine.cpp:1801-1820,
+// PlayerInfo.cpp:1730/1889):
+// - hyperdrive → sounds/hyperdrive.wav — the flagship's departure sound when
+//   it begins entering hyperspace (the flagship plays no arrival sound; the
+//   reference's "hyperdrive in"/"out" are for ships leaving/entering the
+//   player's system, Engine.cpp:1961/1991).
+// - landing → sounds/landing.wav — played when the ship lands (PlayerInfo::Land).
+// - takeoff → sounds/takeoff.wav — played when the player departs a planet
+//   (PlayerInfo::TakeOff).
+//
 // Audio is initialized on user gesture (the browser's autoplay policy), so
 // the loading panel unlocks it on first interaction.
 
-export type UiSound = 'normal' | 'soft' | 'softBuzz' | 'target' | 'failure';
+export type UiSound =
+  | 'normal'
+  | 'soft'
+  | 'softBuzz'
+  | 'target'
+  | 'failure'
+  | 'hyperdrive'
+  | 'landing'
+  | 'takeoff';
 
 const SOUND_FILES: Record<UiSound, string> = {
   normal: '/content/sounds/ui/click.wav',
@@ -18,6 +36,9 @@ const SOUND_FILES: Record<UiSound, string> = {
   softBuzz: '/content/sounds/ui/buzz soft.wav',
   target: '/content/sounds/ui/target.wav',
   failure: '/content/sounds/ui/fail.wav',
+  hyperdrive: '/content/sounds/hyperdrive.wav',
+  landing: '/content/sounds/landing.wav',
+  takeoff: '/content/sounds/takeoff.wav',
 };
 
 export class Audio {

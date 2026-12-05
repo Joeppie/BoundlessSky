@@ -28,18 +28,11 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
 
-  // Splash — click the Continue button (a real button).
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.arrival-continue').click();
-
-  // The planet menu — the player is at New Boston. Click the Shipyard button.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.planet-menu-title')).toHaveText('New Boston', { timeout: 15_000 });
-  await expect(page.locator('.planet-menu-description-text').first()).toBeVisible();
-  await page.locator('.planet-menu-shipyard').click();
+  // The shipyard opens over the planet menu for a pilot with no ships
+  // (StartConditionsPanel::OnConversationEnd) — no splash.
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
 
   // Shipyard — click the Shuttle card, the Buy button, then the Name & buy button.
-  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await page.locator('.shipyard-card').first().click();
   await page.locator('.shipyard-buy').click();
@@ -47,7 +40,9 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.locator('.shipyard-name-confirm').click();
 
-  // Quest conversation — click the first choice, then the [ done ] button.
+  // The purchase is silent and the shipyard stays open; leaving it returns to
+  // the planet menu, where the intro mission conversation is offered.
+  await page.locator('.shipyard-leave').click();
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-choice').first().click();
@@ -58,13 +53,9 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
 
-  // Quest accepted — the splash's Continue button navigates onward.
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.arrival-kicker')).toHaveText('Quest accepted');
-  await page.locator('.arrival-continue').click();
-
-  // Back at the planet menu — the ship is on file, so Depart is enabled.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
+  // Quest accepted — no splash: the conversation pops and the player is back
+  // on the planet menu, where the ship is on file so Depart is enabled.
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('New Boston');
   await expect(page.locator('.planet-menu-depart')).toBeEnabled();
 

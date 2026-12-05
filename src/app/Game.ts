@@ -1,11 +1,13 @@
 // The composition root — wires loading, screens and the game state machine
 // together.
 //
-// The milestone flow:
+// The milestone flow — the reference's (StartConditionsPanel.cpp:255-277,
+// PlanetPanel.cpp:186-198):
 //   loading → menu → NEW PILOT → scenario picker → intro conversation
-//     → landing splash → planet menu (landing) → shipyard (buy a ship)
-//       → intro mission (quest accept) → splash (quest accepted) → planet menu
-//         → Depart → menu
+//     → planet menu (the player lands there; the panel pops over the space
+//       view) → the shipyard opens on top when the pilot owns no ship → buy
+//       (silent; the shipyard stays open) → Leave → planet menu, where the
+//       intro mission conversation is offered → Depart → flight view
 
 import { Background } from '../render/Background';
 import { Audio } from '../audio/Audio';
@@ -13,10 +15,9 @@ import { LoadingScreen } from '../ui/LoadingScreen';
 import { MenuScreen } from '../ui/MenuScreen';
 import { StartConditionsScreen } from '../ui/StartConditionsScreen';
 import { ConversationScreen } from '../ui/ConversationScreen';
-import { ArrivalScreen } from '../ui/ArrivalScreen';
 import { ShipyardScreen } from '../ui/ShipyardScreen';
 import { PlanetMenuScreen } from '../ui/PlanetMenuScreen';
-import { FlightScreen, type LandableTarget, type WarpRow } from '../ui/FlightScreen';
+import { FlightScreen, type LandableTarget } from '../ui/FlightScreen';
 import { CornerHud } from '../ui/CornerHud';
 import { PlayerInfoScreen } from '../ui/PlayerInfoScreen';
 import { OutfitterScreen } from '../ui/OutfitterScreen';
@@ -24,7 +25,12 @@ import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
 import { loadPlanet } from '../data/PlanetData';
 import { loadSystem } from '../data/SystemData';
-import { computeShipInfo, resolveInstalledOutfits } from '../game/ShipInfo';
+import { loadUniverse, planRoute, type UniverseEntry } from '../data/UniverseData';
+import { NEIGHBOR_DISTANCE } from '../game/System';
+import { loadStarMasses } from '../data/StarsData';
+import { loadMinables } from '../data/MinablesData';
+import { buildScene } from '../game/SystemScene';
+import { computeShipInfo, resolveInstalledOutfits, type ShipInfo } from '../game/ShipInfo';
 import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
 import { loadOutfitterStock, loadOutfitCatalog } from '../data/OutfitterData';
@@ -42,6 +48,9 @@ interface Screen {
   mount: () => void;
   unmount: () => void;
   handleKey: (event: KeyboardEvent) => boolean;
+  // Set by screens that render their own full-screen view (the flight map):
+  // the WebGL backdrop pauses during those so it does not render underneath.
+  pausesBackground?: boolean;
 }
 
 export class Game {
@@ -106,6 +115,10 @@ export class Game {
     const pilot = new PilotProfile(DEFAULT_GAMERULES);
     pilot.new(DEFAULT_GAMERULES);
     this.player.new(start, pilot);
+    // The reference advances the date when the game places the player
+    // (Engine::Place → EnterSystem → AdvanceDate) — the first day of the
+    // pilot's life.
+    this.player.advanceDate();
     const data = this.data!;
     const conversation = start.conversationNode
       ?? data.conversationsByName.get(start.getConversationByName() ?? '');
@@ -118,26 +131,43 @@ export class Game {
         conversationNode: conversation ?? null,
         onDone: () => {
           this.starting = false;
-          this.showScreen(new ArrivalScreen(this.audio, this.player, () => this.afterArrival(), {
-            hint: 'to the planet',
-          }));
+          // The reference: MainPanel opens and the planet panel pops up over
+          // it; with no ships the shipyard opens on top
+          // (StartConditionsPanel::OnConversationEnd). PlayerInfo::New →
+          // SetSystem → Visit charts the start system and its neighborhood.
+          void this.visitCurrentSystem();
+          this.enterPlanetMenu();
+          if (!this.player.ships.length) this.openShipyardOverPlanet();
         },
       },
     ));
   }
 
-  private continueToArrival(): void {
+  private continuePilot(): void {
     if (!this.player.isLoaded()) return;
-    this.showScreen(new ArrivalScreen(this.audio, this.player, () => this.afterArrival(), {
-      hint: 'to the planet',
-    }));
+    void this.visitCurrentSystem();
+    this.enterPlanetMenu();
+    if (!this.player.ships.length) this.openShipyardOverPlanet();
   }
 
-  // After the landing splash: the player is at the start planet — the planet
-  // menu opens automatically (the reference auto-pops the PlanetPanel when the
-  // player lands). The shipyard opens from it.
-  private afterArrival(): void {
+  // The shipyard over the planet menu for a pilot with no ships — the
+  // reference pushes the ShipyardPanel on top of the planet panel at game
+  // start (StartConditionsPanel.cpp:266-273).
+  private openShipyardOverPlanet(): void {
+    loadPlanet(this.player.planetName || 'New Boston', this.player.conditions, (m) => console.warn(m))
+      .then((planet) => {
+        if (!this.player.isLoaded()) return;
+        this.showScreen(this.shipyardScreen(planet));
+      })
+      .catch((err) => console.warn('shipyard stock failed to load', err));
+  }
+
+  // The player is on a planet: the planet menu opens (the reference auto-pops
+  // the PlanetPanel when the player lands), and the planet panel's step offers
+  // any offerable mission's conversation (PlanetPanel.cpp:186-198).
+  private enterPlanetMenu(): void {
     this.showScreen(this.planetMenuScreen());
+    this.maybeOfferIntroMission();
   }
 
   private planetMenuScreen(): PlanetMenuScreen {
@@ -152,56 +182,89 @@ export class Game {
       onShipyard: (planet) => this.showScreen(this.shipyardScreen(planet)),
       onOutfitter: (planet) => this.showScreen(this.outfitterScreen(planet)),
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
-      // Depart has no map yet (Milestone 2) — back to the menu for now.
-      onDepart: () => this.showScreen(this.flightScreen()),
+      // Depart launches from the planet — the reference's TakeOff plays
+      // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
+      // the space view.
+      onDepart: () => {
+        this.audio.play('takeoff');
+        this.showScreen(this.flightScreen());
+      },
     });
   }
 
-  // The flight view — Depart browses the system's flight model (the reference
-  // has no continuous in-system flight; this milestone adds it on top of the
-  // real planet/system data). Starts at the current planet.
-  private flightScreen(launchedFromPlanet = true): FlightScreen {
+  // The flight view — the system the player is in, with the reference's
+  // movement model (FlightSim) and the reference's placement of the system
+  // (SystemScene). Depart launches the ship from the planet (the reference's
+  // Engine::Place takeoff); landing and warp follow the reference's command
+  // model (target stellar + LAND / target system + JUMP).
+  private flightScreen(
+    launchedFromPlanet = true,
+    arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null,
+  ): FlightScreen {
     return new FlightScreen({
       audio: this.audio,
       player: this.player,
       systemName: this.player.systemName || 'Rutilicus',
       planetName: this.player.planetName || 'New Boston',
       launchedFromPlanet,
+      arrival: arrival ?? null,
       loadFlight: () => this.loadFlightScene(),
-      loadDestinations: (system) => this.loadWarpDestinations(system),
+      plotRoute: (name) => this.plotRoute(name),
+      checkDrive: () => this.hasDrive(),
       onLand: (spec, system) => {
         this.player.systemName = system.name;
         this.player.planetName = spec.name;
-        this.showScreen(this.planetMenuScreen());
+        this.enterPlanetMenu();
       },
-      onWarp: (system, planetName) => {
+      onWarp: (system, planetName, facingDeg, speed) => {
+        // The reference advances the date on every system entry
+        // (Engine::EnterSystem → AdvanceDate) — the arrival re-places the
+        // planets on the new date.
+        this.player.advanceDate();
         this.player.systemName = system.name;
-        this.player.planetName = planetName;
-        // The warp flow does not model the hyperspace animation — the ship
-        // arrives stopped at the destination planet.
-        this.showScreen(this.flightScreen(false));
+        this.player.planetName = planetName ?? '';
+        // The reference's Engine.cpp:594-596: entering the system that is the
+        // travel plan's back pops it (and visits it); the plan is then dropped
+        // when the next hop is no longer seen (Engine.cpp:598-627).
+        if (this.player.travelPlanNext() === system.name) this.player.popTravel();
+        void this.visitCurrentSystem().then(() => {
+          const next = this.player.travelPlanNext();
+          if (next && !this.player.hasSeen(next)) this.player.clearTravelPlan();
+        });
+        // The arrival view spawns the ship where the reference's
+        // DoHyperspaceLogic exits it: HYPERSPACE_EXIT_DISTANCE from the
+        // target planet, decelerating from the jump's speed to the exit
+        // velocity, facing the jump's heading.
+        this.showScreen(this.flightScreen(false, {
+          facingDeg,
+          targetPlanetName: planetName,
+          speed,
+        }));
       },
-      onAbort: () => this.showScreen(this.planetMenuScreen()),
+      onAbort: () => this.enterPlanetMenu(),
       onMenu: () => this.showScreen(this.menuScreen()),
     });
   }
 
-  private async loadFlightScene(): Promise<{
-    system: import('../game/System').System;
-    spawnPlanet: LandableTarget;
-    landable: LandableTarget[];
-    physics: ReturnType<typeof makeShipPhysics>;
-    hasHyperdrive: boolean;
-    // The installed hyperdrive's "jump speed" — the reference's warp gate.
-    jumpSpeed: number;
-  }> {
+  private async loadFlightScene(): Promise<import('../ui/FlightScreen').FlightScene> {
     const systemName = this.player.systemName || 'Rutilicus';
     const planetName = this.player.planetName || 'New Boston';
-    const system = await loadSystem(systemName, (m) => console.warn(m));
-    const spawnSystemPlanet = system.planets.find(p => p.name === planetName);
+    // Minables first — the system parse needs the minable sprite resolver.
+    const minables = await loadMinables((m) => console.warn(m));
+    const system = await loadSystem(systemName, (m) => console.warn(m), (name) => minables.get(name)?.sprite ?? null);
+    // A star-map course arrives without a picked destination planet: the
+    // spawn falls back to the first named planet (the reference exits at the
+    // first planet with services; services are not modeled).
+    const spawnSystemPlanet = system.planets.find(p => p.name === planetName)
+      ?? system.planets.find(p => p.name);
     if (!spawnSystemPlanet) {
       throw new Error(`planet "${planetName}" not found in system "${systemName}"`);
     }
+    // The reference places every object on the player's date (SetDate):
+    // planets by the (summed) star mass, moons by the parent mass, asteroids
+    // seeded with the reference's velocity/spin dynamics.
+    const starMasses = await loadStarMasses((m) => console.warn(m));
+    const scene = buildScene(system, starMasses, this.player.date, 1337);
     const spec = await loadPlanet(planetName, this.player.conditions, (m) => console.warn(m));
     const spawnPlanet: LandableTarget = { planet: spawnSystemPlanet, spec };
 
@@ -222,48 +285,98 @@ export class Game {
     const catalog = await loadOutfitCatalog((m) => console.warn(m));
     const installed = resolveInstalledOutfits(flagship.model, catalog, (m) => console.warn(m));
     const info = computeShipInfo(flagship.model, installed);
-    const physics = makeShipPhysics(flagship.model, info.thrust, info.turn, info.emptyMass);
-    const hasHyperdrive = installed.some(i => (i.outfit.attributes['hyperdrive'] ?? 0) > 0);
-    // The reference's IsReadyToJump: the ship must be traveling at or below
-    // the jump speed the hyperdrive defines.
-    const hyperdrive = installed.find(i => (i.outfit.attributes['hyperdrive'] ?? 0) > 0);
-    const jumpSpeed = hyperdrive ? (hyperdrive.outfit.attributes['jump speed'] ?? 0) : 0;
+    // The physics model derives from the ship's aggregated attributes the way
+    // the reference's ShipAttributeCache does (inertia reduction, drag
+    // reduction, acceleration/turn multipliers included).
+    const physics = makeShipPhysics(info.physics);
+    // The jump gates — the reference's IsReadyToJump inputs: the installed
+    // drive's "jump speed" and "scram drive" threshold. (Jump fuel cost is
+    // not modeled — no fuel model; docs/LIMITS.md.)
+    const drive = installed.find(i => (i.outfit.attributes['hyperdrive'] ?? 0) > 0);
+    const hasHyperdrive = !!drive;
+    const jumpSpeed = drive ? (drive.outfit.attributes['jump speed'] ?? 0) : 0;
+    const scramThreshold = drive ? (drive.outfit.attributes['scram drive'] ?? 0) : 0;
 
-    return { system, spawnPlanet, landable, physics, hasHyperdrive, jumpSpeed };
+    return {
+      system,
+      scene,
+      spawnPlanet,
+      landable,
+      physics,
+      shipInfo: info,
+      hasHyperdrive,
+      jumpSpeed,
+      scramThreshold,
+    };
   }
 
-  // Warp destinations — the system's jump-neighbor systems with landable
-  // named planets (with their specs). Systems with no named planet are
-  // listed as disabled rows, honestly.
-  private async loadWarpDestinations(system: import('../game/System').System): Promise<WarpRow[]> {
-    const rows: WarpRow[] = [];
-    for (const linkName of system.links) {
-      let neighbor: import('../game/System').System;
-      try {
-        neighbor = await loadSystem(linkName, (m) => console.warn(m));
-      } catch {
-        continue; // a missing jump neighbor — not offered
-      }
-      const before = rows.length;
-      for (const planet of neighbor.planets) {
-        if (!planet.name) continue;
-        try {
-          const spec = await loadPlanet(planet.name, this.player.conditions, (m) => console.warn(m));
-          rows.push({ system: neighbor, planet, spec, disabledReason: null });
-        } catch {
-          // A named planet the real file can't define — not landable here.
-        }
-      }
-      if (rows.length === before) {
-        rows.push({
-          system: neighbor,
-          planet: null,
-          spec: null,
-          disabledReason: 'no landable named planet here',
-        });
-      }
+  // --- star map knowledge and routing --------------------------------------
+
+  // The reference's PlayerInfo::Visit: mark the current system visited and
+  // seen, plus everything within the neighbor distance seen (links included —
+  // VisibleNeighbors). Called on game start and on every system entry.
+  private async visitCurrentSystem(): Promise<void> {
+    const name = this.player.systemName;
+    if (!name) return;
+    let universe: Map<string, UniverseEntry>;
+    try {
+      universe = await loadUniverse((m) => console.warn(m));
+    } catch {
+      return;
     }
-    return rows;
+    this.player.visitSystem(name);
+    const here = universe.get(name);
+    if (!here) return;
+    for (const link of here.links) this.player.markSeen(link);
+    for (const entry of universe.values()) {
+      if (entry.name === name) continue;
+      const dx = entry.pos.x - here.pos.x;
+      const dy = entry.pos.y - here.pos.y;
+      if (Math.hypot(dx, dy) <= NEIGHBOR_DISTANCE) this.player.markSeen(entry.name);
+    }
+  }
+
+  // The reference's MapPanel::Select: a plain click on a reachable system
+  // replaces the travel plan; a click on the current system clears it. Returns
+  // the route-error string the map shows, or null when the course is plotted.
+  async plotRoute(name: string): Promise<{ error: string | null }> {
+    const from = this.player.systemName;
+    if (name === from) {
+      this.player.clearTravelPlan();
+      return { error: null };
+    }
+    if (!this.player.flagship()) return { error: 'You do not have a flagship to jump with!' };
+    let universe: Map<string, UniverseEntry>;
+    try {
+      universe = await loadUniverse((m) => console.warn(m));
+    } catch {
+      return { error: 'You have not yet mapped a route to this system.' };
+    }
+    if (!(await this.hasDrive())) return { error: 'You do not have a drive installed to be able to jump!' };
+    const route = planRoute(universe, this.player.visitedSystems, this.player.seenSystems, from, name);
+    if (!route) {
+      return {
+        error: this.player.canView(name)
+          ? 'You have no available route to this system.'
+          : 'You have not yet mapped a route to this system.',
+      };
+    }
+    // The reference's plan order: front = the final destination, back = the
+    // next hop (AI.cpp:4487) — and the plan excludes the current system
+    // (distance.Plan returns the chain [target … first-step-from-center]).
+    this.player.setTravelPlan(route.slice(1).reverse());
+    return { error: null };
+  }
+
+  // Whether the flagship has any drive — the star map's route-error precedence
+  // (MapPanel.cpp:733-746). The outfit catalog is memoized, so this is cheap.
+  private async hasDrive(): Promise<boolean> {
+    const flagship = this.player.flagship();
+    if (!flagship) return false;
+    const catalog = await loadOutfitCatalog((m) => console.warn(m));
+    const installed = resolveInstalledOutfits(flagship.model, catalog, (m) => console.warn(m));
+    return installed.some(i =>
+      (i.outfit.attributes['hyperdrive'] ?? 0) > 0 || (i.outfit.attributes['jump drive'] ?? 0) > 0);
   }
 
   private outfitterScreen(planet: Planet): OutfitterScreen {
@@ -294,23 +407,29 @@ export class Game {
       planet: planet,
       loadStock: () => loadShipyards(planet.shipyards, (m) => console.warn(m)),
       onBuy: (model, givenName) => this.afterBuy(model, givenName),
-      onLeave: () => this.showScreen(this.planetMenuScreen()),
+      onLeave: () => this.enterPlanetMenu(),
     });
   }
 
-  // Shared buy handling: the player now owns a ship, so the landing (and thus
-  // the intro mission offer) follows, exactly like the reference's flow.
-  private afterBuy(model: Ship, givenName: string): void {
-    this.startMissionOffer();
-  }
+  // Shared buy handling: the reference's purchase is silent — the shipyard
+  // stays open (its own state refreshes), and the intro conversation is
+  // offered from the planet panel once the pilot owns a ship
+  // (PlanetPanel.cpp:186-198).
+  private afterBuy(_model: Ship, _givenName: string): void {}
 
-  private startMissionOffer(): void {
+  // Missions offered once per pilot — the reference's offered-condition
+  // tracking, kept here so the planet menu's step offers each mission a single
+  // time.
+  private offeredIntroMissions = new Set<string>();
+
+  // The reference's planet-panel step: offer any offerable mission's
+  // conversation from the planet menu (PlanetPanel.cpp:186-198).
+  private maybeOfferIntroMission(): void {
     const missionPromise = loadIntroMission(this.player.conditions, (m) => console.warn(m));
     missionPromise.then(({ conversationNode, mission }) => {
-      if (!mission.isOfferable()) {
-        this.showScreen(this.menuScreen());
-        return;
-      }
+      if (this.offeredIntroMissions.has(mission.name)) return;
+      if (!mission.isOfferable()) return;
+      this.offeredIntroMissions.add(mission.name);
       this.showScreen(new ConversationScreen(
         this.audio,
         this.player,
@@ -324,7 +443,6 @@ export class Game {
       ));
     }).catch(err => {
       console.warn('intro mission failed to load', err);
-      this.showScreen(this.menuScreen());
     });
   }
 
@@ -351,30 +469,19 @@ export class Game {
     if (endpoint === -1 || endpoint === -4) {
       // Accept / launch: the reference applies the on-accept conditions + logs.
       this.player.acceptMission(mission);
-      this.showScreen(new ArrivalScreen(this.audio, this.player, () => this.showScreen(this.planetMenuScreen()), {
-        kicker: 'Quest accepted',
-        title: this.missionText(mission, mission.title),
-        sub: this.missionText(mission, mission.description),
-        hint: 'to the planet',
-        meta: [
-          ['Mission', this.missionText(mission, mission.title)],
-          ['Destination', mission.destination],
-          ['Credits', String(this.player.account.credits)],
-          ['Status', 'Accepted'],
-        ],
-      }));
     } else {
-      // Decline / defer: the reference applies the decline conditions and
-      // returns the player to the planet — the planet menu, here.
+      // Decline / defer: the reference applies the decline conditions.
       this.player.declineMission(mission);
-      this.showScreen(this.planetMenuScreen());
     }
+    // The conversation pops and the player is back on the planet either way —
+    // the planet menu, here. No splash: the player never left the planet.
+    this.enterPlanetMenu();
   }
 
   private menuScreen(): MenuScreen {
     const menu = new MenuScreen(this.audio,
       () => this.startNewPilot(),
-      () => this.continueToArrival(),
+      () => this.continuePilot(),
       () => this.quit(),
     );
     menu.setPlayer(this.player.isLoaded() ? this.player : null);
@@ -395,6 +502,10 @@ export class Game {
   private showScreen(screen: Screen): void {
     const current = this.screen;
     this.screen = screen;
+    // Pause the animated backdrop while a screen that covers the whole view
+    // (the flight map) is active — it would render underneath pixels nobody
+    // sees, at full cost. It resumes when that screen leaves.
+    this.background?.setPaused(screen.pausesBackground === true);
     this.refreshHud();
 
     // Drop stale screens that were left mid-exit by a previous, even later

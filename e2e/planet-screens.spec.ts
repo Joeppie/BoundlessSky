@@ -18,9 +18,11 @@ test('player info + outfitter, launched from the planet menu', async ({ page }) 
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
 
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.arrival-continue').click();
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
+  // The shipyard opens over the planet menu for a pilot with no ships;
+  // leaving it returns to the planet menu.
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.shipyard-leave').click();
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('New Boston', { timeout: 15_000 });
 
   // The corner HUD shows the pilot (no ship yet — no glyph).

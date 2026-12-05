@@ -37,6 +37,12 @@ export class Ship {
   turretMounts = 0;
   // The outfits installed in the ship's definition ("outfits" block).
   outfits: ShipOutfitEntry[] = [];
+  // The ship's full attributes block as a flat name → number map, the way the
+  // reference aggregates them: Ship's base attributes plus every installed
+  // outfit's attributes × count (Outfit::Add sums each numeric attribute).
+  // Movement reads this map (thrust, drag, turn, and the reduction/multiplier
+  // attributes), not the named fields above — the named fields are for display.
+  attributes: Record<string, number> = {};
 
   get isValid(): boolean {
     return this.name.length > 0;
@@ -57,7 +63,7 @@ function stringStat(node: DataNode, key: string): string {
 }
 
 // Parse one `ship "<name>"` node from a ships.txt file.
-export function parseShip(node: DataNode): Ship {
+export function parseShip(node: DataNode, onWarn?: (message: string) => void): Ship {
   const ship = new Ship();
   ship.name = node.getSize() >= 2 ? node.token(1) : '';
 
@@ -68,6 +74,12 @@ export function parseShip(node: DataNode): Ship {
     } else if (key === 'thumbnail' && child.getSize() >= 2) {
       ship.thumbnail = child.token(1);
     } else if (key === 'attributes') {
+      // The full attributes block as a map — the reference's aggregation base.
+      for (const attr of child.children) {
+        if (attr.getSize() < 2) continue;
+        const n = Number(attr.tokenOr(1));
+        if (Number.isFinite(n)) ship.attributes[attr.tokenOr(0)] = n;
+      }
       ship.category = stringStat(child, 'category');
       ship.cost = numericStat(child, 'cost');
       ship.shields = numericStat(child, 'shields');
@@ -98,18 +110,22 @@ export function parseShip(node: DataNode): Ship {
           count: Number.isFinite(count) && count > 0 ? count : 1,
         });
       }
+    } else {
+      // Unrecognized keys warn instead of dropping silently — a pin bump
+      // adding ship keys shows up here the way Planet.ts / Outfit.ts /
+      // System.ts warn on theirs (the audit's drift detector). The keys below
+      // are Milestone 2+: engines, leaks, descriptions.
+      onWarn?.(`ship "${ship.name}": unrecognized key "${key}"`);
     }
   }
-  // Ship blocks carry no children beyond attributes that we read; the rest
-  // (weapon, outfits, engines, guns, leaks, descriptions) are Milestone 2+.
   return ship;
 }
 
 // Read a fresh copy of the ships a shipyard sells. The caller owns the file.
-export function parseShips(root: DataNode): Ship[] {
+export function parseShips(root: DataNode, onWarn?: (message: string) => void): Ship[] {
   const ships: Ship[] = [];
   for (const node of root.children) {
-    if (node.tokenOr(0) === 'ship') ships.push(parseShip(node));
+    if (node.tokenOr(0) === 'ship') ships.push(parseShip(node, onWarn));
   }
   return ships;
 }

@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 
 // End-to-end: the full new-pilot flow — boot → NEW PILOT → scenario picker →
-// intro conversation → landing splash → shipyard → first quest (accept) →
-// quest-accepted splash → menu. Asserts the pilot card, the mission
-// conditions, the fleet, and the credits.
+// intro conversation → planet menu with the shipyard over it → buy (silent) →
+// Leave → the planet menu offers the first quest (accept) → menu. Asserts the
+// pilot card, the mission conditions, the fleet, and the credits.
 
 async function debugPlayer(page: Page) {
   return page.evaluate(() => {
@@ -46,24 +46,13 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   await page.locator('.conversation-name-input').nth(1).fill('Voss');
   await page.locator('.conversation-name-confirm').click(); // confirm the name
 
-  // Walk the conversation to done and hand off to the landing splash.
+  // Walk the conversation to done.
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press('Enter');
 
-  // Landing splash.
-  await expect(page.locator('.arrival-screen')).toBeVisible();
-  await expect(page.locator('.arrival-title')).toContainText('New Boston');
-  await page.keyboard.press('Enter'); // → planet menu
-
-  // The planet menu — the landing at New Boston.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.planet-menu-title')).toHaveText('New Boston', { timeout: 15_000 });
-  await expect(page.locator('.planet-menu-description-text').first()).toBeVisible();
-  await expect(page.locator('.planet-menu-depart')).toBeDisabled();
-  await page.locator('.planet-menu-shipyard').click();
-
-  // The shipyard (stock loads from /content).
-  await expect(page.locator('.shipyard-screen')).toBeVisible();
+  // The planet panel pops and the shipyard opens over it — the pilot owns no
+  // ships (StartConditionsPanel::OnConversationEnd). No splash.
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await expect(page.locator('.shipyard-card').first()).toContainText('Shuttle');
   await expect(page.locator('.shipyard-card').first()).toContainText('180,000');
@@ -74,7 +63,9 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.keyboard.press('Enter');
 
-  // The first quest (intro mission) conversation.
+  // The purchase is silent and the shipyard stays open; leaving it returns to
+  // the planet menu, where the intro mission conversation is offered.
+  await page.locator('.shipyard-leave').click();
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.conversation-kicker')).toHaveText('Quest');
   await expect(page.locator('.conversation-text')).toContainText('first starship', { timeout: 15_000 });
@@ -91,15 +82,9 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press('Enter');
 
-  // Quest-accepted splash.
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.arrival-kicker')).toHaveText('Quest accepted');
-  await expect(page.locator('.arrival-title')).toContainText('Passenger to');
-  await expect(page.locator('.arrival-ship')).toContainText('Watchful');
-  await page.keyboard.press('Enter'); // → planet menu
-
-  // Back at the planet menu — the pilot is loaded and Depart is enabled.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
+  // Back at the planet menu — no splash: the conversation pops and the player
+  // is on the planet. The pilot is loaded and Depart is enabled.
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('New Boston');
   await expect(page.locator('.planet-menu-depart')).toBeEnabled();
   await page.keyboard.press('Escape'); // Depart → flight view
@@ -144,12 +129,8 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press('Enter');
 
-  // Landing splash → planet menu → shipyard.
-  await expect(page.locator('.arrival-screen')).toBeVisible();
-  await page.keyboard.press('Enter');
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.planet-menu-shipyard').click();
-  await expect(page.locator('.shipyard-screen')).toBeVisible();
+  // The shipyard opens over the planet menu — the pilot owns no ships.
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
 
   // Buy the Star Barge (press down once to select it → 190,000).
@@ -160,7 +141,8 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   await page.locator('.shipyard-name-input').fill('Cargo Mule');
   await page.keyboard.press('Enter');
 
-  // The quest conversation — decline it ("Beat it").
+  // The purchase is silent; leaving the shipyard offers the quest conversation.
+  await page.locator('.shipyard-leave').click();
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.conversation-text')).toContainText('first starship', { timeout: 15_000 });
   await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
@@ -172,7 +154,7 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   await page.keyboard.press('Enter');
 
   // Back at the planet menu — no accepted mission.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('New Boston');
   await page.locator('.planet-menu-depart').click();
   await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });

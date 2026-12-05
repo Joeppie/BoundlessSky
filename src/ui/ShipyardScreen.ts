@@ -1,4 +1,5 @@
-// The shipyard — the first step after the landing splash: buy a ship with
+// The shipyard — opens over the planet menu at game start for a pilot with no
+// ships: buy a ship with
 // the credits you started with, then continue (the reference: OnConversationEnd
 // pushes a ShipyardPanel when the player has no ships; the intro mission is
 // offered once the player lands with a ship).
@@ -321,6 +322,14 @@ export class ShipyardScreen {
     }
     this.audio.play('target');
     this.onBuy(ship, givenName);
+    // The reference's purchase is silent and the shipyard stays open (you can
+    // buy again); the intro conversation is offered from the planet panel once
+    // you leave. Close the name panel and refresh the stock/credits in place.
+    this.naming = false;
+    this.confirmed = false;
+    this.nameInputValue = '';
+    this.renderCredits();
+    this.render();
   }
 
   private cancelNaming(): void {

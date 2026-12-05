@@ -211,7 +211,17 @@ it changes the game's behavior:
 
 | Change | Why | Status |
 |---|---|---|
-| (none yet) | — | — |
+| The flight view renders in SVG DOM, not the Three.js canvas settled in §11 | Milestone 2 velocity; the scene is small (a few dozen bodies + a few hundred asteroids). The canvas/WebGL migration remains open. | Open — recorded in docs/LIMITS.md |
+| No jump fuel cost / jump maintenance in the warp gate | No fuel model until Milestone 4; the other IsReadyToJump gates (jump speed, departure distance, facing, scram deviation) are implemented. | Recorded — docs/LIMITS.md |
+| No accessibility / politics / bribe checks on landing (`Planet::CanLand`) | No government/politics model; every named planet with a loadable spec is landable. | Recorded — docs/LIMITS.md |
+| No crew scaling of acceleration/turn, no afterburner, no energy/heat gating | Player ships are always fully crewed (ratio 1); resources are Milestone 3+. | Recorded — docs/LIMITS.md |
+| The orbit-view click sets the target stellar; L / J / Space / Shift+S issue LAND / JUMP / STOP; the star map (`m`) plots the travel plan (MapPanel::Select) and J with no course takes the facing-nearest neighbor | Same command set as the reference (Engine.cpp + AI.cpp autopilot + MapPanel); the map is the milestone's reduced panel (no planet cards / orbit radar / star mode / Find). | Confirmed — recorded in docs/LIMITS.md |
+| Single-screen replace (`Game.showScreen`) instead of the reference's `UI::Push/Pop` panel stack | The milestone's screens swap wholesale; the star map is an overlay over the flight view — the closest analogue to push-over in this architecture. Adopting the reference-shaped stack (key routing order, tooltips, interfaces.txt-driven layout) is a prerequisite for Milestone 3 UI growth, not before. | Recorded here + docs/PARITY.md |
+| The hyperspace arrival targets the chosen planet (else the system center), exiting 11000 units out | The reference falls back to the first planet with a spaceport; services are not modeled. | Recorded — docs/LIMITS.md |
+| Regular asteroid fields are placed in a centered square, not the reference's wrapped, tiled field | The ship flies in a bounded region; the same scatter reads. Counts, sprites, energies, placement math and per-step dynamics are the reference's. | Recorded — docs/LIMITS.md + src/game/SystemScene.ts |
+| The in-game date advances +1 day on system entry; daily events/economy do not run | Events/economy are Milestone 4. | Recorded — docs/LIMITS.md |
+| No NPC ships, combat, radar, minimap or side panel in the flight view | The reference simulates the whole system; the milestone simulates the player's ship + the asteroid field. These are Milestones 2–4 items in docs/SCAFFOLD.md. | Recorded — docs/LIMITS.md |
+| No AUTOSTEER command | The reference's auto-turn-toward-target command; not yet wired. | Recorded — docs/LIMITS.md |
 
 ## 11. Decision log
 

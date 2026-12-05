@@ -1,8 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 
-// The flight view — Depart opens it, landing and warp both work, and the real
-// destination systems are used. Driving the whole flow reuses the same start
-// steps as the full-flow test.
+// The flight view — the reference's command model: manual thrust/turn with
+// momentum, the STOP command (Shift+S), click-to-target + the landing
+// autopilot (L), and the jump autopilot (pick a destination → the ship
+// maneuvers until IsReadyToJump → hyperspace). Driving the whole flow reuses
+// the same start steps as the full-flow test.
 
 async function startPilotAndBuyShip(page: Page) {
   await page.goto('/');
@@ -19,12 +21,8 @@ async function startPilotAndBuyShip(page: Page) {
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
 
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.arrival-continue').click();
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-
-  // Buy a Shuttle.
-  await page.locator('.planet-menu-shipyard').click();
+  // The reference: the planet panel pops and the shipyard opens over it for a
+  // pilot with no ships (StartConditionsPanel::OnConversationEnd) — no splash.
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await page.locator('.shipyard-card').first().click();
@@ -32,6 +30,11 @@ async function startPilotAndBuyShip(page: Page) {
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.locator('.shipyard-name-confirm').click();
+
+  // The purchase is silent and the shipyard stays open; leaving it returns to
+  // the planet menu, where the intro mission conversation is offered.
+  await expect(page.locator('.shipyard-screen')).toBeVisible();
+  await page.locator('.shipyard-leave').click();
 
   // Accept the first quest — walk the choices in order.
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
@@ -44,104 +47,130 @@ async function startPilotAndBuyShip(page: Page) {
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
 
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.arrival-continue').click();
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
+  // Back on the planet menu — no splash: the player never left the planet.
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('New Boston');
 }
 
-test('fly to a point: the autopilot drives the ship there', async ({ page }) => {
-  test.setTimeout(180_000);
-  await startPilotAndBuyShip(page);
-
+// Depart to the flight view and wait for the ship to launch (the reference's
+// takeoff: 1 u/step = 60 u/s in a random heading).
+async function departToFlight(page: Page) {
   await page.locator('.planet-menu-depart').click();
   await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.flight-hud')).toBeVisible({ timeout: 20_000 });
-
-  // The ship launches from the planet at 1 u/step (the reference's takeoff).
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+}
 
-  // Right-click — set a move target ~250 world units away.
-  const mapBox = await page.locator('.flight-map').boundingBox();
-  expect(mapBox).not.toBeNull();
-  const cx = mapBox!.x + mapBox!.width / 2;
-  const cy = mapBox!.y + mapBox!.height / 2;
-  await page.mouse.click(cx + 200, cy - 200, { button: 'right' });
+async function speedReadout(page: Page): Promise<number> {
+  const text = await page.locator('.flight-speed-current').textContent();
+  return parseInt(text ?? '0', 10);
+}
 
-  // The autopilot drives the ship toward the marker — the status changes.
-  await expect(page.locator('.flight-status')).not.toHaveText('stopped', { timeout: 30_000 });
+// Shift+S — the reference's STOP command (shift+BACK): the Stop order runs
+// until the ship is stopped.
+async function stopShip(page: Page) {
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
+}
 
-  // The ship converges on the target and comes to a stop.
-  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 90_000 });
+test('manual flight: thrust accelerates, releasing coasts at constant speed', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
 
-  // Esc aborts back to the planet menu at New Boston.
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.planet-menu-title')).toHaveText('New Boston');
+  // The takeoff drifts at 1 u/step — the ship coasts on its momentum.
+  const launchSpeed = await speedReadout(page);
+  expect(launchSpeed).toBeGreaterThan(0);
+
+  // Hold thrust — the speed climbs well past the takeoff drift.
+  await page.keyboard.down('w');
+  await page.waitForTimeout(1200);
+  await page.keyboard.up('w');
+  const thrustSpeed = await speedReadout(page);
+  expect(thrustSpeed).toBeGreaterThan(launchSpeed + 120);
+
+  // Momentum — no drag while coasting, so the speed holds.
+  await page.waitForTimeout(500);
+  const coastSpeed = await speedReadout(page);
+  expect(Math.abs(coastSpeed - thrustSpeed)).toBeLessThanOrEqual(2);
+  await expect(page.locator('.flight-status')).toHaveText('coasting');
 });
 
-test('click the planet: the ship flies to it and auto-lands', async ({ page }) => {
+test('Shift+S: the stop command brings the ship to a full stop', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
+  await departToFlight(page);
 
-  await page.locator('.planet-menu-depart').click();
-  await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.flight-hud')).toBeVisible({ timeout: 20_000 });
+  await stopShip(page);
+  expect(await speedReadout(page)).toBe(0);
+});
 
-  // Click the planet sprite — the autopilot drives the ship to it and the
-  // reference's auto-LAND engages (the ship is already slow and over it).
+test('click a planet to target it; L flies there and lands', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
+
+  // Stop first so the planet sits still on screen for a reliable click.
+  await stopShip(page);
+
+  // Click the planet — it becomes the target (the reference's orbit-view
+  // click sets the flagship's target stellar).
   const planetImg = page.locator('.flight-map image[data-planet-name="New Boston"]');
   await expect(planetImg).toBeVisible({ timeout: 15_000 });
-  // The ship launches and drifts, so the planet image is always moving —
-  // click regardless of stability.
   await planetImg.click({ force: true });
+  await expect(page.locator('.flight-target-ring--landing')).toBeVisible();
 
-  // Auto-land — the flow returns to the planet menu at New Boston.
-  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 30_000 });
+  // L — the landing autopilot: MoveToPlanet to the target, and the landing
+  // engages the moment CanLand() is true.
+  await page.keyboard.press('l');
+
+  // The landing sequence runs and the planet menu opens at New Boston.
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.planet-menu-screen:not(.is-leaving) .planet-menu-title')).toHaveText('New Boston');
 });
 
-test('warp to the next system: real destination from the neighbors', async ({ page }) => {
+test('star map: plot a course on the map, then the jump autopilot flies it', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
+  await departToFlight(page);
+  await stopShip(page);
 
-  await page.locator('.planet-menu-depart').click();
-  await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.flight-controls')).toBeVisible({ timeout: 20_000 });
+  // 'm' opens the star map over the flight view (the reference's View star
+  // map command, keys.txt 'm').
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  // The charted systems: Rutilicus plus everything Visit marked seen.
+  await expect(page.locator('.map-ring').first()).toBeVisible();
 
-  // The ship launched at 1 u/step — wait for the scene to load, then fly it
-  // near the spawn so it comes to a stop (the reference's warp gate: the ship
-  // must travel at or below the jump speed).
-  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
-  const mapBox = await page.locator('.flight-map').boundingBox();
-  const cx = mapBox!.x + mapBox!.width / 2;
-  const cy = mapBox!.y + mapBox!.height / 2;
-  await page.mouse.click(cx + 4, cy + 4, { button: 'right' });
-  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 60_000 });
+  // A direct link neighbor: the click plots the course — one jump away, and
+  // the banner carries the reference's jump-count wording.
+  await page.locator('.map-ring[data-system-name="Arcturus"]').click({ force: true });
+  await expect(page.locator('.map-banner')).toContainText('(1 jump away)', { timeout: 10_000 });
+  await expect(page.locator('.map-route-error')).toHaveText('');
 
-  await expect(page.locator('.flight-button--warp')).toBeEnabled({ timeout: 15_000 });
-  await page.locator('.flight-button--warp').click();
+  // Re-plot to another neighbor — the plan replaces, not appends. An
+  // unvisited system's banner reads "unexplored system" (KnowsName), like the
+  // reference's.
+  await page.locator('.map-ring[data-system-name="Menkent"]').click({ force: true });
+  await expect(page.locator('.map-banner')).toContainText('Selected system: unexplored system', { timeout: 10_000 });
+  await expect(page.locator('.map-banner')).toContainText('(1 jump away)', { timeout: 10_000 });
 
-  // The picker lists real jump neighbors — Arcturus and Menkent have named planets.
-  await expect(page.locator('.flight-warp-button').first()).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator('.flight-warp-button', { hasText: 'New Greenland' })).toBeVisible();
+  // Close the map ('m') and press J — the engage message (AI.cpp:4934), then
+  // the autopilot maneuvers until IsReadyToJump and the ship enters hyperspace.
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+  await page.keyboard.press('j');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Menkent system.', { timeout: 15_000 });
 
-  // Warp — the flow jumps to Arcturus and lands on New Greenland.
-  await page.locator('.flight-warp-button', { hasText: 'New Greenland' }).click();
-  await expect(page.locator('.flight-jump-title')).toBeVisible({ timeout: 15_000 });
-  // The old screen fades out, then the destiny flight view replaces it.
+  // The system switch at the end of the 100 entry frames: the flight view
+  // rebuilds for Menkent.
   await expect(async () => {
-    const count = await page.locator('.flight-screen').count();
     const kicker = await page.locator('.flight-kicker').allTextContents();
-    if (count !== 1) throw new Error('transition in flight');
-    if (kicker[0] !== 'Arcturus — flight') throw new Error('not Arcturus yet');
-  }).toPass({ timeout: 30_000, intervals: [250] });
+    if (kicker[0] !== 'Menkent — flight') throw new Error('not Menkent yet');
+  }).toPass({ timeout: 60_000, intervals: [250] });
 
-  // The ship spawns at New Greenland, slow — Land it.
-  await expect(page.locator('.flight-button--land')).toBeEnabled({ timeout: 20_000 });
-  await page.locator('.flight-button--land').click();
-
-  // The planet menu shows New Greenland — the real spec from map planets.txt.
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.planet-menu-title')).toHaveText('New Greenland');
+  // The arrival: the ship exits hyperspace at the exit velocity — coasting.
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
 });

@@ -2,7 +2,7 @@
 
 Status: draft for iteration. Parity-first: this is the clean-slate list of everything
 BoundlessSky must implement to be the same game as Endless Sky v0.11.4 (see
-[DESIGN.md](DESIGN.md)). Nothing here is a new feature. No special or weird stuff —
+[DESIGN.md](DESIGN.md); the per-subsystem parity state lives in [PARITY.md](PARITY.md)). Nothing here is a new feature. No special or weird stuff —
 no 3D, no custom shaders beyond the reference's own special effects, no new artwork or
 content, no new gameplay.
 
@@ -39,7 +39,8 @@ BoundlessSky keeps the same shape, in TypeScript:
   top-level groups (`data/`, `text/`, `audio/`, `image/`, `shader/`, `orders/`,
   `ship/`, `missions/`, `dialog/`, `world/`, `flight/`, `ai/`, `economy/`, `game/`,
   `ui/`, `save/`, `plugins/`, `util/`, `app/`, `render/`).
-- Tests mirror `tests/unit/` + `tests/integration/` (ours, in TypeScript).
+- Tests mirror `tests/unit/` + `tests/integration/` (ours, in TypeScript); integration
+  mirroring starts at Milestone 3 (see §7).
 - Content (`data/`, `images/`, `sounds/`) stays in the read-only submodule, served as-is
   (see DESIGN.md §7–8).
 
@@ -89,16 +90,18 @@ where the player buys/selects the first ship.
 | 4 | `ConversationPanel`: the node flow, choice buttons, name prompt, scene display, log lines | `src/dialog/` | the default start conversation plays to completion (name prompt → "There are three ship models…") |
 | 5 | Start flow: `StartConditions` (load scenarios), `StartConditionsPanel` (list, descriptions, click/enter), `PilotProfile`, `PlayerInfo.New` | `src/game/`, `src/ui/` | the default start scenario is selectable and starts the player |
 | 6 | Ship selection: the start scenario's ships, or `ShipyardPanel` (list ships in the scenario's/planet's stock, buy one) | `src/game/`, `src/ui/`, `src/ship/` | the default start opens the shipyard (no ships) and a ship can be bought |
-| 6b | The first quest: the "Intro [0]" mission — the on-offer conversation, offer/accept conditions (`has "start: default"`, `"total ships" > "ships: Fighter" + "ships: Drone"`), accept → on-accept logs + `"Intro [0]: active"` condition, decline → `"Intro [0]: declined"`, and the quest-accepted splash | `src/game/`, `src/data/`, `src/ui/` | the default start, after buying the first ship, offers the quest; accept → quest-accepted splash, decline → menu |
+| 6b | The first quest: the "Intro [0]" mission — the on-offer conversation, offer/accept conditions (`has "start: default"`, `"total ships" > "ships: Fighter" + "ships: Drone"`), accept → on-accept logs + `"Intro [0]: active"` condition, decline → `"Intro [0]: declined"` | `src/game/`, `src/data/`, `src/ui/` | the default start, after buying the first ship, offers the quest from the planet menu; accept or decline both return to the planet menu (no splash — the reference opens no screen of its own at those points) |
 | 7 | Flight shell: `MainPanel` (a working game view — a starfield + camera + sprite drawing skeleton), the landing check, the auto-open of `PlanetPanel` | `src/game/`, `src/flight/`, `src/world/`, `src/ui/` | the player is at the start planet; the planet panel opens automatically |
 | 8 | Planet menu: `PlanetPanel` (description, landscape image, close back to the map) | `src/ui/`, `src/game/`, `src/data/` | the planet menu opens on the start planet (New Boston for the default start) with its landscape, its description (conditions evaluated against the live player) and the Shipyard button |
 
 Verification: parsing, dialogue, the shipyard, the first quest and the landing→planet-menu
 tail work end-to-end with the reference as baseline — the default start conversation plays,
-the landing splash opens the planet menu (landscape, description, Shipyard button — Depart
-back to the menu), the player buys a ship from the "Basic Ships" stock, the intro mission is
-offered (accept → quest-accepted splash; decline) and the player returns to the planet menu.
-Not yet: a real map/MainPanel (the landing splash stands in for it), outfits, takeoff.
+the planet menu opens the moment it ends (landscape, description, Shipyard button — Depart
+back to the flight view), the shipyard opens over it for a pilot with no ships, the player
+buys a ship from the "Basic Ships" stock (silently — the shipyard stays open), and leaving
+the shipyard offers the intro mission from the planet menu (accept or decline both return
+there). Not yet: the reference's full map panel (planet cards, orbit radar, star mode),
+outfit installation, fuel.
 
 ## 4. Milestones 2–4 — the rest (the parity list)
 
@@ -147,12 +150,16 @@ the optional full-3D mode. Classical gameplay loop stays intact.
 ## 7. Verification approach
 
 - Parity against the reference (v0.11.4): build the reference, compare behavior. The
-  reference's own `tests/` is the comparison baseline (unit + integration).
+  reference's own `tests/` is the comparison baseline (unit + integration). Integration
+  mirroring (the reference's `tests/integration/` scenario files) starts at Milestone 3,
+  when missions and combat exist to drive.
 - Milestone 1 is verified end-to-end with the default start scenario: the game boots, the
   start screen lists the scenarios, the default start plays its conversation, the player
-  buys a ship (the "Basic Ships" stock), the intro mission is offered, and the player
-  accepts (quest-accepted splash) or declines (menu). The corner HUD, Player Info, the
-  Outfitter and the flight view are committed on top of this (see docs/LIMITS.md).
+  buys a ship (the "Basic Ships" stock), the intro mission is offered from the planet menu,
+  and the player accepts or declines (both return to the planet menu). The corner HUD,
+  Player Info, the Outfitter and the flight view are committed on top of this (see
+  docs/LIMITS.md).
 - e2e (Playwright, `npx playwright test`) drives the accept and decline paths in a real
-  browser, including the planet-menu hop; the Vitest unit suite (`npx vitest run`, 183
-  tests) covers the parsers and state machines.
+  browser, including the planet-menu hop; the Vitest unit suite (`npx vitest run`) covers
+  the parsers and state machines. `npm run verify` runs typecheck + unit + e2e in one go —
+  it is the pre-commit gate.

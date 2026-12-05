@@ -22,17 +22,25 @@ are public domain or under permissive Creative Commons licenses.
 ## Status
 
 Milestone 1 (the start) is committed and verified: the loading/boot flow, the main menu, the
-scenario picker, the start conversation (scene, text, name prompt), the landing splash, the
-planet menu (landscape image, description with live conditions, the Shipyard/Outfitter/Player
-Info/Depart buttons), the shipyard (buy a ship from the planet's own stock) and the first
-quest (the "Intro [0]" mission: on-offer conversation, accept → quest-accepted splash, or
-decline). On top of it, the reference-screen tail is committed: the corner HUD (always-on
+scenario picker, the start conversation (scene, text, name prompt), the planet menu (landscape
+image, description with live conditions, the Shipyard/Outfitter/Player Info/Depart buttons —
+the shipyard opens over it at game start for a pilot with no ships), the shipyard (buy a ship
+from the planet's own stock; the purchase is silent) and the first quest (the "Intro [0]"
+mission: the planet menu offers its conversation once you own a ship; accept or decline).
+The flow follows the reference's (StartConditionsPanel::OnConversationEnd, PlanetPanel::Step);
+there are no landing or quest splashes — the reference opens no screen of its own at those
+points, and neither do we. On top of it, the reference-screen tail is committed: the corner HUD (always-on
 top-right), the Player Info panel (Player Info + Ship Info tabs) and the Outfitter (the
-planet's stock with thumbnails), and a simplified in-system flight view (momentum, max
-speed from the real ship data, brake-to-warp, land-over-the-planet, jump-neighbor warp —
-see [docs/LIMITS.md](docs/LIMITS.md) for the honest limits).
+planet's stock with thumbnails). The flight view now runs the reference's models: the full
+movement derivation chain (inertial mass, drag/acceleration/turn reductions and multipliers
+from the aggregated ship+outfit attributes), momentum, the reference's command model
+(click-to-target + LAND autopilot, Shift+S stop, jump autopilot with IsReadyToJump gates
+and the hyperspace entry/exit sequence), SetDate/CalculatePeriods placement of stars,
+planets, moons (offsets, explicit periods, multi-star masses) and animated asteroids/
+minables — see [docs/LIMITS.md](docs/LIMITS.md) for the honest limits and
+[docs/DESIGN.md](docs/DESIGN.md) §10 for the deviation log.
 
-World, routes, the real map/MainPanel and 3D are out of scope — see
+World routes, the real map/MainPanel and 3D are out of scope — see
 [docs/SCAFFOLD.md](docs/SCAFFOLD.md). Verified with the Vitest unit suite (`npx vitest run`)
 and the Playwright e2e suite (`npx playwright test`); the reference's own unit tests are
 ported to TypeScript.

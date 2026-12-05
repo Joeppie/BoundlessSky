@@ -4,77 +4,163 @@ Everything in this file is a known, deliberate shortfall of the current mileston
 rule: a limit is either **hidden, not faked** (a panel/button that doesn't exist) or
 **labeled** (a screen says so on screen). Nothing in the UI pretends to do something
 the code does not. Code comments at each site carry the same note — this doc is the
-index of them.
+index of them. The per-subsystem parity state (reference module → TS module → state →
+verifier) is indexed in [PARITY.md](PARITY.md).
 
 ## The flight view (Milestone 2 — in progress)
 
-The flight view is the reference's movement model, reverse-engineered from
-`endless-sky/source/Ship.cpp` (DoMovement, TurnRate, Acceleration, DragForce),
-`endless-sky/source/AI.cpp` (MoveTo, StoppingPoint, TurnToward, Stop) and
-`endless-sky/source/Body.cpp`. Plays at full speed — no time scaling —
-fixed 60 Hz engine steps, momentum, planets at their real orbital distances.
+The flight view runs the reference's movement, autopilot and jump models,
+reverse-engineered from `endless-sky/source/Ship.cpp` (DoMovement,
+DoInitializeMovement, DoHyperspaceLogic, DoLandingLogic, InertialMass,
+DragForce, Drag, TurnRate, Acceleration, MaxVelocity, CanLand,
+IsReadyToJump), `endless-sky/source/AI.cpp` (MoveTo, StoppingPoint,
+TurnToward, Stop, PrepareForHyperspace, the autopilot command model),
+`endless-sky/source/System.cpp` (CalculatePeriods, SetDate),
+`endless-sky/source/AsteroidField.cpp` and `Minable.cpp` (the field steps).
+Plays at full speed — no time scaling — fixed 60 Hz engine steps (the
+reference locks its game loop to 60 FPS), momentum, planets at their real
+orbital positions, animated asteroids.
 
 - **Fixed 60 Hz steps** — position integrates `velocity` per step
   (`position += velocity`), velocity in units/step (units/second = ×60).
 - **Angles are in degrees, clock orientation** (0 = up, clockwise positive),
   y down — matching the reference's Angle class.
-- **Turning** — applied before thrust, at the ship's real turn rate
-  (`turn / inertialMass`, degrees/step).
-- **Thrust** — accelerates along the facing direction at
-  `thrust / inertialMass` (units/step²). **Reverse** accelerates backward along
-  the facing direction at `reverseThrust / inertialMass` (the milestone ships
-  have no reverse thruster — a Reverse command is ignored, as in the
-  reference).
+- **The full movement derivation chain** — `InertialMass = Mass /
+  inertiaReduction`; `Acceleration = thrust / InertialMass ×
+  accelerationMult`; `TurnRate = turn / InertialMass × turnMult`;
+  `DragForce = (drag / dragReduction) / InertialMass`, clamped to 1;
+  `MaxVelocity = thrust / Drag()` where `Drag = min(drag/dragReduction,
+  InertialMass)`. All values come from the ship's **aggregated attributes**
+  (base attributes + installed outfits × count — the reference's
+  `Outfit::Add` model), so inertia-reduction / drag-reduction / acceleration-
+  multiplier / turn-multiplier outfits are honored.
+- **Not modeled: afterburner, crew scaling, energy/heat gating** — the
+  reference's `CrewAcceleration`/`CrewTurnRate` scale with the crew ratio (a
+  fully crewed ship: ratio 1 — the milestone's player ships always are);
+  `NeedsEnergy()` drift-stop and the thrust/turn resource costs need the
+  resource model (Milestone 3+); afterburner thrust likewise.
+- **Turning** — applied before thrust, at the ship's real turn rate.
+- **Thrust** — accelerates along the facing direction. **Reverse**
+  accelerates backward along the facing direction (the milestone ships have no
+  reverse thruster — a Reverse command is ignored, as in the reference).
 - **Drag is applied ONLY while thrusting/reversing**:
   `dragAcceleration = acceleration − velocity × dragForce × accelerationMult`,
-  where `dragForce = min(drag / inertialMass, 1)`. The net acceleration is
   scaled by `0.5 × (1 + dot(thrust̂, draĝ))` so drag cannot push the ship
   into a direction it did not aim for. **No drag while coasting** — the ship
   keeps its momentum forever, exactly like the reference.
-- **STOP command** — the Full-Stop fudge from the reference
-  (`dragAcceleration = −vNormal × facing` when the net acceleration is opposite
-  the velocity's normal component and large enough) — applied to stop-orders.
-- **Autopilot** (MOVE_TO / landing) — right-click sets a move target (radius 10,
-  slow 0.1, the reference's MOVE_TO order); clicking a planet drives the ship
-  there (radius = planet radius, slow 1.0, the reference's MoveToPlanet) and
-  the reference's auto-LAND engages once the ship is slow and inside the
-  planet radius (`CanLand()`: speed < 1.0 units/step within the planet's
-  sprite radius). Direct keyboard input (W/Up, S/Down, A/D) overrides the
-  autopilot. The 20-unit stop-zone boundary is the reference's — inside it the
-  autopilot gives up moving and starts the Stop order (turn around + thrust,
-  or reverse if that is faster).
-- **Landing is auto-engaged** — the reference LANDS the ship once it can
-  land on the targeted planet; the milestone does the same (the landing flow
-  returns to the planet menu).
+- **The command model is the reference's** (Engine.cpp key handling +
+  AI.cpp's autopilot): W/Up thrust, S/Down reverse, A/D turn; **Shift+S** is
+  the STOP command (the reference's shift+BACK) — the reference's Stop order
+  runs until the ship is stopped (turn around + thrust, or reverse if that is
+  faster), with the Full-Stop fudge; **clicking a planet targets it** (the
+  reference's orbit-view click sets the flagship's target stellar); clicking
+  the targeted planet again, or **L**, issues the LAND command — the landing
+  autopilot (`MoveToPlanet`: radius = planet radius, slow 1.0) and the
+  landing engages the moment `CanLand()` is true (speed < 1.0 units/step
+  within the planet's sprite radius). **Any manual thrust/turn key cancels
+  the autopilot** (the reference's `ShouldCancelAutopilot`) — the target
+  stays. Not modeled: AUTOSTEER (auto-turn toward the target) and the
+  map-panel travel-destination flow (the reference sets travel destinations
+  from the star map; here the orbit-view click sets the target directly).
+- **Landing animation** — the reference eases the ship toward the planet
+  center (`.97 × position + .03 × target` per step) while the view zooms in
+  by `landingSpeed` (the "landing speed" attribute, default 0.02) per step.
+  The milestone eases the ship the same way and scales the ship sprite down
+  (the view-zoom approximation), then opens the planet menu.
+- **Jumping** — picking a warp destination sets the jump target (the
+  reference's target system + target planet) and engages the jump autopilot:
+  the reference's `PrepareForHyperspace` maneuvers the ship — out of the
+  system's departure distance (the systems.txt `departure` line), slow to at
+  or below the hyperdrive's jump speed, facing the target system (with the
+  scram-drive deviation check when a Scram Drive is installed) — and the jump
+  starts the moment `IsReadyToJump()` is true. J, Space or the Jump button
+  issues the command; with no target it opens the destination picker. Command
+  failures post the reference's messages (`data/_ui/messages.txt`: "You do not
+  have a hyperdrive installed.", "You cannot jump while landing.") with the
+  FAILURE sound, and engaging the autopilot posts "Engaging autopilot to jump
+  to the X system." (`AI.cpp:4934`).
+- **Not modeled: jump fuel cost** — `IsReadyToJump`'s fuel check needs the
+  fuel model (Milestone 4). Jump-neighbor systems are real (map systems.txt
+  links); systems with no named planet are disabled rows.
+- **Hyperspace sequence** — the reference's `DoHyperspaceLogic`: 100 steps of
+  entry (the ship keeps its velocity), the system switch (the in-game date
+  advances +1 day — `EnterSystem` → `AdvanceDate`), then the exit: the ship
+  appears 11000 units from the target planet (`HYPER_C²/2 × HYPER_A +
+  HYPER_D`), on the side opposite its facing, and decelerates to the exit
+  velocity — `max(HYPER_A, MaxVelocity)`, lowered to the speed at which it can
+  still stop within 1000 units (the reference's altV root). The hyperspace
+  effects are the reference's: while the ship is in hyperspace the starfield
+  stretches into streaks along the direction of travel, intensity following the
+  hyperspace percentage (`Engine.cpp:1165-1176` + `shader/StarField.cpp:186-231`),
+  and the departure sound (`sounds/hyperdrive.wav`) plays the moment the ship
+  begins entering hyperspace (`Engine.cpp:1801-1820`; the flagship plays no
+  arrival sound). The reference's one-shot white arrival flash is behind a
+  preference that defaults off, so it is not modeled.
+- **The in-game date advances** +1 day on game start and on every system
+  entry (the reference's `Engine::Place`/`EnterSystem` → `AdvanceDate`). The
+  reference also runs daily events and the daily economy on each advance —
+  not modeled (Milestone 4).
+- **Planets, moons and stars are placed by the reference's
+  `CalculatePeriods`/`SetDate`** — explicit `period` lines honored; the
+  binary-orbit `offset` added to the angle; multi-star systems sum every
+  star's mass (and star distance) for the periods; distance-0 objects stay at
+  the system center; moons orbit their parent at the parent's mass. The
+  result is static for the life of a system visit — which matches the
+  reference: the date only changes on system entry, so planets do not move
+  within one visit.
+- **Asteroids and minables animate** — every engine step runs the reference's
+  field step (`AsteroidField::Step` / `Minable::Move`): regular asteroids
+  drift on their velocity and spin (velocity = random heading × Random ×
+  energy, spin = Random(energy) − Random(energy) degrees/step) and wrap at
+  the field's 4096-unit periodicity; minables advance along their ellipses
+  (theta += angularMomentum / radius², radius from the ellipse equation).
+  Placement is seeded and deterministic; the reference's own RNG stream
+  differs, so the exact scatter differs while the distribution and math are
+  the reference's.
+- **No asteroid-field tiling** — the reference wraps the regular asteroid
+  field by 4096 and tiles it across the whole world; the milestone places
+  them in a centered square (the ship flies in a bounded region, so the same
+  scatter reads). The field's counts, sprites, energies and placement math
+  are all real data; only the wrap tiling is skipped.
+- **Moons render but are scenery** — they sit on their planets at the parent's
+  mass, positioned in the view, but are never landable (the reference does not
+  treat them as landable either).
+- **Landing radius** — half the sprite's smaller dimension, the reference's
+  `StellarObject::Radius` (stars are capped at 80 there; stars are not
+  landable here).
+- **No accessibility/politics checks on landing** — the reference's
+  `Planet::CanLand` also checks accessibility, politics, bribes and the
+  government's landing rules; those need the government/politics model
+  (Milestone 4). Every named planet with a loadable spec is landable here.
 - **No cloaking** — the reference has cloaking (cloak speed / disruption); the
   milestone does not.
-- **No jump range / fuel cost / heat cost** — warp uses only the
-  hyperdrive jump-speed gate (below). Jump-neighbor systems are real
-  (map systems.txt links); Systems with no named planet are disabled rows.
-- **Planets do not orbit** — they sit at their file's distance at angle 0
-  (straight up from the system center), with faint target rings at the real
-  orbital distances. The reference re-positions planets each day
-  (speed = 360/period, angle = now*speed + offset); this milestone does not
-  model the date or orbits, and the angle is pinned, documented at
-  `src/ui/FlightScreen.ts`.
-- **No full map model** — the flight view renders the system with the star
-  and planets at their real positions, the camera centered on the ship, and
-  a static starfield. The reference's full map (its star/system map, radar,
-  minimap, routes) is not modeled.
-- **No 3D glyphs** — the planets and star are drawn as their reference sprites
-  (natural size), the ship as its reference sprite.
-- **Warp requires the ship to travel at or below the installed hyperdrive's
-  jump speed** (the reference's `IsReadyToJump` — the Shuttle's hyperdrive sets
-  0.2 units/step = 12 u/s). The button says so when disabled
-  ("No hyperdrive installed" / "Slow below the hyperdrive jump speed to warp").
+- **No full map model** — the flight view renders the system's real contents:
+  the stars, all named and unnamed planets (with their SetDate positions),
+  the moons (scenery), the belt ring, the animated regular asteroids and
+  minables, a static decorative starfield, the target ring, the camera
+  centered on the ship, and the ship. The reference's full map (star/system
+  map, radar, minimap, routes, side panel) is not modeled.
+- **No NPC ships, no combat** — the reference simulates the whole system
+  (NPCs, fleets, projectiles, hazards); the milestone simulates the player's
+  ship and the asteroid field.
+- **No 3D glyphs** — the planets, stars and the ship are drawn as their
+  reference sprites, at the reference's drawn size (half the sprite's natural
+  pixels at the default view zoom — `Drawable.h`: "a zoom of 1 means the
+  sprite should be drawn at half size"; one sprite pixel is two world units,
+  so the drawn disc matches the landing radius).
+- **No day/night shading on planets** — the reference shades a planet's far
+  side from the star (terminator + atmosphere rim); the milestone draws the
+  sprite flat.
 - **Takeoff launches the ship at 1 unit/step in a random heading** (the
   reference's `Engine::Place`: random offset within the planet's radius +
   `velocity = angle.Unit()`). The player takes over from there.
-- **Warp arrivals spawn the ship stopped at the destination planet** — the
-  milestone does not model the hyperspace animation (instant jump + a 1s
-  overlay), so the arrival is a parked ship, not a hyperspace-exit decel.
 - **Warp destinations** are the system's real jump-neighbor systems with a
-  named, loadable planet, exactly as the milestone had it.
+  named, loadable planet. The arrival targets the chosen planet (the reference
+  falls back to the first planet with a spaceport — services are not modeled;
+  with none found, the system center).
+- **The flight view renders in SVG DOM**, not the Three.js canvas the design
+  document settled on (DESIGN.md §11) — a recorded deviation (DESIGN.md §10);
+  the canvas migration remains open.
 
 ## The corner HUD
 
@@ -88,8 +174,9 @@ fixed 60 Hz engine steps, momentum, planets at their real orbital distances.
 - **Untracked stats are footnoted, never invented** — cargo is not tracked, combat/
   fleet ratings do not exist. The Ship Info tab shows the reference's stat table
   (model, cost, shields, hull, mass, movement, free capacities, energy/heat) computed
-  from the real ship and its installed outfits (`src/game/ShipInfo.ts`). Numbers match
-  the reference's Star Barge display to ~2nd decimal.
+  from the real ship and its installed outfits (`src/game/ShipInfo.ts`), with the
+  reference's inertia reduction and acceleration/turn multipliers applied to the
+  movement display. Numbers match the reference's Star Barge display to ~2nd decimal.
 - **No outfit installation** — outfits are resolved against the real outfit catalog
   and shown grouped by category, but there is no Buy/Install button (not modeled yet).
 - **No damage, no resources** — same as the corner HUD.
@@ -118,40 +205,87 @@ fixed 60 Hz engine steps, momentum, planets at their real orbital distances.
   outfits column because the milestone ship comes with a fixed set; the install
   mechanics (slot, mass, outfit-space checks) are not modeled.
 - **No cargo, no ammo, no weapons** in the milestone ship — the physics model uses
-  only thrust, drag, turn, and mass.
+  the aggregated movement attributes (thrust, reverse thrust, turn, drag and the
+  reduction/multiplier attributes) and mass.
 
 ## The start flow
 
-- **Start flow is Milestone 1 only** — the new-pilot start (the default scenario →
-  conversation → landing splash → planet menu → shipyard → first quest) is the
-  only flow. No scenario loading beyond the default; no other start conditions.
+- **Start flow is Milestone 1-2 only** — the new-pilot start (the default scenario →
+  conversation → planet menu, with the shipyard opening over it when the pilot
+  owns no ship → buy → the planet menu offers the intro mission conversation →
+  Depart) is the only flow, following the reference's sequence
+  (`StartConditionsPanel.cpp:255-277`, `PlanetPanel.cpp:186-198`). No scenario
+  loading beyond the default; no other start conditions. There is no landing or
+  quest splash: the reference opens no screen of its own at those points, and
+  neither do we.
 - **A single mission (Intro [0]) is offered** — the intro mission accept/decline
   path is the only mission; no other missions, no mission history.
+
+## Content coverage — human faction, and what that means
+
+- **Shops, ships and outfits come from the human faction files** — `ShipyardData` and
+  `OutfitterData` load `data/human/{sales,ships,outfits,weapons,engines,power}.txt`. The
+  reference resolves shops through a whole-tree registry (`UniverseObjects.cpp` lists every
+  `data/*.txt`); a content registry is the parity path. Until then, landing on a
+  non-human planet queries the human sales files: its named shops resolve or the screen
+  shows its error state — never a silent empty list.
+- **Gamerules are the pinned defaults** — `DEFAULT_GAMERULES` in `PilotProfile.ts` matches
+  `data/gamerules.txt` at the pin; the file is never loaded, so a pin bump changing a
+  gamerule drifts silently until this loader exists.
+- **UI strings are copied, not loaded** — the reference's messages/tooltips/help live in
+  `data/_ui/*.txt`; the strings we show are verbatim copies at the pin (e.g. the route
+  errors, the engage message). Nothing loads those files, so drift on a pin bump is
+  invisible until a loader exists.
+- **The dialogue text pipeline is node-grammar only** — `Conversation.ts` parses the
+  reference's node set and conditions, but there is no Dictionary/Phrase/personality/
+  substitutions pipeline (`dialog phrases.txt`, `substitutions.txt`), so dialogue that
+  depends on those reads plain in this milestone.
+- **Ship stats are base-ship stats** — `variants.txt` is never loaded; a ship the
+  reference would show with a government variant shows base stats here. Ship naming
+  (`names.txt`) is likewise absent: a blank name falls back to the model name.
+- **The outfitter category order loads from `categories.txt`** (the pinned fallback list
+  stands in only if the fetch fails); ship categories are read from the ships' own
+  `attributes` blocks.
 
 ## Corner HUD / menu / screens not implemented
 
 - **No menu-level tabs** beyond the ones wired in the Milestone 1 tail.
 - **No save/load** — the game does not persist anything across reloads.
-- **No minimap / global map / routes** — no global map; no route planning.
+- **The star map is the milestone's map** — `m` opens it over the flight view: it charts
+  the systems the pilot has seen (`PlayerInfo::Visit` marks a system and everything within
+  the neighbor distance seen), links draw only between two seen systems with at least one
+  visited end, a click plots the course over hyperlane links under the reference's
+  knowledge gate (`DistanceMap::CheckLink` reduced to hyperdrives: fewest hops), the travel
+  plan chains through arrivals, and the four route-error strings are the reference's
+  verbatim. Not modeled: planet cards / orbit radar / trade prices, the star-icon mode,
+  Find, shift+click plan appending, fuel-weighted routing (fuel is not modeled), fog of
+  war, and the reference's zoom-scaled rings (ours draw at a fixed screen size). The
+  beyond-patir systems (`data/map beyond patir.txt`, 9 systems with unquoted names) are
+  not in the universe index.
 - **No sound engine for the reference's full sound set** — the milestone uses the
-  small ambient set (a few UI sounds), not the reference's full audio.
+  reference's UI sounds plus the three it plays in the flows modeled here:
+  `hyperdrive.wav` on jump entry, `landing.wav` on touchdown, `takeoff.wav` on
+  Depart (Engine.cpp:1801-1820, PlayerInfo.cpp:1730/1889), not the reference's
+  full audio (weapons, engines, ambient, music).
 
 ## Not a bug — deliberate view choices
 
-- **The warp picker jumps to any named planet in the destination system** — the
-  picker offers one row per named planet of the destination system (the milestone's
-  jump model does not pick a specific orbital position, so any named planet can be
-  the destination).
+- **The jump picker offers one row per named planet of each destination system** —
+  the picked planet becomes the jump target and the hyperspace arrival point; the
+  milestone's jump model does not pick a specific orbital position otherwise.
 
 ## Where the code keeps the same notes
 
 The same honesty rules are in the code, next to the code:
 
 - `src/ui/CornerHud.ts` — rings honest 100%; no fuel/energy/heat bars.
-- `src/ui/FlightScreen.ts` — camera-on-ship view, autopilot, auto-LAND, warp gates.
-- `src/game/FlightSim.ts` — the reference's physics formulas, the STOP fudge,
-  the autopilot (MoveTo/StoppingPoint/TurnToward).
+- `src/ui/FlightScreen.ts` — camera-on-ship view, the reference's command model
+  (target/LAND/STOP/JUMP), the landing and hyperspace sequences, warp gates.
+- `src/game/FlightSim.ts` — the reference's physics derivation chain, the STOP fudge,
+  MoveTo/StoppingPoint/TurnToward/Stop, IsReadyToJump, PrepareForHyperspace, the
+  hyperspace constants.
+- `src/game/SystemScene.ts` — the reference's CalculatePeriods/SetDate placement and
+  the asteroid/minable field steps.
 - `src/ui/OutfitterScreen.ts` — browsing only; no install button.
 - `src/ui/PlayerInfoScreen.ts` — untracked stats footnoted; no install button.
 - `src/ui/PlanetMenuScreen.ts` — unimplemented panels hidden.
-- `src/ui/CornerHud.ts`, `src/ui/FlightScreen.ts` — jump-range/fuel costs not modeled.

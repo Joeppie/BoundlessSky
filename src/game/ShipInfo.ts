@@ -7,10 +7,49 @@
 
 import type { Ship } from './Ship.ts';
 import type { Outfit } from './Outfit.ts';
+import type { PhysicsInputs } from './FlightSim.ts';
 
 export interface InstalledOutfit {
   outfit: Outfit;
   count: number;
+}
+
+// The ship's aggregated attributes — the reference's model (Ship.cpp: the
+// ship's base attributes plus every installed outfit's attributes × count,
+// Outfit::Add). Every numeric attribute sums: "thrust", "drag", "turn",
+// "reverse thrust", and the movement modifiers "inertia reduction",
+// "drag reduction", "acceleration multiplier", "turn multiplier".
+export function aggregateShipAttributes(ship: Ship, installed: InstalledOutfit[]): Map<string, number> {
+  const aggregated = new Map<string, number>(Object.entries(ship.attributes ?? {}));
+  for (const { outfit, count } of installed) {
+    for (const [key, value] of Object.entries(outfit.attributes)) {
+      aggregated.set(key, (aggregated.get(key) ?? 0) + value * count);
+    }
+  }
+  return aggregated;
+}
+
+// The movement inputs for FlightSim's makeShipPhysics, derived from the
+// aggregated attributes the same way the reference's ShipAttributeCache
+// (ship/ShipAttributeCache.cpp Misc) derives them: the reductions and
+// multipliers are 1 + the summed attribute.
+export function physicsInputs(ship: Ship, installed: InstalledOutfit[]): PhysicsInputs {
+  const aggregated = aggregateShipAttributes(ship, installed);
+  const get = (key: string) => aggregated.get(key) ?? 0;
+  return {
+    // The reference's Mass() is carriedMass + cargo + the aggregated "mass"
+    // attribute; no cargo is modeled here, so the aggregated mass is the
+    // empty mass (falling back to the named field for hand-built ships).
+    emptyMass: get('mass') || ship.mass,
+    drag: get('drag') || ship.drag,
+    thrust: get('thrust'),
+    reverseThrust: get('reverse thrust'),
+    turn: get('turn'),
+    accelerationMult: 1 + get('acceleration multiplier'),
+    turnMult: 1 + get('turn multiplier'),
+    inertiaReduction: 1 + get('inertia reduction'),
+    dragReduction: 1 + get('drag reduction'),
+  };
 }
 
 export interface ShipInfo {
@@ -31,16 +70,28 @@ export interface ShipInfo {
   emptyMass: number;                // base mass + installed outfit masses (no cargo)
   fullMass: number;                 // empty mass + base cargo space
   hasCargoSpace: boolean;
-  // Movement (full − no cargo).
+  // Movement (full − no cargo). All values are derived from the aggregated
+  // attributes; the display applies the reference's inertia reduction and
+  // acceleration/turn multipliers.
   thrust: number;
+  reverseThrust: number;
   turn: number;
   drag: number;
   heatDissipation: number;
   maxSpeed: number;
-  accelerationFull: number;         // 3600 × thrust / fullMass
-  accelerationEmpty: number;        // 3600 × thrust / emptyMass
-  turnFull: number;                 // 60 × turn / fullMass
-  turnEmpty: number;                // 60 × turn / emptyMass
+  accelerationFull: number;         // 3600 × thrust × accelMult / fullMass
+  accelerationEmpty: number;        // 3600 × thrust × accelMult / emptyMass
+  turnFull: number;                 // 60 × turn × turnMult / fullMass
+  turnEmpty: number;                // 60 × turn × turnMult / emptyMass
+  accelerationMult: number;
+  turnMult: number;
+  inertiaReduction: number;
+  dragReduction: number;
+  // The landing zoom rate (DoLandingLogic: "landing speed" or 0.02).
+  landingSpeed: number;
+  // The physics inputs for FlightSim.makeShipPhysics (the same aggregated
+  // derivation, unreduced — the reduction is applied inside the physics).
+  physics: PhysicsInputs;
   // Space free.
   outfitSpace: number;              // base − used (negative = consumed)
   weaponCapacity: number;
@@ -127,26 +178,45 @@ function groupOutfits(outfits: InstalledOutfit[]): { category: string; entries: 
 }
 
 // Build the full ship stats. `ship` is the ship model; `installed` is the
-// resolved outfit list (from resolveInstalledOutfits).
+// resolved outfit list (from resolveInstalledOutfits). Every movement and
+// capacity number is derived from the ship's AGGREGATED attributes (base +
+// installed outfits × count), and the movement display applies the reference's
+// inertia reduction, acceleration multiplier and turn multiplier
+// (ShipInfoDisplay.cpp).
 export function computeShipInfo(ship: Ship, installed: InstalledOutfit[]): ShipInfo {
-  const baseMass = ship.mass;
-  const outfitMass = installed.reduce((sum, { outfit, count }) => sum + (outfit.attributes['mass'] ?? 0) * count, 0);
-  const emptyMass = baseMass + outfitMass;
-  const fullMass = emptyMass + ship.cargoSpace;
+  const aggregated = aggregateShipAttributes(ship, installed);
+  const ag = (key: string) => aggregated.get(key) ?? 0;
 
-  const thrust = sum(installed, 'thrust');
-  const turn = sum(installed, 'turn');
+  // Mass — the reference divides every mass by the inertia reduction before
+  // displaying it (ShipInfoDisplay.cpp: "Movement stats are influenced by
+  // inertia reduction").
+  const inertiaReduction = 1 + ag('inertia reduction');
+  const emptyMass = (ag('mass') || ship.mass) / inertiaReduction;
+  const fullMass = emptyMass + ship.cargoSpace / inertiaReduction;
+
+  const thrust = ag('thrust');
+  const turn = ag('turn');
+  const reverseThrust = ag('reverse thrust');
+  const drag = ag('drag') || ship.drag;
+  const accelerationMult = 1 + ag('acceleration multiplier');
+  const turnMult = 1 + ag('turn multiplier');
   const shieldGeneration = sum(installed, 'shield generation');
   const shieldEnergy = sum(installed, 'shield energy');
   const hullRepair = sum(installed, 'hull repair rate');
   const shieldEnergyPerSec = 60 * shieldEnergy;
 
-  // Movement — the reference's full vs empty range.
-  const maxSpeed = thrust > 0 ? (60 * thrust) / ship.drag : 0;
-  const accelerationFull = thrust > 0 && fullMass > 0 ? (3600 * thrust) / fullMass : 0;
-  const accelerationEmpty = thrust > 0 && emptyMass > 0 ? (3600 * thrust) / emptyMass : 0;
-  const turnFull = turn > 0 && fullMass > 0 ? (60 * turn) / fullMass : 0;
-  const turnEmpty = turn > 0 && emptyMass > 0 ? (60 * turn) / emptyMass : 0;
+  // Movement — the reference's full vs empty range, with the acceleration
+  // multiplier and turn multiplier applied (ShipInfoDisplay.cpp).
+  const maxSpeed = thrust > 0 ? (60 * thrust) / drag : 0;
+  const accelerationFull = thrust > 0 && fullMass > 0 ? (3600 * thrust * accelerationMult) / fullMass : 0;
+  const accelerationEmpty = thrust > 0 && emptyMass > 0 ? (3600 * thrust * accelerationMult) / emptyMass : 0;
+  const turnFull = turn > 0 && fullMass > 0 ? (60 * turn * turnMult) / fullMass : 0;
+  const turnEmpty = turn > 0 && emptyMass > 0 ? (60 * turn * turnMult) / emptyMass : 0;
+
+  // The landing zoom rate — the reference's DoLandingLogic: the "landing
+  // speed" attribute when positive, otherwise 0.02.
+  const landingSpeedValue = ag('landing speed');
+  const landingSpeed = landingSpeedValue > 0 ? landingSpeedValue : 0.02;
 
   // Capacities — base attributes plus installed outfit values (the outfit's
   // own values are negative and subtract from the base).
@@ -215,14 +285,21 @@ export function computeShipInfo(ship: Ship, installed: InstalledOutfit[]): ShipI
     fullMass,
     hasCargoSpace: ship.cargoSpace > 0,
     thrust,
+    reverseThrust,
     turn,
-    drag: ship.drag,
+    drag,
     heatDissipation: ship.heatDissipation,
     maxSpeed,
     accelerationFull,
     accelerationEmpty,
     turnFull,
     turnEmpty,
+    accelerationMult,
+    turnMult,
+    inertiaReduction,
+    dragReduction: 1 + ag('drag reduction'),
+    landingSpeed,
+    physics: physicsInputs(ship, installed),
     outfitSpace,
     weaponCapacity,
     engineCapacity,

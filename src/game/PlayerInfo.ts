@@ -37,6 +37,18 @@ export class PlayerInfo {
   startData: StartConditions | null = null;
   ships: OwnedShip[] = [];
   acceptedMissions: Mission[] = [];
+  // The systems the pilot has visited (PlayerInfo::visitedSystems): contents
+  // known — planets, government, names (the reference's CanView).
+  visitedSystems = new Set<string>();
+  // The systems the pilot has seen (PlayerInfo::seen): on the star map, but
+  // contents unknown. PlayerInfo::Visit marks a system visited and everything
+  // within the neighbor distance seen.
+  seenSystems = new Set<string>();
+  // The travel plan — the reference's PlayerInfo::TravelPlan, in the
+  // reference's order: front() = the final destination, back() = the next
+  // system to jump to (AI.cpp:4487 targets the back; PopTravel pops it on
+  // arrival, which is what makes multi-jump autopilot chain).
+  travelPlan: string[] = [];
 
   // Create a new player from a start scenario and a pilot.
   new(start: StartConditions, pilot: PilotProfile): void {
@@ -77,10 +89,83 @@ export class PlayerInfo {
     this.startData = null;
     this.ships = [];
     this.acceptedMissions = [];
+    this.visitedSystems = new Set();
+    this.seenSystems = new Set();
+    this.travelPlan = [];
+  }
+
+  // --- travel ----------------------------------------------------------------
+
+  // Mark a system visited and seen (the reference's PlayerInfo::Visit marks
+  // the system and its neighbors seen; the neighbors are the caller's job —
+  // the universe layer supplies them).
+  visitSystem(name: string): void {
+    if (name) {
+      this.visitedSystems.add(name);
+      this.seenSystems.add(name);
+    }
+  }
+
+  // Mark a system seen without visiting it (Visit's neighbor marking).
+  markSeen(name: string): void {
+    if (name) this.seenSystems.add(name);
+  }
+
+  hasSeen(name: string): boolean {
+    return this.seenSystems.has(name);
+  }
+
+  hasVisited(name: string): boolean {
+    return this.visitedSystems.has(name);
+  }
+
+  // The reference's CanView: visited systems (or the current one) show their
+  // contents; KnowsName reduces to it (mission destinations not modeled).
+  canView(name: string): boolean {
+    return this.visitedSystems.has(name) || name === this.systemName;
+  }
+
+  knowsName(name: string): boolean {
+    return this.canView(name);
+  }
+
+  // Plot / clear the travel plan (reference order: front = destination,
+  // back = next hop).
+  setTravelPlan(plan: string[]): void {
+    this.travelPlan = [...plan];
+  }
+
+  clearTravelPlan(): void {
+    this.travelPlan = [];
+  }
+
+  hasTravelPlan(): boolean {
+    return this.travelPlan.length > 0;
+  }
+
+  // The next system to jump to — the plan's back (AI.cpp:4487).
+  travelPlanNext(): string | null {
+    return this.travelPlan.length > 0 ? this.travelPlan[this.travelPlan.length - 1] : null;
+  }
+
+  // The reference's PopTravel, called when the player enters the system that
+  // is their current hyperspace target: pops the back hop.
+  popTravel(): string | null {
+    return this.travelPlan.pop() ?? null;
   }
 
   isLoaded(): boolean {
     return this.pilot !== null;
+  }
+
+  // --- date -----------------------------------------------------------------
+
+  // Advance the in-game date — the reference's PlayerInfo::AdvanceDate,
+  // called by Engine::EnterSystem() every time the player enters a system
+  // (game start and every hyperspace arrival). The reference also runs the
+  // daily events/economy on each advance; those are Milestone 4 (LIMITS.md).
+  advanceDate(amount = 1): void {
+    this.date?.advance(amount);
   }
 
   // --- logbook ------------------------------------------------------------

@@ -1,0 +1,462 @@
+// The star map — the reference's MapPanel/MapDetailPanel, reduced to this
+// milestone's model (endless-sky/source/MapPanel.cpp, MapDetailPanel.cpp):
+//   - it charts the systems the pilot has SEEN (PlayerInfo::seen), rings for
+//     visited systems and dim rings for seen-but-unvisited ones, and links only
+//     between two seen systems with at least one visited end (the link cache
+//     filter, MapPanel.cpp:1361-1378) — unknown links are absent, never dotted;
+//   - names show only for systems the pilot knows (KnowsName);
+//   - a plain click on a system plots the course (onPlot → the reference's
+//     MapPanel::Select → distance.Plan); a click on the current system clears
+//     the plan; ctrl+click selects without plotting;
+//   - the travel plan is drawn as a highlighted chain in the reference's order
+//     (the back is the next hop), yellow, blue for the segment being jumped;
+//   - the route-error label shows the reference's four strings verbatim
+//     (MapPanel.cpp:733-736) with the reference's precedence;
+//   - 'm' / Escape / 'd' close it; +/- (and the wheel) zoom, drag pans — the
+//     reference's zoom ladder is 1.5^steps clamped to ±2.
+// Not modeled (docs/LIMITS.md): planet cards / orbit radar / trade prices, the
+// star-icon mode, Find, shift+click plan appending, fuel-weighted routing and
+// fog of war; rings draw at a fixed screen size rather than scaling with zoom.
+
+import type { Audio } from '../audio/Audio';
+import type { PlayerInfo } from '../game/PlayerInfo';
+import { planRoute, type UniverseEntry } from '../data/UniverseData';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// The reference's ring sizes (MapPanel.cpp:196-197: OUTER 6, INNER 3.5 map
+// units) and link geometry (LINK_WIDTH 1.2, LINK_OFFSET 7, plan width 1.6).
+const RING_OUTER = 6;
+const RING_INNER = 3.5;
+const LINK_WIDTH = 1.2;
+const PLAN_WIDTH = 1.6;
+// The reference's zoom ladder: Zoom() = pow(1.5, anim), anim clamped ±2.
+const ZOOM_MIN = Math.pow(1.5, -2);
+const ZOOM_MAX = Math.pow(1.5, 2);
+
+
+// The reference's map colors (data/_ui/interfaces.txt:200-210).
+const LINK_COLOR = 'rgba(153, 153, 153, 0.6)';
+const PLAN_COLOR = 'rgb(128, 102, 0)';
+const PLAN_JUMPING_COLOR = 'rgb(0, 26, 140)';
+const NAME_COLOR = 'rgba(153, 153, 153, 0.6)';
+const NAME_COLOR_DIM = 'rgba(153, 153, 153, 0.3)';
+const VISITED_FILL = '#7fd4ff';
+const UNSEEN_FILL = '#151515';
+const UNSEEN_STROKE = 'rgba(150, 150, 150, 0.45)';
+
+export interface MapScreenOptions {
+  audio: Audio;
+  player: PlayerInfo;
+  universe: Map<string, UniverseEntry>;
+  // Plot a course to a system (the reference's MapPanel::Select →
+  // distance.Plan): resolves with the route-error string to show, or null.
+  onPlot: (systemName: string) => Promise<{ error: string | null }>;
+  // Whether the flagship has any drive — the route-error precedence's second
+  // rung (MapPanel.cpp:733-746). Resolved once and cached.
+  checkDrive: () => Promise<boolean>;
+  onClose: () => void;
+}
+
+export class MapScreen {
+  readonly element: HTMLElement;
+  private audio: Audio;
+  private player: PlayerInfo;
+  private universe: Map<string, UniverseEntry>;
+  private onPlot: (systemName: string) => Promise<{ error: string | null }>;
+  private checkDrive: () => Promise<boolean>;
+  private onClose: () => void;
+
+  private svg: SVGSVGElement | null = null;
+  private bannerEl: HTMLElement | null = null;
+  private errorEl: HTMLElement | null = null;
+
+  private selected = '';
+  private routeError: string | null = null;
+  private hasDrive: boolean | null = null;
+
+  // The view: map-space center + zoom (the reference's center/Zoom()).
+  private centerX = 0;
+  private centerY = 0;
+  private zoom = 1;
+  private fitScale = 1;
+  private width = 0;
+  private height = 0;
+
+  private destroyed = false;
+  private dragging: { x: number; y: number; moved: boolean } | null = null;
+  private mouseUpHandler = () => { this.dragging = null; };
+
+  constructor(options: MapScreenOptions) {
+    this.audio = options.audio;
+    this.player = options.player;
+    this.universe = options.universe;
+    this.onPlot = options.onPlot;
+    this.checkDrive = options.checkDrive;
+    this.onClose = options.onClose;
+    this.selected = this.player.systemName;
+
+    this.element = document.createElement('div');
+    this.element.className = 'map-overlay';
+
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'map-banner';
+    this.errorEl = document.createElement('div');
+    this.errorEl.className = 'map-route-error';
+
+    const buttons = document.createElement('div');
+    buttons.className = 'map-buttons';
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'map-button';
+    done.innerHTML = '<span class="menu-key">D</span> Done';
+    done.addEventListener('mouseenter', () => this.audio.play('soft'));
+    done.addEventListener('click', () => { this.audio.play('normal'); this.onClose(); });
+    const zoomIn = document.createElement('button');
+    zoomIn.type = 'button';
+    zoomIn.className = 'map-button';
+    zoomIn.textContent = '+';
+    zoomIn.addEventListener('mouseenter', () => this.audio.play('soft'));
+    zoomIn.addEventListener('click', () => this.zoomBy(1.5));
+    const zoomOut = document.createElement('button');
+    zoomOut.type = 'button';
+    zoomOut.className = 'map-button';
+    zoomOut.textContent = '−';
+    zoomOut.addEventListener('mouseenter', () => this.audio.play('soft'));
+    zoomOut.addEventListener('click', () => this.zoomBy(1 / 1.5));
+    buttons.append(done, zoomIn, zoomOut);
+
+    this.element.append(this.bannerEl, this.errorEl, buttons);
+
+    this.checkDrive().then((has) => {
+      this.hasDrive = has;
+      if (!this.destroyed) this.refreshError();
+    });
+    this.mountMap();
+  }
+
+  // --- the map surface ──────────────────────────────────────────────────────
+
+  private mountMap(): void {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'map-svg');
+    this.svg = svg;
+    this.element.insertBefore(svg, this.bannerEl);
+
+    svg.addEventListener('click', (event) => this.handleClick(event));
+    svg.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      this.zoomBy(event.deltaY < 0 ? 1.5 : 1 / 1.5);
+    }, { passive: false });
+    svg.addEventListener('mousedown', (event) => {
+      this.dragging = { x: event.clientX, y: event.clientY, moved: false };
+    });
+    svg.addEventListener('mousemove', (event) => {
+      if (!this.dragging) return;
+      const dx = event.clientX - this.dragging.x;
+      const dy = event.clientY - this.dragging.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) this.dragging.moved = true;
+      this.dragging.x = event.clientX;
+      this.dragging.y = event.clientY;
+      const scale = this.pxPerUnit();
+      this.centerX -= dx / scale;
+      this.centerY -= dy / scale;
+      this.render();
+    });
+    window.addEventListener('mouseup', this.mouseUpHandler);
+
+    this.fitView();
+    this.render();
+  }
+
+  // Fit the seen systems into the viewport (the reference centers on the
+  // selected system at open; here the whole charted region fits).
+  private fitView(): void {
+    const rect = this.element.getBoundingClientRect();
+    this.width = rect.width || 1200;
+    this.height = rect.height || 800;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let count = 0;
+    for (const name of this.player.seenSystems) {
+      const entry = this.universe.get(name);
+      if (!entry) continue;
+      count += 1;
+      minX = Math.min(minX, entry.pos.x);
+      maxX = Math.max(maxX, entry.pos.x);
+      minY = Math.min(minY, entry.pos.y);
+      maxY = Math.max(maxY, entry.pos.y);
+    }
+    if (count === 0) return;
+    const spanX = Math.max(200, maxX - minX);
+    const spanY = Math.max(200, maxY - minY);
+    this.fitScale = Math.min(this.width / spanX, this.height / spanY) * 0.85;
+    this.centerX = (minX + maxX) / 2;
+    this.centerY = (minY + maxY) / 2;
+  }
+
+  private pxPerUnit(): number {
+    return this.fitScale * this.zoom;
+  }
+
+  private toScreen(x: number, y: number): { x: number; y: number } {
+    const scale = this.pxPerUnit();
+    return {
+      x: (x - this.centerX) * scale + this.width / 2,
+      y: (y - this.centerY) * scale + this.height / 2,
+    };
+  }
+
+  private zoomBy(factor: number): void {
+    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, this.zoom * factor));
+    if (next === this.zoom) return;
+    this.zoom = next;
+    this.audio.play('soft');
+    this.render();
+  }
+
+  // --- interaction ──────────────────────────────────────────────────────────
+
+  private handleClick(event: MouseEvent): void {
+    if (this.dragging?.moved) return;
+    const target = event.target as Element;
+    const name = target.getAttribute('data-system-name');
+    if (!name) return;
+    this.audio.play('normal');
+    this.select(name, event.ctrlKey || event.metaKey);
+  }
+
+  // The reference's MapPanel::Select: a click on the current system clears the
+  // plan; ctrl+click selects without plotting; a plain click plots (or shows
+  // the route error).
+  private select(name: string, selectOnly: boolean): void {
+    this.selected = name;
+    if (name === this.player.systemName) {
+      this.player.clearTravelPlan();
+      this.routeError = null;
+      this.render();
+      return;
+    }
+    if (selectOnly) {
+      this.refreshError();
+      this.render();
+      return;
+    }
+    this.onPlot(name).then((result) => {
+      if (this.destroyed) return;
+      this.routeError = result.error;
+      this.render();
+    });
+  }
+
+  // The reference's route-error precedence (MapPanel.cpp:733-746): no flagship,
+  // then no drive, then visited-but-unreachable, then seen-but-unmapped.
+  private refreshError(): void {
+    if (this.selected === this.player.systemName) {
+      this.routeError = null;
+      return;
+    }
+    if (!this.player.flagship()) {
+      this.routeError = 'You do not have a flagship to jump with!';
+      return;
+    }
+    if (this.hasDrive === false) {
+      this.routeError = 'You do not have a drive installed to be able to jump!';
+      return;
+    }
+    const route = planRoute(
+      this.universe,
+      this.player.visitedSystems,
+      this.player.seenSystems,
+      this.player.systemName,
+      this.selected,
+    );
+    if (route) {
+      this.routeError = null;
+      return;
+    }
+    this.routeError = this.player.canView(this.selected)
+      ? 'You have no available route to this system.'
+      : 'You have not yet mapped a route to this system.';
+  }
+
+  handleKey(event: KeyboardEvent): boolean {
+    const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (canonical === 'm' || canonical === 'd' || event.key === 'Escape') {
+      this.audio.play('normal');
+      this.onClose();
+      return true;
+    }
+    if (event.key === '+' || event.key === '=' || event.key === 'x' || event.key === 'X') {
+      this.zoomBy(1.5);
+      return true;
+    }
+    if (event.key === '-' || event.key === 'z' || event.key === 'Z') {
+      this.zoomBy(1 / 1.5);
+      return true;
+    }
+    return false;
+  }
+
+  // --- rendering ────────────────────────────────────────────────────────────
+
+  render(): void {
+    if (!this.svg || this.destroyed) return;
+    const svg = this.svg;
+    svg.innerHTML = '';
+    this.width = this.element.clientWidth || this.width;
+    this.height = this.element.clientHeight || this.height;
+
+    const current = this.player.systemName;
+    const seen = [...this.player.seenSystems].filter(name => this.universe.has(name));
+
+    // Links — only between two seen systems with at least one visited end
+    // (MapPanel.cpp:1361-1378); halved alpha when neither end is the current
+    // system (closeColor vs farColor).
+    const drawn = new Set<string>();
+    const linkGroup = document.createElementNS(SVG_NS, 'g');
+    for (const name of seen) {
+      const entry = this.universe.get(name)!;
+      for (const link of entry.links) {
+        const other = this.universe.get(link);
+        if (!other || !this.player.hasSeen(link)) continue;
+        const key = name < link ? `${name}|${link}` : `${link}|${name}`;
+        if (drawn.has(key)) continue;
+        drawn.add(key);
+        if (!this.player.hasVisited(name) && !this.player.hasVisited(link)) continue;
+        const a = this.toScreen(entry.pos.x, entry.pos.y);
+        const b = this.toScreen(other.pos.x, other.pos.y);
+        const line = document.createElementNS(SVG_NS, 'line');
+        const close = name === current || link === current;
+        line.setAttribute('x1', a.x.toFixed(1));
+        line.setAttribute('y1', a.y.toFixed(1));
+        line.setAttribute('x2', b.x.toFixed(1));
+        line.setAttribute('y2', b.y.toFixed(1));
+        line.setAttribute('class', 'map-link');
+        line.setAttribute('stroke', close ? LINK_COLOR : 'rgba(153, 153, 153, 0.3)');
+        line.setAttribute('stroke-width', String(LINK_WIDTH));
+        linkGroup.appendChild(line);
+      }
+    }
+    svg.appendChild(linkGroup);
+
+    // The travel plan — the reference's order (front = destination, back =
+    // next hop), drawn back→front; yellow, blue for the segment being jumped.
+    const plan = this.player.travelPlan;
+    if (plan.length > 0) {
+      const planGroup = document.createElementNS(SVG_NS, 'g');
+      const jumping = this.isJumpingTo(plan[plan.length - 1]);
+      for (let i = plan.length - 1; i > 0; i -= 1) {
+        const from = this.universe.get(plan[i]);
+        const to = this.universe.get(plan[i - 1]);
+        if (!from || !to) continue;
+        const a = this.toScreen(from.pos.x, from.pos.y);
+        const b = this.toScreen(to.pos.x, to.pos.y);
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', a.x.toFixed(1));
+        line.setAttribute('y1', a.y.toFixed(1));
+        line.setAttribute('x2', b.x.toFixed(1));
+        line.setAttribute('y2', b.y.toFixed(1));
+        line.setAttribute('class', 'map-link map-link--plan');
+        line.setAttribute('stroke', i === plan.length - 1 && jumping ? PLAN_JUMPING_COLOR : PLAN_COLOR);
+        line.setAttribute('stroke-width', String(PLAN_WIDTH));
+        planGroup.appendChild(line);
+      }
+      svg.appendChild(planGroup);
+    }
+
+    // Systems — rings (visited bright, seen-unvisited dim) + selection ring.
+    for (const name of seen) {
+      const entry = this.universe.get(name)!;
+      const p = this.toScreen(entry.pos.x, entry.pos.y);
+      const visited = this.player.hasVisited(name);
+      const ring = document.createElementNS(SVG_NS, 'circle');
+      ring.setAttribute('cx', p.x.toFixed(1));
+      ring.setAttribute('cy', p.y.toFixed(1));
+      ring.setAttribute('r', String(RING_OUTER));
+      ring.setAttribute('class', 'map-ring');
+      ring.setAttribute('data-system-name', name);
+      if (visited) {
+        ring.setAttribute('fill', VISITED_FILL);
+        ring.setAttribute('stroke', VISITED_FILL);
+      } else {
+        ring.setAttribute('fill', UNSEEN_FILL);
+        ring.setAttribute('stroke', UNSEEN_STROKE);
+      }
+      ring.setAttribute('stroke-width', String(RING_OUTER - RING_INNER));
+      svg.appendChild(ring);
+      if (name === this.selected) {
+        const sel = document.createElementNS(SVG_NS, 'circle');
+        sel.setAttribute('cx', p.x.toFixed(1));
+        sel.setAttribute('cy', p.y.toFixed(1));
+        sel.setAttribute('r', String(RING_OUTER + 5));
+        sel.setAttribute('class', 'map-ring map-ring--selected');
+        svg.appendChild(sel);
+      }
+      // Names — only for systems the pilot knows (KnowsName), full for the
+      // player's and the selected system, half alpha otherwise.
+      if (this.player.knowsName(name)) {
+        const label = document.createElementNS(SVG_NS, 'text');
+        label.setAttribute('x', p.x.toFixed(1));
+        label.setAttribute('y', (p.y + RING_OUTER + 12).toFixed(1));
+        label.setAttribute('text-anchor', 'middle');
+        label.setAttribute('class', 'map-name');
+        label.setAttribute('fill', name === current || name === this.selected ? NAME_COLOR : NAME_COLOR_DIM);
+        label.textContent = name;
+        svg.appendChild(label);
+      }
+    }
+
+    this.refreshBanner();
+    if (this.errorEl) this.errorEl.textContent = this.routeError ?? '';
+  }
+
+  // Whether the given system is the one the flagship is jumping to right now
+  // (the plan's back while entering hyperspace or on the jump autopilot).
+  private jumpingTo: string | null = null;
+  setJumpingTo(name: string | null): void {
+    this.jumpingTo = name;
+  }
+  private isJumpingTo(name: string): boolean {
+    return this.jumpingTo === name;
+  }
+
+  private refreshBanner(): void {
+    if (!this.bannerEl) return;
+    const selected = this.selected;
+    const known = this.player.knowsName(selected);
+    let text = known ? `Selected system: ${selected}` : 'Selected system: unexplored system';
+    if (selected !== this.player.systemName) {
+      const plan = this.player.travelPlan;
+      const idx = plan.indexOf(selected);
+      let jumps = -1;
+      if (idx >= 0) {
+        // The plan's back is one jump away; the front is plan.length away.
+        jumps = plan.length - idx;
+      } else {
+        const route = planRoute(
+          this.universe,
+          this.player.visitedSystems,
+          this.player.seenSystems,
+          this.player.systemName,
+          selected,
+        );
+        if (route) jumps = route.length - 1;
+      }
+      if (jumps > 0) text += jumps === 1 ? ' (1 jump away)' : ` (${jumps} jumps away)`;
+    }
+    this.bannerEl.textContent = text;
+  }
+
+  mount(): void {
+    requestAnimationFrame(() => this.element.classList.add('is-visible'));
+  }
+
+  unmount(): void {
+    this.destroyed = true;
+    window.removeEventListener('mouseup', this.mouseUpHandler);
+    this.element.remove();
+  }
+}

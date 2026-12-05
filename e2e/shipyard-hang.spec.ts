@@ -23,14 +23,8 @@ test('the shipyard shows an error + Retry when the stock fetch stalls', async ({
   await page.locator('.conversation-name-confirm').click();
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.locator('.conversation-done').click();
-  await expect(page.locator('.arrival-screen')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.arrival-continue').click();
-
-  // The planet menu opens (its own data loads fine — only sales/ships stall).
-  await expect(page.locator('.planet-menu-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.planet-menu-title')).toHaveText('New Boston', { timeout: 15_000 });
-  await page.locator('.planet-menu-shipyard').click();
-
+  // The planet menu opens and the shipyard over it (its own data loads fine —
+  // only sales/ships stall).
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   // The fetch never resolves — after the bounded timeout the error state shows.
   await expect(page.locator('.shipyard-error')).toBeVisible({ timeout: 30_000 });

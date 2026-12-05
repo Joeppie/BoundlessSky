@@ -36,3 +36,48 @@ describe('Date.longString', () => {
     expect(new Date(13, 1, 3013).longString()).toBe('the 13th of January');
   });
 });
+
+describe('Date.advance (the reference Date::operator+)', () => {
+  it('advances by whole days within a month', () => {
+    const date = new Date(16, 11, 3013);
+    date.advance(1);
+    expect(date.toString()).toBe('Wed, 17 Nov 3013');
+  });
+
+  it('rolls over the year boundary', () => {
+    const date = new Date(31, 12, 3013);
+    date.advance(1);
+    expect(date.day).toBe(1);
+    expect(date.month).toBe(1);
+    expect(date.year).toBe(3014);
+  });
+
+  it('respects leap years (the reference Gregorian rule)', () => {
+    // 3012 is a leap year (divisible by 4, not by 100); 3013 is not.
+    const leap = new Date(28, 2, 3012);
+    leap.advance(1);
+    expect([leap.day, leap.month]).toEqual([29, 2]);
+    const nonLeap = new Date(28, 2, 3013);
+    nonLeap.advance(1);
+    expect([nonLeap.day, nonLeap.month]).toEqual([1, 3]);
+  });
+
+  it('rewinds for negative days', () => {
+    const date = new Date(1, 1, 3013);
+    date.advance(-1);
+    expect([date.day, date.month, date.year]).toEqual([31, 12, 3012]);
+  });
+
+  it('does nothing to an uninitialized date', () => {
+    const date = new Date();
+    date.advance(5);
+    expect(date.valid()).toBe(false);
+  });
+
+  it('keeps daysSinceEpoch consistent across an advance', () => {
+    const date = new Date(16, 11, 3013);
+    const before = date.daysSinceEpoch();
+    date.advance(1);
+    expect(date.daysSinceEpoch()).toBe(before + 1);
+  });
+});

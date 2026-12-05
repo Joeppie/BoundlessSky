@@ -8,6 +8,9 @@ dist/
 *.swp
 *~
 
+# Session artifacts (browser captures, screenshots) — never commit
+.openchamber/
+
 # Credentials & secrets — never commit these
 .env
 .env.*
