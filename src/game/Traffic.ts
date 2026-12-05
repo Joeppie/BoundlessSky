@@ -1,47 +1,56 @@
-// Friendly in-system traffic — the reference's fleets (data/human/fleets.txt)
-// flown by AI::MoveIndependent (AI.cpp:1999): ships appear (taking off from a
-// planet), fly to a planet and land (removed, as the reference removes a ship
-// that lands, Ship.cpp:5440), fly out of the system, or — for the miner hulls
-// — hold at a minable asteroid and harvest. Ships arrive in convoys (a fleet
-// spawns a group together, Fleet.cpp:385). Movement reuses the same physics
-// and MoveTo steering as the player (FlightSim), so traffic obeys normal
-// physics — it steers, accelerates and brakes like everything else.
+// In-system traffic — the reference's fleets (Fleet.h/.cpp, Engine::
+// SpawnFleets) flown by the reference's independent-ship AI (AI.cpp:1999+,
+// the roam choice at AI.cpp:2102-2186).
 //
-// The hull stats below are approximate aggregations of the reference hulls
-// (data/human/ships.txt); traffic only needs to fly plausibly, not fight.
+// Ships arrive three ways, exactly as the reference does:
+//   - placed around an inhabited planet when the system is entered (the
+//     five-seconds-worth seeding, Engine.cpp:1552-1580);
+//   - taking off from an inhabited planet when a fleet event fires
+//     (Fleet::Enter's planetary departure);
+//   - hyperspace entry from a linked neighbor system when a fleet event fires
+//     and the fleet's hulls can reach another system (Fleet::Enter's jump
+//     entry) — a flash marks the entry point.
+//
+// Once in the system a ship picks its next move the reference's way
+// (chooseRoam in src/game/Fleets.ts): fly to a planet and land (easing in and
+// settling, then removed, as the reference removes a landed ship), fly to the
+// system boundary and jump out (a flash marks the exit — this is how the
+// reference's pirates and patrols roam between systems, so a ship you lose
+// sight of reappears in a linked system), or hold station. "Lingering"
+// personalities stay put for a while first.
+//
+// The miner hulls holding at a minable asteroid and harvesting are ours, not
+// the reference's (docs/LIMITS.md): the reference has no mining AI.
+//
+// Movement reuses the same physics and MoveTo steering as the player
+// (FlightSim), so traffic obeys normal physics — it steers, accelerates and
+// brakes like everything else.
 
 import {
   FlightState,
   ShipPhysics,
-  PhysicsInputs,
   createFlightState,
   makeShipPhysics,
   flyTo,
   stepFlight,
+  type PhysicsInputs,
 } from './FlightSim';
-
-export interface TrafficHull {
-  name: string;
-  // The reference ship sprite under images/ship/ (served at /content/images/).
-  sprite: string;
-  inputs: PhysicsInputs;
-}
-
-const mults = { accelerationMult: 1, turnMult: 1, inertiaReduction: 1, dragReduction: 1 };
-
-export const TRAFFIC_HULLS: TrafficHull[] = [
-  { name: 'Freighter', sprite: 'freighter', inputs: { emptyMass: 120, drag: 60, thrust: 150, reverseThrust: 60, turn: 220, ...mults } },
-  { name: 'Bounder', sprite: 'bounder', inputs: { emptyMass: 90, drag: 50, thrust: 200, reverseThrust: 80, turn: 300, ...mults } },
-  { name: 'Clipper', sprite: 'clipper', inputs: { emptyMass: 80, drag: 45, thrust: 220, reverseThrust: 90, turn: 320, ...mults } },
-  { name: 'Star Barge', sprite: 'star barge', inputs: { emptyMass: 160, drag: 80, thrust: 130, reverseThrust: 50, turn: 180, ...mults } },
-];
-
-// A planet traffic can fly to and land on.
-export interface TrafficPlanet {
-  x: number;
-  y: number;
-  radius: number;
-}
+import { physicsInputs, type InstalledOutfit } from './ShipInfo';
+import type { Ship } from './Ship';
+import type { Outfit } from './Outfit';
+import type { FleetDefinition } from '../data/FleetData';
+import {
+  chooseRoam,
+  isLingering,
+  lingerSeconds,
+  rollArrivalFleets,
+  rollSeededFleets,
+  type FleetLinkDir,
+  type FleetPlanetInfo,
+  type FleetSpawnIntent,
+  type FleetWorld,
+} from './Fleets';
+import type { FleetEvent } from './System';
 
 // A minable asteroid's current position (miners fly to and hold at these).
 export interface TrafficMinable {
@@ -49,118 +58,245 @@ export interface TrafficMinable {
   y: number;
 }
 
+// Where a ship is and what it is doing.
+export type TrafficPhase = 'cruise' | 'landing' | 'mining';
+
 export interface TrafficShip {
+  // The hull's model name (as in ships.txt) — also its display name.
   name: string;
+  // The reference ship sprite under images/ship/ (served at /content/images/).
   sprite: string;
-  // Miner hulls hold at an asteroid and harvest instead of trading runs.
+  // The government the ship flies for (the fleet's).
+  government: string;
+  // The fleet's personality traits (movement-relevant ones only).
+  personality: string[];
+  // True when the hull's default outfits include mining equipment — the
+  // flight view tags these to hold at minable asteroids (ours; the reference
+  // has no mining AI).
   miner: boolean;
+  // The ship's jump budget: 0 for a hull with no drive, 1 otherwise (no jump
+  // fuel is modeled — docs/LIMITS.md).
+  jumps: number;
   state: FlightState;
   physics: ShipPhysics;
   // Null while the ship has not chosen yet; a planet to fly to and land on.
-  target: TrafficPlanet | null;
-  exiting: boolean;
+  target: FleetPlanetInfo | null;
+  // The linked system the ship flies out to and jumps to (its roam choice).
+  targetSystem: string | null;
+  // Seconds of holding station left (a lingering ship after entry, or a ship
+  // that has just arrived at its hover point); 0 = free to roam.
+  linger: number;
+  // True while flying to the hover point over the star.
+  hover: boolean;
   // 'cruise' flying on a course, 'landing' easing into a planet, 'mining'
   // holding at an asteroid and harvesting.
-  phase: 'cruise' | 'landing' | 'mining';
+  phase: TrafficPhase;
   phaseCount: number;
   phaseTotal: number;
   // Index into the scene's minables while mining-targeting; -1 otherwise.
   mineIndex: number;
-  // Ships sharing a convoy id arrived together and head to the same place.
-  convoy: number;
   age: number;
   dead: boolean;
 }
 
+// A visual the flight view should draw at a ship's position: the flash of a
+// hyperspace entry or exit, a takeoff, or a landing.
+export interface TrafficVisual {
+  kind: 'warp-in' | 'warp-out' | 'takeoff' | 'land';
+  x: number;
+  y: number;
+}
+
+// The fleet state the traffic tick works against: the system's fleet events,
+// the loaded definitions and catalog, the link directions for the facing-
+// weighted roam choice, and the per-second roll clock.
+export interface TrafficFleetTick {
+  events: FleetEvent[];
+  defs: Map<string, FleetDefinition>;
+  catalog: Map<string, Ship>;
+  // The outfit catalog: a hull's thrust and drag live in its default outfits
+  // (the engines ships.txt lists), so physics reads them through this catalog
+  // exactly like the ship info display does.
+  outfitCatalog: Map<string, Outfit>;
+  links: FleetLinkDir[];
+  minFleetPeriod: number;
+  // Seconds accumulated toward the next per-second roll.
+  elapsed: number;
+  // True once the system-entry seeding has run.
+  seeded: boolean;
+}
+
+export interface TrafficStepContext {
+  planets: FleetPlanetInfo[];
+  minables: TrafficMinable[];
+  center: { x: number; y: number };
+  // The soft boundary beyond which a leaving ship is removed (the reference
+  // stops drawing ships once they leave the system, Engine.cpp:1698).
+  exitRadius: number;
+  // Null until the fleet data has loaded — then no ships arrive (the sky is
+  // empty, never wrong).
+  tick: TrafficFleetTick | null;
+  // The visuals the step produced, drained by the flight view each frame.
+  visuals: TrafficVisual[];
+  rand: () => number;
+}
+
 const STEP_SECONDS = 1 / 60;
-const MAX_AGE = 90;
+// A safety net, not a reference behavior: the reference's ships leave by
+// landing or jumping, never by expiring. This catches a ship that gets stuck.
+const MAX_AGE = 240;
 // Seconds a landed ship takes to settle into the planet (removed after).
 const LAND_SECONDS = 1.2;
 // Seconds a miner holds at an asteroid harvesting.
 const HARVEST_SECONDS = 4;
+// Seconds a ship holds station at its hover point before roaming again.
+const HOVER_SECONDS = 15;
+// The reference's hyperspace entry ring (Fleet.cpp:460: a random point within
+// 1000 of the system center).
+const ENTRY_RADIUS = 1000;
 
-// How many friendly ships a system carries, and the soft boundary beyond
-// which a leaving ship is removed (the reference stops drawing ships once
-// they leave the system, Engine.cpp:1698).
-export const TRAFFIC_COUNT = 4;
 export const TRAFFIC_EXIT_RADIUS = 3000;
 
 const facingFrom = (vx: number, vy: number): number => (180 / Math.PI) * Math.atan2(vx, -vy);
 
-// Spawn traffic in convoys. Each convoy takes off from a planet (the ship
-// appears at the planet's surface moving outward, the reference's takeoff)
-// and its members share a destination so they arrive together.
-export function spawnTraffic(
-  planets: TrafficPlanet[],
-  count: number,
-  rand: () => number = Math.random,
-): TrafficShip[] {
-  const ships: TrafficShip[] = [];
-  let convoyId = 0;
-  let placed = 0;
-  while (placed < count) {
-    const groupSize = 1 + (rand() < 0.45 ? 1 + Math.floor(rand() * 2) : 0);
-    const size = Math.min(groupSize, count - placed);
-    const anchor = planets.length > 0 ? planets[Math.floor(rand() * planets.length) % planets.length] : { x: 0, y: 0, radius: 0 };
-    // A convoy shares a destination: a planet (land together) or out of the
-    // system (leave together). Never the planet they take off from — that
-    // would have them land back almost immediately.
-    const reachable = planets.filter(
-      (p) => Math.hypot(p.x - anchor.x, p.y - anchor.y) > p.radius + 200,
-    );
-    const sharedTarget = reachable.length > 0 && rand() < 0.7
-      ? reachable[Math.floor(rand() * reachable.length) % reachable.length]
-      : null;
-    const sharedExiting = sharedTarget === null;
-    for (let g = 0; g < size; ++g) {
-      const hull = TRAFFIC_HULLS[Math.floor(rand() * TRAFFIC_HULLS.length) % TRAFFIC_HULLS.length];
-      const physics = makeShipPhysics(hull.inputs);
-      // Take off from the planet: start at its surface, fly outward.
-      const angle = rand() * Math.PI * 2;
-      const jitter = (rand() - 0.5) * 120;
-      const x = anchor.x + Math.cos(angle) * (anchor.radius + 20) + Math.cos(angle + Math.PI / 2) * jitter;
-      const y = anchor.y + Math.sin(angle) * (anchor.radius + 20) + Math.sin(angle + Math.PI / 2) * jitter;
-      const outward = Math.atan2(y - anchor.y, x - anchor.x);
-      const speed = physics.maxVelocity * (0.5 + rand() * 0.5);
-      const vx = Math.cos(outward) * speed;
-      const vy = Math.sin(outward) * speed;
-      const state = createFlightState(x, y, facingFrom(vx, vy));
-      state.vx = vx;
-      state.vy = vy;
-      state.speed = Math.hypot(vx, vy);
-      ships.push({
-        name: hull.name,
-        sprite: hull.sprite,
-        miner: rand() < 0.3,
-        state,
-        physics,
-        target: sharedTarget,
-        exiting: sharedExiting,
-        phase: 'cruise',
-        phaseCount: 0,
-        phaseTotal: 0,
-        mineIndex: -1,
-        convoy: convoyId,
-        age: 0,
-        dead: false,
-      });
-      placed += 1;
+// Instantiate the ships of one spawn intent (Fleet::Instantiate + the
+// placement of Fleet::Enter / Fleet::Place): every hull entry of the variant,
+// each `count` times.
+function instantiate(
+  intent: FleetSpawnIntent,
+  ctx: TrafficStepContext,
+  hullName: string,
+): TrafficShip | null {
+  const def = intent.def;
+  const model = ctx.tick?.catalog.get(hullName);
+  if (!model) return null;
+  // The hull's default outfits (engines, thrusters) are where its thrust and
+  // drag live — resolve them through the outfit catalog, as the ship info
+  // display does for the player's ship.
+  const installed: InstalledOutfit[] = [];
+  if (ctx.tick) {
+    for (const entry of model.outfits) {
+      const outfit = ctx.tick.outfitCatalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
     }
-    convoyId += 1;
   }
-  return ships;
+  const inputs: PhysicsInputs = physicsInputs(model, installed);
+  const physics = makeShipPhysics(inputs);
+  const rand = ctx.rand;
+  let x: number;
+  let y: number;
+  let vx = 0;
+  let vy = 0;
+  let facing: number;
+  if (intent.mode === 'takeoff' && intent.planet) {
+    // Take off from the planet: start at its surface, fly outward.
+    const planet = intent.planet;
+    const angle = rand() * Math.PI * 2;
+    const jitter = (rand() - 0.5) * 120;
+    x = planet.x + Math.cos(angle) * (planet.radius + 20) + Math.cos(angle + Math.PI / 2) * jitter;
+    y = planet.y + Math.sin(angle) * (planet.radius + 20) + Math.sin(angle + Math.PI / 2) * jitter;
+    const outward = Math.atan2(y - planet.y, x - planet.x);
+    const speed = physics.maxVelocity * (0.5 + rand() * 0.5);
+    vx = Math.cos(outward) * speed;
+    vy = Math.sin(outward) * speed;
+    facing = facingFrom(vx, vy);
+    ctx.visuals.push({ kind: 'takeoff', x, y });
+  } else if (intent.mode === 'jump') {
+    // Hyperspace entry: appear stationary at a random point within the
+    // reference's entry ring (Fleet.cpp:459-462).
+    const angle = rand() * Math.PI * 2;
+    const r = rand() * ENTRY_RADIUS;
+    x = ctx.center.x + Math.cos(angle) * r;
+    y = ctx.center.y + Math.sin(angle) * r;
+    facing = rand() * 360;
+    ctx.visuals.push({ kind: 'warp-in', x, y });
+  } else {
+    // Placed already in action around a planet (Fleet::Place): an annulus
+    // offset from the center's radius, velocity a fraction of max (Fleet.cpp
+    // OffsetFrom + Place).
+    const center = intent.planet ?? { x: ctx.center.x, y: ctx.center.y, radius: 0 };
+    const angle = rand() * Math.PI * 2;
+    const minimumOffset = center.radius ? 1 : 0;
+    const offset = (rand() + minimumOffset) * 400 + 2 * center.radius;
+    x = center.x + Math.cos(angle) * offset;
+    y = center.y + Math.sin(angle) * offset;
+    const speed = rand() * physics.maxVelocity;
+    vx = Math.cos(angle) * speed;
+    vy = Math.sin(angle) * speed;
+    facing = rand() * 360;
+  }
+  const state = createFlightState(x, y, facing);
+  state.vx = vx;
+  state.vy = vy;
+  state.speed = Math.hypot(vx, vy);
+  const ship: TrafficShip = {
+    name: model.name,
+    sprite: model.sprite || model.name,
+    government: def.government,
+    personality: def.personality,
+    miner: model.outfits.some((o) => /mining/i.test(o.name)),
+    jumps: canJumpHull(model) ? 1 : 0,
+    state,
+    physics,
+    target: null,
+    targetSystem: null,
+    linger: isLingering(def.personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
+    hover: false,
+    phase: 'cruise',
+    phaseCount: 0,
+    phaseTotal: 0,
+    mineIndex: -1,
+    age: 0,
+    dead: false,
+  };
+  return ship;
 }
 
-// One step of traffic AI + physics. `minables` are the current minable
-// asteroid positions; `center` the system origin and `exitRadius` the soft
-// boundary beyond which a leaving ship is removed.
-export function stepTraffic(
-  ships: TrafficShip[],
-  planets: TrafficPlanet[],
-  minables: TrafficMinable[],
-  center: { x: number; y: number },
-  exitRadius: number,
-): void {
+function canJumpHull(model: Ship): boolean {
+  return (model.attributes['hyperdrive'] ?? 0) > 0 || (model.attributes['jump drive'] ?? 0) > 0;
+}
+
+// One step of traffic: the fleet rolls, the spawn intents become ships, and
+// every ship flies its reference-determined move.
+export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void {
+  const rand = ctx.rand;
+  const tick = ctx.tick;
+  const world: FleetWorld = {
+    links: tick?.links ?? [],
+    planets: ctx.planets,
+    center: ctx.center,
+    minFleetPeriod: tick?.minFleetPeriod ?? 600,
+  };
+
+  if (tick) {
+    // The system-entry seeding: five seconds' worth of fleets placed around
+    // inhabited planets (Engine.cpp:1552-1580).
+    if (!tick.seeded) {
+      tick.seeded = true;
+      for (const intent of rollSeededFleets(tick.events, tick.defs, tick.catalog, world, rand)) {
+        for (const hull of intent.hulls) {
+          for (let c = 0; c < hull.count; c += 1) {
+            const ship = instantiate(intent, ctx, hull.name);
+            if (ship) ships.push(ship);
+          }
+        }
+      }
+    }
+    // The per-second arrival roll (Engine::SpawnFleets).
+    tick.elapsed += STEP_SECONDS;
+    while (tick.elapsed >= 1) {
+      tick.elapsed -= 1;
+      for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, world, rand)) {
+        for (const hull of intent.hulls) {
+          for (let c = 0; c < hull.count; c += 1) {
+            const ship = instantiate(intent, ctx, hull.name);
+            if (ship) ships.push(ship);
+          }
+        }
+      }
+    }
+  }
+
   for (const ship of ships) {
     if (ship.dead) continue;
     ship.age += STEP_SECONDS;
@@ -181,7 +317,10 @@ export function stepTraffic(
       ship.state.vx = 0;
       ship.state.vy = 0;
       ship.state.speed = 0;
-      if (ship.phaseCount >= ship.phaseTotal) ship.dead = true;
+      if (ship.phaseCount >= ship.phaseTotal) {
+        ship.dead = true;
+        if (t) ctx.visuals.push({ kind: 'land', x: t.x, y: t.y });
+      }
       continue;
     }
 
@@ -197,27 +336,46 @@ export function stepTraffic(
         ship.mineIndex = -1;
         ship.phase = 'cruise';
         ship.target = null;
-        ship.exiting = Math.random() < 0.5;
       }
       continue;
     }
 
-    // Cruise: choose a destination if it has none — miners head to an
-    // asteroid, others to a planet or out of the system (the reference's
-    // MoveIndependent picks between a neighboring system and a planet,
-    // AI.cpp:2102).
-    if (!ship.target && !ship.exiting && ship.mineIndex < 0) {
-      // Only planets the ship is not already sitting on — otherwise it would
-      // "land" back at the planet it took off from.
-      const reachable = planets.filter(
-        (p) => Math.hypot(p.x - ship.state.x, p.y - ship.state.y) > p.radius + 200,
-      );
-      if (ship.miner && minables.length > 0 && Math.random() < 0.7) {
-        ship.mineIndex = Math.floor(Math.random() * minables.length) % minables.length;
-      } else if (reachable.length > 0 && Math.random() < 0.6) {
-        ship.target = reachable[Math.floor(Math.random() * reachable.length) % reachable.length];
+    if (ship.linger > 0) {
+      // Holding station — a lingering ship after entry, or one that has just
+      // reached its hover point (AI.cpp:389-406).
+      ship.linger -= STEP_SECONDS;
+      ship.state.vx *= 0.9;
+      ship.state.vy *= 0.9;
+      ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
+      ship.state.x += ship.state.vx;
+      ship.state.y += ship.state.vy;
+      continue;
+    }
+
+    // Cruise: choose a destination if it has none. Miners head to an asteroid
+    // (ours, not the reference's); everyone else picks the reference's way —
+    // a planet to land on, a linked system to jump to, or hover (AI.cpp:2102).
+    if (!ship.target && !ship.targetSystem && ship.mineIndex < 0 && !ship.hover) {
+      if (ship.miner && ctx.minables.length > 0 && rand() < 0.7) {
+        ship.mineIndex = Math.floor(rand() * ctx.minables.length) % ctx.minables.length;
       } else {
-        ship.exiting = true;
+        const choice = chooseRoam(
+          {
+            x: ship.state.x,
+            y: ship.state.y,
+            facingDeg: ship.state.facing,
+            jumps: ship.jumps,
+          },
+          world,
+          rand,
+        );
+        if (choice.kind === 'planet') {
+          ship.target = choice.planet;
+        } else if (choice.kind === 'system') {
+          ship.targetSystem = choice.name;
+        } else {
+          ship.hover = true;
+        }
       }
     }
 
@@ -226,9 +384,9 @@ export function stepTraffic(
     let radius: number;
     let slow: number;
     if (ship.mineIndex >= 0) {
-      const m = minables[ship.mineIndex % Math.max(minables.length, 1)];
-      destX = m ? m.x : center.x;
-      destY = m ? m.y : center.y;
+      const m = ctx.minables[ship.mineIndex % Math.max(ctx.minables.length, 1)];
+      destX = m ? m.x : ctx.center.x;
+      destY = m ? m.y : ctx.center.y;
       radius = 30;
       slow = 0.5;
     } else if (ship.target) {
@@ -236,21 +394,30 @@ export function stepTraffic(
       destY = ship.target.y;
       radius = ship.target.radius;
       slow = 1.0;
-    } else {
-      const ox = ship.state.x - center.x;
-      const oy = ship.state.y - center.y;
+    } else if (ship.targetSystem) {
+      // Fly out through the boundary in the direction of the jump.
+      const ox = ship.state.x - ctx.center.x;
+      const oy = ship.state.y - ctx.center.y;
       const len = Math.hypot(ox, oy) || 1;
-      destX = center.x + (ox / len) * (exitRadius + 400);
-      destY = center.y + (oy / len) * (exitRadius + 400);
+      destX = ctx.center.x + (ox / len) * (ctx.exitRadius + 400);
+      destY = ctx.center.y + (oy / len) * (ctx.exitRadius + 400);
       radius = 0;
       slow = 0;
+    } else if (ship.hover) {
+      // Hold over the star rather than drifting away (AI.cpp:2157-2165).
+      destX = ctx.center.x;
+      destY = ctx.center.y;
+      radius = 80;
+      slow = 0.5;
+    } else {
+      continue;
     }
 
     const { input } = flyTo(ship.state, ship.physics, destX, destY, radius, slow);
     stepFlight(ship.state, input, ship.physics);
 
     if (ship.mineIndex >= 0) {
-      const m = minables[ship.mineIndex % Math.max(minables.length, 1)];
+      const m = ctx.minables[ship.mineIndex % Math.max(ctx.minables.length, 1)];
       if (m && Math.hypot(ship.state.x - m.x, ship.state.y - m.y) < 40) {
         ship.phase = 'mining';
         ship.phaseCount = 0;
@@ -263,8 +430,20 @@ export function stepTraffic(
         ship.phaseCount = 0;
         ship.phaseTotal = LAND_SECONDS;
       }
-    } else if (Math.hypot(ship.state.x - center.x, ship.state.y - center.y) > exitRadius) {
-      ship.dead = true;
+    } else if (ship.targetSystem) {
+      // At the boundary with a system in mind: jump out (the reference's
+      // PrepareForHyperspace + JUMP — the ship leaves the system and will
+      // reappear in a linked one, which is how you track roaming pirates).
+      if (Math.hypot(ship.state.x - ctx.center.x, ship.state.y - ctx.center.y) > ctx.exitRadius) {
+        ship.dead = true;
+        ctx.visuals.push({ kind: 'warp-out', x: ship.state.x, y: ship.state.y });
+      }
+    } else if (ship.hover) {
+      if (Math.hypot(ship.state.x - ctx.center.x, ship.state.y - ctx.center.y) < 120) {
+        ship.hover = false;
+        ship.linger = HOVER_SECONDS;
+      }
     }
   }
 }
+

@@ -162,6 +162,38 @@ orbital positions, animated asteroids.
   document settled on (DESIGN.md §11) — a recorded deviation (DESIGN.md §10);
   the canvas migration remains open.
 
+## In-system fleets
+
+- **Fleets arrive on the reference's schedule, not on demand.** A system's sky
+  comes from its own `fleet` events in map systems.txt: five seconds' worth
+  placed on entry, then one roll per second per event by its period. Quiet
+  backwater systems (the reference's Rutilicus included) carry few or slow
+  events, so their sky is sparse between arrivals — that is the reference's
+  behavior, not a stub. Busy ports fill because their events are many and
+  short-period.
+- **No raiding parties.** The reference's raid fleets enter on the player's
+  attraction (`PlayerInfo::RaidFleetAttraction`), which reads reputations with
+  hostile governments; this milestone models neither combat nor reputation, so
+  the mechanism has nothing to read and is absent rather than inert.
+- **No government diplomacy.** Fleet entry and landing choice treat every
+  government as friendly (the reference prefers entry from systems its
+  government is welcome in, and planets its government is not restricted
+  from). Planet governments are read for the landing choice; relations are
+  not.
+- **No jump fuel.** Every hull with a hyperdrive or jump drive behaves as if
+  it had one jump in the tank, and landing refuels it; the reference tracks
+  fuel per ship. A hull with no drive never picks a system target — it lands
+  or hovers, as the reference's non-jump ships do.
+- **Phrase names, formations and cargo are not read.** Fleet variants spawn
+  with their hull names; the reference's phrase generators, formation flying
+  and cargo loads are absent.
+- **The mining hold is ours.** Miner hulls (those whose default outfits carry
+  mining equipment) hold at a minable asteroid and harvest; the reference has
+  no mining AI to port.
+- **A stuck ship expires.** The reference's ships leave by landing or
+  jumping, never by expiring; a 240-second age cap catches a ship that gets
+  stuck in the geometry.
+
 ## The corner HUD
 
 - **Rings report 100%/mint-ship integrity** — no damage or resource model exists

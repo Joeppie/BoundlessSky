@@ -41,14 +41,17 @@ import {
   type MoonPlacement,
 } from '../game/SystemScene';
 import {
-  spawnTraffic,
   stepTraffic,
-  TRAFFIC_COUNT,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
-  type TrafficPlanet,
   type TrafficMinable,
+  type TrafficFleetTick,
+  type TrafficVisual,
+  type TrafficStepContext,
 } from '../game/Traffic';
+import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
+import { loadOutfitCatalog } from '../data/OutfitterData';
+import type { FleetLinkDir, FleetPlanetInfo } from '../game/Fleets';
 import type { ShipInfo } from '../game/ShipInfo';
 import {
   createFlightState,
@@ -916,12 +919,62 @@ export class FlightScreen {
   private targetShip: TrafficShip | null = null;
   private shipTargetMarker: SVGCircleElement | null = null;
 
-  private trafficPlanets(): TrafficPlanet[] {
+  // The system's planets as the fleet logic sees them: position and radius for
+  // flight, and inhabited/government for entry and landing choice (the
+  // reference's Fleet::ChooseCenter and landing choice key off both).
+  private trafficPlanets(): FleetPlanetInfo[] {
     if (!this.scene) return [];
     return this.landable.map((l) => {
       const pos = this.planetSystemPosition(l.planet);
-      return { x: pos.x, y: pos.y, radius: this.planetRadius(l.planet) };
+      return {
+        name: l.planet.name ?? '',
+        x: pos.x,
+        y: pos.y,
+        radius: this.planetRadius(l.planet),
+        inhabited: l.spec?.inhabited ?? false,
+        government: l.spec?.government || this.system?.government || '',
+      };
     });
+  }
+
+  // The fleet state for this system: its fleet-arrival events, the loaded
+  // definitions and catalog, and the link directions for the facing-weighted
+  // roam choice. Loaded lazily — until it resolves, no ships arrive (the sky
+  // is empty, never wrong).
+  private trafficFleet: TrafficFleetTick | null = null;
+  private trafficVisuals: TrafficVisual[] = [];
+
+  private initTrafficFleet(): void {
+    this.trafficFleet = null;
+    const system = this.system;
+    if (!system) return;
+    void Promise.all([
+      loadFleetDefinitions((m) => console.warn(m)),
+      loadShipCatalog((m) => console.warn(m)),
+      loadOutfitCatalog((m) => console.warn(m)),
+      loadUniverse((m) => console.warn(m)),
+    ]).then(([defs, catalog, outfitCatalog, universe]) => {
+      const links: FleetLinkDir[] = [];
+      for (const name of system.links) {
+        const entry = universe.get(name);
+        if (!entry) continue;
+        const dx = entry.pos.x - system.pos.x;
+        const dy = entry.pos.y - system.pos.y;
+        const len = Math.hypot(dx, dy) || 1;
+        links.push({ name, dx: dx / len, dy: dy / len });
+      }
+      const periods = system.fleetEvents.map((e) => e.period);
+      this.trafficFleet = {
+        events: system.fleetEvents,
+        defs,
+        catalog,
+        outfitCatalog,
+        links,
+        minFleetPeriod: periods.length > 0 ? Math.min(...periods) : 600,
+        elapsed: 0,
+        seeded: false,
+      };
+    }).catch((err) => console.warn('fleet data failed to load', err));
   }
 
   // The minable asteroids' current positions — miners fly to and hold at these.
@@ -985,48 +1038,90 @@ export class FlightScreen {
     this.shipTargetMarker.setAttribute('r', '40');
   }
 
+  // The traffic group. Ships arrive over time (the fleet rolls seed and
+  // per-second entries), so their sprites are created as they arrive.
+  private trafficGroup: SVGGElement | null = null;
+
   private buildTraffic(): void {
     if (!this.worldGroup) return;
-    this.traffic = spawnTraffic(this.trafficPlanets(), TRAFFIC_COUNT);
+    this.traffic = [];
     this.trafficEls = [];
+    this.trafficVisuals = [];
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', 'flight-traffic');
-    for (const ship of this.traffic) {
-      const img = document.createElementNS(SVG_NS, 'image');
-      img.setAttribute('href', `/content/images/ship/${ship.sprite}.png`);
-      img.setAttribute('data-ship', ship.name);
-      img.setAttribute('x', '-12.5');
-      img.setAttribute('y', '-17.5');
-      img.setAttribute('width', '25');
-      img.setAttribute('height', '35');
-      img.addEventListener('click', () => {
-        this.targetShip = ship;
-        this.audio.play('soft');
-        this.setStatusMessage(`Targeted: ${ship.name}. H to hail.`);
-        this.refreshShipTargetMarker();
-      });
-      img.addEventListener('load', () => {
-        // The reference draws ship sprites at half their natural size at the
-        // default view zoom (Drawable.h) — one sprite pixel is two world
-        // units, the same as the player's ship.
-        const w = (img as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
-        const h = (img as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
-        if (w > 0 && h > 0) {
-          const sw = w * SPRITE_WORLD_SCALE;
-          const sh = h * SPRITE_WORLD_SCALE;
-          img.setAttribute('x', String(-sw / 2));
-          img.setAttribute('y', String(-sh / 2));
-          img.setAttribute('width', String(sw));
-          img.setAttribute('height', String(sh));
-        }
-      });
-      group.appendChild(img);
-      this.trafficEls.push({ el: img, ship, last: '' });
-    }
+    this.trafficGroup = group;
     this.worldGroup.appendChild(group);
+    this.initTrafficFleet();
+  }
+
+  // The sprite element for one traffic ship.
+  private createTrafficEl(ship: TrafficShip): SVGImageElement {
+    const img = document.createElementNS(SVG_NS, 'image');
+    img.setAttribute('href', `/content/images/ship/${ship.sprite}.png`);
+    img.setAttribute('data-ship', ship.name);
+    img.setAttribute('x', '-12.5');
+    img.setAttribute('y', '-17.5');
+    img.setAttribute('width', '25');
+    img.setAttribute('height', '35');
+    img.addEventListener('click', () => {
+      this.targetShip = ship;
+      this.audio.play('soft');
+      this.setStatusMessage(`Targeted: ${ship.name}. H to hail.`);
+      this.refreshShipTargetMarker();
+    });
+    img.addEventListener('load', () => {
+      // The reference draws ship sprites at half their natural size at the
+      // default view zoom (Drawable.h) — one sprite pixel is two world
+      // units, the same as the player's ship.
+      const w = (img as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
+      const h = (img as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
+      if (w > 0 && h > 0) {
+        const sw = w * SPRITE_WORLD_SCALE;
+        const sh = h * SPRITE_WORLD_SCALE;
+        img.setAttribute('x', String(-sw / 2));
+        img.setAttribute('y', String(-sh / 2));
+        img.setAttribute('width', String(sw));
+        img.setAttribute('height', String(sh));
+      }
+    });
+    this.trafficGroup?.appendChild(img);
+    return img;
+  }
+
+  // The flashes the traffic step produced: a hyperspace entry or exit, a
+  // takeoff, or a landing — each with the reference's sound.
+  private drainTrafficVisuals(): void {
+    for (const v of this.trafficVisuals) {
+      this.addWarpFlash(v.x, v.y);
+      if (v.kind === 'warp-in' || v.kind === 'warp-out') this.audio.play('hyperdrive');
+      else if (v.kind === 'takeoff') this.audio.play('takeoff');
+      else if (v.kind === 'land') this.audio.play('landing');
+    }
+    this.trafficVisuals = [];
+  }
+
+  // A brief expanding ring at a world position — the flash of a ship arriving
+  // or leaving through hyperspace.
+  private addWarpFlash(x: number, y: number): void {
+    if (!this.worldGroup) return;
+    const circle = document.createElementNS(SVG_NS, 'circle');
+    circle.setAttribute('class', 'flight-warp-flash');
+    circle.setAttribute('cx', String(x));
+    circle.setAttribute('cy', String(y));
+    circle.setAttribute('r', '60');
+    this.worldGroup.appendChild(circle);
+    const remove = () => circle.remove();
+    circle.addEventListener('animationend', remove, { once: true });
+    window.setTimeout(remove, 1500);
   }
 
   private updateTrafficTransforms(): void {
+    // Ships that arrived since the last frame get their sprite now.
+    for (const ship of this.traffic) {
+      if (!this.trafficEls.some((entry) => entry.ship === ship)) {
+        this.trafficEls.push({ el: this.createTrafficEl(ship), ship, last: '' });
+      }
+    }
     for (let i = this.trafficEls.length - 1; i >= 0; --i) {
       const entry = this.trafficEls[i];
       if (entry.ship.dead) {
@@ -1172,10 +1267,19 @@ export class FlightScreen {
     stepFlight(this.state, input, this.physics!);
     if (this.scene) stepScene(this.scene);
     // Traffic flies on the same physics every step (the reference advances
-    // every ship in Engine::Advance).
-    if (this.traffic.length > 0) {
-      stepTraffic(this.traffic, this.trafficPlanets(), this.trafficMinables(), { x: 0, y: 0 }, TRAFFIC_EXIT_RADIUS);
-    }
+    // every ship in Engine::Advance) — and the fleet rolls even with an empty
+    // sky, because that is how ships arrive.
+    const ctx: TrafficStepContext = {
+      planets: this.trafficPlanets(),
+      minables: this.trafficMinables(),
+      center: { x: 0, y: 0 },
+      exitRadius: TRAFFIC_EXIT_RADIUS,
+      tick: this.trafficFleet,
+      visuals: this.trafficVisuals,
+      rand: Math.random,
+    };
+    stepTraffic(this.traffic, ctx);
+    this.drainTrafficVisuals();
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------

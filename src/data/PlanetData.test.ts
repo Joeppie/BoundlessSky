@@ -21,6 +21,15 @@ describe('PlanetData (from map planets.txt)', () => {
     expect(planet.outfitters).toEqual(['Basic Outfits', 'Ammo South']);
   });
 
+  it('marks a planet with services as inhabited and reads the government override', () => {
+    const planet = parsePlanet(boston, new ConditionsStore());
+    // New Boston has a spaceport and a shipyard — inhabited in the reference's
+    // sense (Planet::IsInhabited), and no government override: it follows its
+    // system.
+    expect(planet.inhabited).toBe(true);
+    expect(planet.government).toBe('');
+  });
+
   it('evaluates the description paragraphs against the live conditions', () => {
     // Non-default start: the first paragraph shows.
     const conditions = new ConditionsStore();

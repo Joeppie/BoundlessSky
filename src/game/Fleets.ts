@@ -1,0 +1,293 @@
+// The fleet system — the reference's fleets (Fleet.h/.cpp) and the independent
+// ships' roam choices (AI.cpp:2102-2186), ported to TypeScript.
+//
+// How the reference moves its fleets, and what this module ports:
+//
+//   - Fleet definitions come from the faction data files (a government, a
+//     personality, and weighted variants of hulls). src/data/FleetData.ts
+//     loads them.
+//   - Every system carries fleet-arrival events (`fleet "<name>" <period>` in
+//     map systems.txt; src/game/System.ts parses them).
+//   - On system entry the reference places five seconds' worth of fleets
+//     around a random inhabited planet (Engine.cpp:1552-1580: roll each event
+//     with 60/period, then Fleet::Place) — `rollSeededFleets` here.
+//   - Every second it rolls each event by its period and, when one fires,
+//     FLEET ENTERS the system (Engine::SpawnFleets → Fleet::Enter): either it
+//     hyperspaces in from a linked neighbor system, or its ships take off from
+//     an inhabited planet — `rollArrivalFleets` + `chooseEntry` here.
+//   - A ship with nowhere to be picks its next move (AI.cpp:2102-2186): a
+//     linked system — weighted toward the direction it faces (11 + 10·dot) —
+//     or a planet it can land on (weight 1 + 40/jumps, so a nearly empty tank
+//     makes landing urgent). A ship that picks a system flies out and jumps;
+//     one that picks a planet lands; a ship with no jump drive cannot pick a
+//     system at all — `chooseRoam` here.
+//   - "Lingering" personalities stay put for a while instead (AI.cpp:389-406:
+//     up to MinimumFleetPeriod/4) — `lingerSeconds` here.
+//
+// Deliberate, labeled deviations (docs/LIMITS.md):
+//   - No government diplomacy is parsed, so every government is treated as
+//     friendly for entry and landing choice (the reference prefers entry from
+//     systems friendly to the fleet's government).
+//   - No jump fuel is modeled: every ship with a drive behaves as if it had
+//     one jump in the tank, and landing refuels it (the reference tracks fuel).
+//   - Raiding parties are absent: their attraction reads the player's
+//     reputations (PlayerInfo::RaidFleetAttraction), and this milestone has
+//     neither combat nor reputation.
+//   - Phrase ship names, formations and cargo are not read (no phrase loader).
+
+import type { FleetDefinition } from '../data/FleetData';
+import type { Ship } from './Ship';
+import type { FleetEvent } from './System';
+
+// A linked system as a direction from the system center (unit vector in the
+// clock-orientation plane: 0 degrees = up = -y), for the facing-weighted roam
+// choice.
+export interface FleetLinkDir {
+  name: string;
+  dx: number;
+  dy: number;
+}
+
+// A planet traffic may enter from, place around or land on.
+export interface FleetPlanetInfo {
+  name: string;
+  x: number;
+  y: number;
+  radius: number;
+  // Inhabited in the reference's sense (has services) — Fleet::ChooseCenter
+  // and the landing choice key off this.
+  inhabited: boolean;
+  government: string;
+}
+
+// What the roam choice and the entry choice work against.
+export interface FleetWorld {
+  links: FleetLinkDir[];
+  planets: FleetPlanetInfo[];
+  center: { x: number; y: number };
+  // The system's smallest fleet period (the reference's MinimumFleetPeriod):
+  // how long a lingering ship stays.
+  minFleetPeriod: number;
+}
+
+// One fleet the spawner should create: which definition, which hulls it
+// resolves to, and how the ships enter.
+export interface FleetSpawnIntent {
+  def: FleetDefinition;
+  hulls: { name: string; count: number }[];
+  // 'place' = already in the system around a planet (Engine::Set seeding);
+  // 'jump' = hyperspace entry from a linked system; 'takeoff' = departing a
+  // planet in the system.
+  mode: 'place' | 'jump' | 'takeoff';
+  // The planet a 'takeoff' departs from or a 'place' centers on (null for a
+  // 'jump', and for a 'place' with no inhabited planet).
+  planet: FleetPlanetInfo | null;
+  // The linked system a 'jump' enters from (flavor for the log; the ships
+  // appear in-system either way).
+  source: string | null;
+}
+
+// A ship's next move once it has nowhere to be.
+export type RoamChoice =
+  | { kind: 'planet'; planet: FleetPlanetInfo }
+  | { kind: 'system'; name: string }
+  | { kind: 'hover' };
+
+// The personality traits that move ships (Personality.h). The rest (heroic,
+// confidential, uninterested, ...) steer combat, which this milestone has
+// none of.
+export function isDerelict(personality: string[]): boolean {
+  return personality.includes('derelict');
+}
+export function isSurveillance(personality: string[]): boolean {
+  return personality.includes('surveillance');
+}
+export function isLingering(personality: string[]): boolean {
+  return personality.includes('lingering');
+}
+
+// Whether a set of hulls can reach another system at all (the reference's
+// hasJump/hasHyper in Fleet::Enter:220-233).
+export function canJump(hulls: { name: string }[], catalog: Map<string, Ship>): boolean {
+  for (const hull of hulls) {
+    const ship = catalog.get(hull.name);
+    if (!ship) continue;
+    if ((ship.attributes['hyperdrive'] ?? 0) > 0 || (ship.attributes['jump drive'] ?? 0) > 0) return true;
+  }
+  return false;
+}
+
+// Choose a fleet variant by weight (the reference's WeightedList<Variant>).
+export function pickVariant(def: FleetDefinition, rand: () => number): { name: string; count: number }[] | null {
+  if (def.variants.length === 0) return null;
+  let total = 0;
+  for (const variant of def.variants) total += variant.weight;
+  let choice = rand() * total;
+  for (const variant of def.variants) {
+    choice -= variant.weight;
+    if (choice < 0) return variant.ships;
+  }
+  return def.variants[def.variants.length - 1].ships;
+}
+
+// One system's worth of entry options (Fleet::Enter:214-277): the linked
+// systems the fleet could come from, and the inhabited planets it could take
+// off from (a surveillance personality never takes off from planets).
+function entryOptions(
+  world: FleetWorld,
+  canEnterFromPlanets: boolean,
+  rand: () => number,
+): { kind: 'jump'; source: string } | { kind: 'takeoff'; planet: FleetPlanetInfo } | null {
+  const planets = canEnterFromPlanets ? world.planets.filter((p) => p.inhabited) : [];
+  const options = world.links.length + planets.length;
+  if (options === 0) return null;
+  const choice = Math.floor(rand() * options);
+  if (choice < world.links.length) {
+    const link = world.links[choice % world.links.length];
+    return { kind: 'jump', source: link.name };
+  }
+  return { kind: 'takeoff', planet: planets[(choice - world.links.length) % planets.length] };
+}
+
+// Build one spawn intent from a fired event (Fleet::Enter).
+export function enterIntent(
+  event: FleetEvent,
+  defs: Map<string, FleetDefinition>,
+  catalog: Map<string, Ship>,
+  world: FleetWorld,
+  rand: () => number,
+): FleetSpawnIntent | null {
+  const def = defs.get(event.name);
+  // The reference refuses fleets with no government (Engine.cpp:2060) and
+  // derelict fleets from Enter (Fleet.cpp:193).
+  if (!def || !def.government || def.variants.length === 0) return null;
+  if (isDerelict(def.personality)) return null;
+  const hulls = pickVariant(def, rand);
+  if (!hulls || hulls.length === 0) return null;
+  // Resolve the hulls against the catalog; a fleet whose hulls none resolve to
+  // spawns nothing (the reference skips invalid models, Fleet.cpp:515).
+  const resolved = hulls.filter((h) => catalog.has(h.name));
+  if (resolved.length === 0) return null;
+  const entry = entryOptions(world, !isSurveillance(def.personality), rand);
+  if (!entry) return null;
+  if (entry.kind === 'jump') {
+    // A fleet that can only enter from a system must be able to reach one.
+    if (!canJump(resolved, catalog)) {
+      const planets = world.planets.filter((p) => p.inhabited);
+      if (planets.length === 0) return null;
+      return {
+        def,
+        hulls: resolved,
+        mode: 'takeoff',
+        planet: planets[Math.floor(rand() * planets.length) % planets.length],
+        source: null,
+      };
+    }
+    return { def, hulls: resolved, mode: 'jump', planet: null, source: entry.source };
+  }
+  return { def, hulls: resolved, mode: 'takeoff', planet: entry.planet, source: null };
+}
+
+// The reference's system-entry seeding (Engine.cpp:1552-1580): five simulated
+// seconds in which each event is rolled with 60/period and, when it fires,
+// Fleet::Place puts the fleet already "in action" around a random inhabited
+// planet.
+export function rollSeededFleets(
+  events: FleetEvent[],
+  defs: Map<string, FleetDefinition>,
+  catalog: Map<string, Ship>,
+  world: FleetWorld,
+  rand: () => number,
+): FleetSpawnIntent[] {
+  const intents: FleetSpawnIntent[] = [];
+  for (let i = 0; i < 5; ++i) {
+    for (const event of events) {
+      const def = defs.get(event.name);
+      if (!def || !def.government || def.variants.length === 0) continue;
+      if (Math.floor(rand() * event.period) >= 60) continue;
+      const hulls = pickVariant(def, rand);
+      if (!hulls) continue;
+      const resolved = hulls.filter((h) => catalog.has(h.name));
+      if (resolved.length === 0) continue;
+      // Place centers on a random inhabited planet (Fleet::ChooseCenter);
+      // with none, on the system center (Point(), radius 0).
+      const inhabited = world.planets.filter((p) => p.inhabited);
+      const planet = inhabited.length > 0
+        ? inhabited[Math.floor(rand() * inhabited.length) % inhabited.length]
+        : null;
+      intents.push({ def, hulls: resolved, mode: 'place', planet, source: null });
+    }
+  }
+  return intents;
+}
+
+// One second of the reference's per-second roll (Engine::SpawnFleets): each
+// event fires when Random::Int(period) === 0. The ally/enemy strength cap
+// (Engine.cpp:2067) is absent — with no combat there is no enemy strength.
+export function rollArrivalFleets(
+  events: FleetEvent[],
+  defs: Map<string, FleetDefinition>,
+  catalog: Map<string, Ship>,
+  world: FleetWorld,
+  rand: () => number,
+): FleetSpawnIntent[] {
+  const intents: FleetSpawnIntent[] = [];
+  for (const event of events) {
+    if (Math.floor(rand() * event.period) !== 0) continue;
+    const intent = enterIntent(event, defs, catalog, world, rand);
+    if (intent) intents.push(intent);
+  }
+  return intents;
+}
+
+// The independent ship's roam choice (AI.cpp:2102-2186). `jumps` is the ship's
+// jump budget: 0 for a hull with no drive (it can only land), 1 for the rest
+// (no fuel is modeled — see the header). System weights prefer the direction
+// the ship faces; planet weight grows as the tank empties.
+export function chooseRoam(
+  ship: { x: number; y: number; facingDeg: number; jumps: number },
+  world: FleetWorld,
+  rand: () => number,
+): RoamChoice {
+  const planetWeight = ship.jumps > 0 ? 1 + 40 / ship.jumps : 1;
+  const landingPlanets = world.planets.filter((p) => p.inhabited);
+  let systemTotal = 0;
+  const systemWeights: number[] = [];
+  if (ship.jumps > 0) {
+    const facing = (ship.facingDeg * Math.PI) / 180;
+    const fx = Math.sin(facing);
+    const fy = -Math.cos(facing);
+    for (const link of world.links) {
+      // static_cast<int>(11 + 10 * dot(facing, direction)) — AI.cpp:2129.
+      const w = Math.trunc(11 + 10 * (fx * link.dx + fy * link.dy));
+      systemWeights.push(w);
+      systemTotal += w;
+    }
+  }
+  let total = systemTotal;
+  const planets = landingPlanets.length > 0 ? landingPlanets : [];
+  if (planets.length > 0) total += planetWeight * planets.length;
+  if (total === 0) {
+    // Nothing to land on and nowhere to jump: hover over the star rather than
+    // drift away (AI.cpp:2157-2165).
+    return { kind: 'hover' };
+  }
+  let choice = Math.floor(rand() * total);
+  if (choice < systemTotal) {
+    let i = 0;
+    choice -= systemWeights[0];
+    while (choice >= 0 && i < systemWeights.length - 1) {
+      choice -= systemWeights[++i];
+    }
+    return { kind: 'system', name: world.links[i]?.name ?? world.links[0].name };
+  }
+  choice -= systemTotal;
+  const index = Math.min(planets.length - 1, Math.floor(choice / planetWeight));
+  return { kind: 'planet', planet: planets[index] };
+}
+
+// How long a lingering ship stays put (AI.cpp:402: up to MinimumFleetPeriod/4
+// linger steps; steps are seconds here).
+export function lingerSeconds(minFleetPeriod: number): number {
+  return Math.max(5, minFleetPeriod / 4);
+}

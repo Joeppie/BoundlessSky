@@ -2760,3 +2760,18 @@ button { font-family: inherit; }
   min-height: 1.1rem;
   margin-top: -0.25rem;
 }
+
+/* The flash of a traffic ship arriving or leaving through hyperspace: a ring
+   that expands and fades at the entry or exit point. */
+.flight-warp-flash {
+  fill: none;
+  stroke: #dceaff;
+  opacity: 0.9;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: flight-warp-flash 0.9s ease-out forwards;
+}
+@keyframes flight-warp-flash {
+  from { transform: scale(0.2); stroke-width: 8; opacity: 0.95; }
+  to { transform: scale(1.4); stroke-width: 0.5; opacity: 0; }
+}

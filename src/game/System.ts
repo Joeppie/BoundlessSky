@@ -74,10 +74,23 @@ export interface SystemAsteroid {
   minable: boolean;
 }
 
+// One fleet-arrival event the system carries (the `fleet "<name>" <period>`
+// lines of map systems.txt): the reference rolls every event once per second
+// by its period (Engine::SpawnFleets) and places five seconds' worth on system
+// entry (Engine::Set).
+export interface FleetEvent {
+  // The fleet definition's name (resolved against the fleet data files).
+  name: string;
+  // The arrival period in seconds.
+  period: number;
+}
+
 export interface System {
   name: string;
   government: string;
   attributes: string[];
+  // The system's fleet-arrival events, in file order.
+  fleetEvents: FleetEvent[];
   // The system's stars, in file order (the reference's isStar rule: the sprite
   // starts with "star/").
   stars: SystemStar[];
@@ -132,6 +145,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     name: node.tokenOr(1),
     government: '',
     attributes: [],
+    fleetEvents: [],
     stars: [],
     sprite: '',
     pos: { x: 0, y: 0 },
@@ -152,6 +166,17 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     } else if (key === 'link') {
       const name = child.tokenOr(1);
       if (name && !system.links.includes(name)) system.links.push(name);
+    } else if (key === 'fleet') {
+      // `fleet "Small Southern Merchants" 600` — name and arrival period.
+      const name = child.tokenOr(1);
+      const period = Number(child.tokenOr(2));
+      if (!name) {
+        onWarn?.(`system "${system.name}": fleet line with no name (line ${child.lineNumber})`);
+      } else if (!Number.isFinite(period) || period <= 0) {
+        onWarn?.(`system "${system.name}": fleet "${name}" has no valid period (line ${child.lineNumber})`);
+      } else {
+        system.fleetEvents.push({ name, period: Math.round(period) });
+      }
     } else if (key === 'pos' && child.getSize() >= 3) {
       const x = Number(child.tokenOr(1));
       const y = Number(child.tokenOr(2));
@@ -236,7 +261,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       // Distance-0 objects stay at the system center (the reference keeps
       // them); so do the named and scenery planets alike.
       system.planets.push({ name: objectName, sprite, distance, offset, period, moons });
-    } else if (key === 'trade' || key === 'fleet' || key === 'hazard' || key === 'haze'
+    } else if (key === 'trade' || key === 'hazard' || key === 'haze'
       || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
       || key === 'starfield' || key === 'raid' || key === 'arrival' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.

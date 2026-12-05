@@ -26,6 +26,14 @@ describe('parseSystem (the real Rutilicus system)', () => {
     expect(system.links).toEqual(['Arcturus', 'Cebalrai', 'Holeb', 'Menkent']);
   });
 
+  it('reads fleet-arrival events and warns on broken lines', () => {
+    const warnings: string[] = [];
+    const root = parseData('system "Test"\n\tfleet "Small Southern Merchants" 600\n\tfleet\n\tfleet "Broken" 0\n');
+    const parsed = parseSystem(root.children[0]!, { onWarn: (m) => warnings.push(m) });
+    expect(parsed.fleetEvents).toEqual([{ name: 'Small Southern Merchants', period: 600 }]);
+    expect(warnings).toHaveLength(2);
+  });
+
   it('lists the planets — named New Boston, with scenery', () => {
     expect(system.planets.length).toBe(5);
     const newBoston = system.planets.find(p => p.name === 'New Boston')!;

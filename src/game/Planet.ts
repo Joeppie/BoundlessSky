@@ -28,6 +28,13 @@ export interface Planet {
   shipyards: string[];
   // Named outfitters.
   outfitters: string[];
+  // The planet's government override (empty = the planet follows its system's
+  // government, the reference's Planet::GetGovernment).
+  government: string;
+  // Inhabited in the reference's sense (Planet::IsInhabited: it has services —
+  // a spaceport, shipyard or outfitter — rather than the "uninhabited"
+  // attribute). Fleet entry and landing selection keys off this.
+  inhabited: boolean;
 }
 
 // Pure parse: read a planet node into a Planet. Exported so tests can feed the
@@ -43,6 +50,8 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     description: [],
     shipyards: [],
     outfitters: [],
+    government: '',
+    inhabited: false,
   };
 
   for (const child of node.children) {
@@ -59,11 +68,17 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     } else if (key === 'shipyard') {
       const name = child.tokenOr(1);
       if (name && !planet.shipyards.includes(name)) planet.shipyards.push(name);
+      planet.inhabited = true;
     } else if (key === 'outfitter') {
       const name = child.tokenOr(1);
       if (name && !planet.outfitters.includes(name)) planet.outfitters.push(name);
+      planet.inhabited = true;
+    } else if (key === 'government') {
+      planet.government = child.tokenOr(1);
     } else if (key === 'spaceport' || key === 'security' || key === 'tribute' || key === 'to' || key === 'display name') {
-      // Keys the reference parses but the planet menu does not show — skipped.
+      // The spaceport description itself is not shown by the planet menu; its
+      // presence still marks the planet as having services (see below).
+      if (key === 'spaceport') planet.inhabited = true;
       continue;
     } else {
       onWarn?.(`planet "${planet.name}": unrecognized key "${key}" (line ${child.lineNumber})`);
