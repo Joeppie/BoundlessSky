@@ -98,9 +98,15 @@ export class PlayerInfo {
     // Apply the scenario's condition assignments ("set license: Pilot's", ...).
     start.conditions.apply(this.conditions);
     this.pilot.isLoaded = true;
+    this.registerDerivedConditions();
+  }
 
-    // Derived conditions that missions read ("total ships", "ships: <category>",
-    // "ship model: <model>") — resolved from the live fleet, like the reference.
+  // Derived conditions that missions read ("total ships", "ships: <category>",
+  // "ship model: <model>") — resolved from the live fleet, like the reference.
+  // The reference registers these in RegisterDerivedConditions, called from
+  // both New() and Load() (PlayerInfo.cpp:315) — a save restore registers
+  // them the same way (src/game/SaveLoad.ts applySaveBlob).
+  registerDerivedConditions(): void {
     this.conditions.provideNamed('total ships', () => this.ships.length);
     this.conditions.providePrefixed('ships: ', (category) =>
       this.ships.filter(s => s.model.category === category).length);

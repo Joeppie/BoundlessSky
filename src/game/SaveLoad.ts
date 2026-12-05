@@ -1,0 +1,350 @@
+// Save and load — the running game in a single localStorage slot.
+//
+// The reference persists a pilot's game through PlayerInfo::Save /
+// PlayerInfo::Load (endless-sky/source/PlayerInfo.cpp:5031, 303): the pilot
+// name, the date, the current system and planet, the travel plan, the
+// flagship (by fleet index), every owned ship with its outfits and the
+// purchase days the depreciation reads, the licenses and the primary
+// conditions, the missions, the logbook and the visited systems. This module
+// mirrors that substance in a versioned JSON blob under one localStorage key
+// — no file I/O, one slot (`boundless-sky:save`).
+//
+// What the blob does NOT carry (nothing to carry yet — Milestone 3+): cargo,
+// planetary storage, the event machinery, reputations and the economy.
+//
+// The ship models, the accepted missions and the start scenario are NOT
+// serialized — they are resolved back from the game data at load, the way the
+// reference's Load reads its nodes against GameData (ships by name, missions
+// by name, the start by identifier). Resolution is the caller's job (the
+// src/app/Game.ts loadGame); this module owns the blob shape, the storage
+// access and the apply step.
+
+import type { PlayerInfo, OwnedShip } from './PlayerInfo.ts';
+import type { ConditionsStore } from './ConditionsStore.ts';
+import { BookEntry } from './GameAction.ts';
+import { Date as GameDate } from '../util/Date.ts';
+import { PilotProfile, DEFAULT_GAMERULES } from './PilotProfile.ts';
+import { Mortgage } from './Account.ts';
+import type { StartConditions } from './StartConditions.ts';
+import type { Ship } from './Ship.ts';
+import { parseShip } from './Ship.ts';
+import { parseData } from '../data/DataParser.ts';
+import { fetchText } from '../data/fetchText.ts';
+
+// The single save slot and the blob version. A blob from another version is
+// rejected rather than misread (decodeSave) — the reference rejects saves it
+// cannot parse the same way.
+export const SAVE_KEY = 'boundless-sky:save';
+export const SAVE_VERSION = 1;
+
+// Where the player was when the game was saved — the reference resumes the
+// saved game in the state it was saved in (Engine::Load places the player in
+// the saved system; the planet panel is up when the player is landed).
+export type SaveScene = 'planet' | 'space';
+
+// One owned ship in the blob: the model by name (resolved against ships.txt
+// at load) and the depreciation records (the purchase days).
+export interface SaveShip {
+  model: string;
+  givenName: string;
+  boughtDay: number;
+  outfits: { name: string; count: number; boughtDay: number }[];
+}
+
+// The serialized shape — {v: 1, ...}. Field order mirrors the reference's
+// Save: basic player information, then "what you own", then "what you've
+// done", then "what you know".
+export interface SaveBlob {
+  v: number;
+  // Wall-clock time of the save (Date.now()) — display only, never gameplay.
+  savedAt: number;
+  pilot: { firstName: string; lastName: string };
+  date: { day: number; month: number; year: number } | null;
+  system: string;
+  planet: string;
+  scene: SaveScene;
+  account: {
+    credits: number;
+    creditScore: number;
+    mortgages: { type: string; principal: number; interest: number; term: number }[];
+  };
+  // Fleet order is the flagship order (flagship() = ships[0], the reference's
+  // flagship index).
+  ships: SaveShip[];
+  // The primary condition entries (the reference's ConditionsStore::Save).
+  conditions: [string, number][];
+  logbook: string[][];
+  specialLogs: [string, [string, string[]][]][];
+  // The accepted missions, by name — re-parsed against the restored
+  // conditions at load.
+  missions: string[];
+  visitedSystems: string[];
+  seenSystems: string[];
+  travelPlan: string[];
+  // The start scenario's identifier — the scenario is resolved back from
+  // starts.txt at load (the conversations' <start …> substitutions read it).
+  startIdentifier: string | null;
+}
+
+// --- storage ----------------------------------------------------------------
+
+// The storage this module reads and writes — localStorage by default. The
+// browser can refuse access entirely (privacy modes throw on the property
+// itself), so every access goes through a null-checked wrapper; the tests
+// inject a Map-backed storage.
+export interface SaveStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function defaultStorage(): SaveStorage | null {
+  try {
+    const ls = (globalThis as { localStorage?: SaveStorage }).localStorage;
+    return ls ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function storageOf(storage?: SaveStorage): SaveStorage | null {
+  return storage ?? defaultStorage();
+}
+
+// Whether a save blob is stored (the menu's Load Game availability).
+export function hasSave(storage?: SaveStorage): boolean {
+  try {
+    return storageOf(storage)?.getItem(SAVE_KEY) != null;
+  } catch {
+    return false;
+  }
+}
+
+// Read the stored blob, or null when there is none, the JSON is malformed or
+// the version is not this build's.
+export function readSave(storage?: SaveStorage): SaveBlob | null {
+  try {
+    const raw = storageOf(storage)?.getItem(SAVE_KEY);
+    if (raw == null) return null;
+    return decodeSave(raw);
+  } catch {
+    return null;
+  }
+}
+
+// Drop the stored blob (a future "new game over a save" would call this).
+export function clearSave(storage?: SaveStorage): void {
+  try {
+    storageOf(storage)?.removeItem(SAVE_KEY);
+  } catch {
+    // Nothing to clear when the storage is unreachable.
+  }
+}
+
+// Write the running game into the single slot. Returns false — and changes
+// nothing — when no pilot is loaded or the storage refuses the write (quota,
+// private mode); the caller reports it.
+export function writeSave(player: PlayerInfo, scene: SaveScene, storage?: SaveStorage): boolean {
+  if (!player.isLoaded()) return false;
+  try {
+    const store = storageOf(storage);
+    if (!store) return false;
+    store.setItem(SAVE_KEY, encodeSave(serializePlayer(player, scene)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// --- serialize ----------------------------------------------------------------
+
+// The primary condition entries — ConditionsStore keeps them behind a private
+// field and exposes no iteration, and the save needs every one (the
+// reference's ConditionsStore::Save writes each primary entry). The store is
+// a plain map wrapper here, so the snapshot reaches through the cast. The
+// round-trip test (SaveLoad.test.ts) is the guard: a ConditionsStore change
+// that moves the field fails the test, not the player's save.
+function conditionEntries(store: ConditionsStore): Map<string, number> {
+  return (store as unknown as { entries: Map<string, number> }).entries;
+}
+
+export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob {
+  return {
+    v: SAVE_VERSION,
+    savedAt: Date.now(),
+    pilot: { firstName: player.firstName, lastName: player.lastName },
+    date: player.date
+      ? { day: player.date.day, month: player.date.month, year: player.date.year }
+      : null,
+    system: player.systemName,
+    planet: player.planetName,
+    scene,
+    account: {
+      credits: player.account.credits,
+      creditScore: player.account.creditScore,
+      mortgages: player.account.mortgages.map(m => ({
+        type: m.type,
+        principal: m.principal,
+        interest: m.interest,
+        term: m.term,
+      })),
+    },
+    ships: player.ships.map(s => ({
+      model: s.model.name,
+      givenName: s.givenName,
+      boughtDay: s.boughtDay,
+      outfits: s.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
+    })),
+    conditions: [...conditionEntries(player.conditions)],
+    logbook: player.logbook.map(e => [...e.paragraphs]),
+    specialLogs: [...player.specialLogs].map(([category, entries]): [string, [string, string[]][]] => [
+      category,
+      [...entries].map(([heading, entry]): [string, string[]] => [heading, [...entry.paragraphs]]),
+    ]),
+    missions: player.acceptedMissions.map(m => m.name),
+    visitedSystems: [...player.visitedSystems],
+    seenSystems: [...player.seenSystems],
+    travelPlan: [...player.travelPlan],
+    startIdentifier: player.startData?.getIdentifier() ?? null,
+  };
+}
+
+export function encodeSave(blob: SaveBlob): string {
+  return JSON.stringify(blob);
+}
+
+// --- deserialize ----------------------------------------------------------------
+
+// Parse a stored blob. Returns null when the JSON is malformed, the shape is
+// not one this build writes, or the version is not this build's — a save from
+// a future build is not silently misread.
+export function decodeSave(json: string): SaveBlob | null {
+  try {
+    const blob = JSON.parse(json) as SaveBlob;
+    if (!blob || typeof blob !== 'object') return null;
+    if (blob.v !== SAVE_VERSION) return null;
+    if (!blob.pilot || typeof blob.pilot.firstName !== 'string' || typeof blob.pilot.lastName !== 'string') return null;
+    if (!Array.isArray(blob.ships) || !Array.isArray(blob.conditions)) return null;
+    if (!Array.isArray(blob.logbook) || !Array.isArray(blob.specialLogs) || !Array.isArray(blob.missions)) return null;
+    if (!Array.isArray(blob.visitedSystems) || !Array.isArray(blob.seenSystems) || !Array.isArray(blob.travelPlan)) return null;
+    if (blob.scene !== 'planet' && blob.scene !== 'space') return null;
+    if (!blob.account || typeof blob.account.credits !== 'number') return null;
+    return blob;
+  } catch {
+    return null;
+  }
+}
+
+// What the caller resolves from the game data before applying a blob — the
+// reference's PlayerInfo::Load reads the same nodes against GameData (ship
+// models by name, missions by name, the start scenario by identifier).
+export interface ResolvedSaveData {
+  // The fleet with models resolved, in the blob's order (ships[0] is the
+  // flagship). Entries whose model the data no longer defines are the
+  // caller's to drop (warned) before applying.
+  ships: OwnedShip[];
+  // The start scenario the pilot began from (the conversations' <start …>
+  // substitutions read it); null when the scenario is gone from starts.txt.
+  start: StartConditions | null;
+}
+
+// Restore a decoded blob into a player. Mirrors the reference's Load order:
+// clear, pilot, basic information, then "what you own", "what you've done"
+// and "what you know". The accepted-mission objects are NOT applied here —
+// they re-parse against the restored conditions, so the caller (the
+// src/app/Game.ts loadGame) appends them after this returns.
+export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: ResolvedSaveData): void {
+  player.clear();
+
+  const pilot = new PilotProfile(DEFAULT_GAMERULES);
+  pilot.new(DEFAULT_GAMERULES);
+  pilot.firstName = blob.pilot.firstName;
+  pilot.lastName = blob.pilot.lastName;
+  player.pilot = pilot;
+  player.firstName = blob.pilot.firstName;
+  player.lastName = blob.pilot.lastName;
+
+  player.date = blob.date ? new GameDate(blob.date.day, blob.date.month, blob.date.year) : null;
+  player.systemName = blob.system;
+  player.planetName = blob.planet;
+
+  player.account.credits = blob.account.credits;
+  player.account.creditScore = blob.account.creditScore;
+  player.account.mortgages = blob.account.mortgages.map(m => {
+    const mortgage = new Mortgage();
+    mortgage.type = m.type;
+    mortgage.principal = m.principal;
+    mortgage.interest = m.interest;
+    mortgage.term = m.term;
+    return mortgage;
+  });
+
+  // "What you own" — the fleet (order preserved: ships[0] is the flagship).
+  player.ships = resolved.ships;
+
+  // The primary conditions, then the derived registrations — the same order
+  // as new() (a primary write on a derived name fails silently, and
+  // provideNamed clears a same-name primary entry).
+  for (const [name, value] of blob.conditions) player.conditions.set(name, value);
+
+  // "What you've done" — the logbook and the special logs.
+  player.logbook = blob.logbook.map(paragraphs => {
+    const entry = new BookEntry();
+    entry.paragraphs = [...paragraphs];
+    return entry;
+  });
+  player.specialLogs = new Map();
+  for (const [category, entries] of blob.specialLogs) {
+    const byHeading = new Map<string, BookEntry>();
+    for (const [heading, paragraphs] of entries) {
+      const entry = new BookEntry();
+      entry.paragraphs = [...paragraphs];
+      byHeading.set(heading, entry);
+    }
+    player.specialLogs.set(category, byHeading);
+  }
+
+  // "What you know" — the chart knowledge and the travel plan.
+  player.visitedSystems = new Set(blob.visitedSystems);
+  player.seenSystems = new Set(blob.seenSystems);
+  player.travelPlan = [...blob.travelPlan];
+
+  // The start scenario (for the conversations' <start …> substitutions) and
+  // the derived conditions, like new().
+  player.startData = resolved.start;
+  player.registerDerivedConditions();
+}
+
+// --- ship model resolution -----------------------------------------------------
+
+// Resolve ship models by name — the save stores model NAMES (the reference
+// stores each ship's definition and resolves it against GameData on load); a
+// restored fleet needs the real Ship objects back. The shipyard's loader
+// (src/data/ShipyardData.ts) is stock-driven (sales.txt → shipyard names), so
+// the save system reads ships.txt directly — the same file the shipyard
+// resolves from. Memoized like the other parsed-once files; a failed attempt
+// does not poison later ones.
+const SHIPS_URL = '/content/data/human/ships.txt';
+
+let shipModelsPromise: Promise<Map<string, Ship>> | null = null;
+
+export function loadShipModels(onWarn?: (message: string) => void): Promise<Map<string, Ship>> {
+  if (!shipModelsPromise) {
+    const promise = (async () => {
+      const text = await fetchText(SHIPS_URL);
+      const root = parseData(text, { onWarn });
+      const models = new Map<string, Ship>();
+      for (const node of root.children) {
+        if (node.tokenOr(0) !== 'ship') continue;
+        const ship = parseShip(node, onWarn);
+        if (ship.name && !models.has(ship.name)) models.set(ship.name, ship);
+      }
+      return models;
+    })();
+    promise.catch(() => {
+      if (shipModelsPromise === promise) shipModelsPromise = null;
+    });
+    shipModelsPromise = promise;
+  }
+  return shipModelsPromise;
+}

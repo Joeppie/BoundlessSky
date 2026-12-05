@@ -1,13 +1,18 @@
 // The main menu — the first screen after loading.
 //
 // Shows the title, a credits marquee (from the reference's credits.txt), the
-// pilot card (hidden until a pilot is loaded) and two actions:
+// pilot card (hidden until a pilot is loaded) and four actions:
 //   - NEW PILOT — start the new-pilot flow (StartConditionsPanel)
 //   - CONTINUE — go to the planet menu (the pilot's start state)
+//   - SAVE GAME — write the running game to the single save slot
+//     (src/game/SaveLoad.ts; enabled when a pilot is loaded)
+//   - LOAD GAME — restore the saved game and resume it (enabled when a save
+//     exists)
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
+import { hasSave } from '../game/SaveLoad';
 
 const CREDITS_URL = '/content/credits.txt';
 
@@ -25,19 +30,36 @@ export class MenuScreen {
   private pilotDetail: HTMLElement;
   private newPilotButton: HTMLButtonElement;
   private continueButton: HTMLButtonElement;
+  private saveButton: HTMLButtonElement;
+  private loadButton: HTMLButtonElement;
+  private menuStatus: HTMLElement;
   private creditsViewport: HTMLElement;
   private creditsTrack: HTMLElement;
   private audio: Audio;
   private onNewPilot: () => void;
   private onContinue: () => void;
   private onQuit: () => void;
+  // Save writes the running game and reports whether it landed; Load restores
+  // the saved game and returns a status message on failure (null when the
+  // game resumed — the menu is replaced either way).
+  private onSave: () => boolean;
+  private onLoad: () => Promise<string | null>;
   private player: PlayerInfo | null = null;
 
-  constructor(audio: Audio, onNewPilot: () => void, onContinue: () => void, onQuit: () => void) {
+  constructor(
+    audio: Audio,
+    onNewPilot: () => void,
+    onContinue: () => void,
+    onQuit: () => void,
+    onSave: () => boolean,
+    onLoad: () => Promise<string | null>,
+  ) {
     this.audio = audio;
     this.onNewPilot = onNewPilot;
     this.onContinue = onContinue;
     this.onQuit = onQuit;
+    this.onSave = onSave;
+    this.onLoad = onLoad;
 
     this.element = createScreen('menu-screen');
 
@@ -90,6 +112,17 @@ export class MenuScreen {
     this.continueButton = this.makeButton('Continue', 'normal', () => this.clickContinue(), 'ENTER');
     this.continueButton.disabled = true;
 
+    // Save / Load — the single-slot persistence (src/game/SaveLoad.ts). Save
+    // is enabled when a pilot is loaded; Load when a save exists — a saved
+    // game loads into a fresh page too.
+    this.saveButton = this.makeButton('Save Game', 'save', () => this.clickSave(), 'S');
+    this.saveButton.disabled = true;
+    this.loadButton = this.makeButton('Load Game', 'load', () => this.clickLoad(), 'L');
+    this.loadButton.disabled = true;
+
+    this.menuStatus = document.createElement('div');
+    this.menuStatus.className = 'menu-status';
+
     const footer = document.createElement('div');
     footer.className = 'menu-footer';
     // A tappable quit button — everything tappable is a button.
@@ -104,7 +137,7 @@ export class MenuScreen {
     hintRow.innerHTML = '<span class="menu-key">Enter</span> confirm &nbsp;·&nbsp; <span class="menu-key">Esc</span> menu';
     footer.append(quitButton, hintRow);
 
-    right.append(this.pilotCard, this.newPilotButton, this.continueButton, footer);
+    right.append(this.pilotCard, this.newPilotButton, this.continueButton, this.saveButton, this.loadButton, this.menuStatus, footer);
 
     this.element.append(left, right);
 
@@ -112,7 +145,7 @@ export class MenuScreen {
     void this.loadCredits();
   }
 
-  private makeButton(label: string, variant: 'primary' | 'normal', onClick: () => void, keyHint: string): HTMLButtonElement {
+  private makeButton(label: string, variant: 'primary' | 'normal' | 'save' | 'load', onClick: () => void, keyHint: string): HTMLButtonElement {
     const button = document.createElement('button');
     button.className = `menu-button menu-button--${variant}`;
     button.innerHTML = `<span class="menu-button-label">${label}</span><span class="menu-button-key">${keyHint}</span>`;
@@ -147,6 +180,9 @@ export class MenuScreen {
       this.newPilotButton.disabled = false;
       this.newPilotButton.classList.remove('menu-button--dimmed');
     }
+    // Save needs a loaded pilot; Load needs a save — independent of each other.
+    this.saveButton.disabled = !hasPilot;
+    this.loadButton.disabled = !hasSave();
   }
 
   private clickNewPilot(): void {
@@ -157,6 +193,33 @@ export class MenuScreen {
   private clickContinue(): void {
     if (this.continueButton.disabled) return;
     this.onContinue();
+  }
+
+  private clickSave(): void {
+    if (this.saveButton.disabled) return;
+    const saved = this.onSave();
+    this.setStatus(saved ? 'Game saved.' : 'Could not save — the storage is unavailable.');
+    // A landed save makes Load available right away.
+    this.loadButton.disabled = !hasSave();
+  }
+
+  private clickLoad(): void {
+    if (this.loadButton.disabled) return;
+    void this.runLoad();
+  }
+
+  private async runLoad(): Promise<void> {
+    this.loadButton.disabled = true;
+    const message = await this.onLoad();
+    // A successful load replaces this screen; the status only shows on failure.
+    if (message) {
+      this.setStatus(message);
+      this.loadButton.disabled = !hasSave();
+    }
+  }
+
+  private setStatus(message: string): void {
+    this.menuStatus.textContent = message;
   }
 
   private async loadCredits(): Promise<void> {
@@ -206,6 +269,16 @@ export class MenuScreen {
     if (event.key === 'Enter') {
       if (!this.newPilotButton.disabled) { this.clickNewPilot(); return true; }
       if (!this.continueButton.disabled) { this.clickContinue(); return true; }
+    }
+    if ((event.key === 's' || event.key === 'S') && !this.saveButton.disabled) {
+      this.audio.play('normal');
+      this.clickSave();
+      return true;
+    }
+    if ((event.key === 'l' || event.key === 'L') && !this.loadButton.disabled) {
+      this.audio.play('normal');
+      this.clickLoad();
+      return true;
     }
     if (event.key === 'q' || event.key === 'Q') {
       this.audio.play('normal');

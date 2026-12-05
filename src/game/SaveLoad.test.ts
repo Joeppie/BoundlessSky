@@ -1,0 +1,301 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { parseData } from '../data/DataParser.ts';
+import { ConditionsStore } from './ConditionsStore.ts';
+import { StartConditions } from './StartConditions.ts';
+import { PlayerInfo, type OwnedShip } from './PlayerInfo.ts';
+import { PilotProfile } from './PilotProfile.ts';
+import { BookEntry } from './GameAction.ts';
+import { parseShip, type Ship } from './Ship.ts';
+import { parseMission } from './Mission.ts';
+import { parseOutfit, type Outfit } from './Outfit.ts';
+import { Mortgage } from './Account.ts';
+import {
+  applySaveBlob,
+  clearSave,
+  decodeSave,
+  encodeSave,
+  hasSave,
+  readSave,
+  serializePlayer,
+  writeSave,
+  SAVE_KEY,
+  type SaveBlob,
+  type SaveStorage,
+} from './SaveLoad.ts';
+
+// The save/load round-trip against the real data files — the same oracle the
+// PlayerInfo tests use. The save stores ship models and missions by NAME (the
+// reference resolves its saved nodes against GameData the same way), so the
+// tests resolve them back from the submodule files exactly the way the app's
+// loadGame does (src/app/Game.ts).
+
+function loadDefaultScenario() {
+  const root = parseData(readFileSync('endless-sky/data/starts.txt', 'utf8'));
+  const node = root.children.find(n => n.tokens[0] === 'start' && n.tokens[1] === 'default');
+  if (!node) throw new Error('default scenario not found');
+  const conditions = new ConditionsStore();
+  const start = StartConditions.load(node, new ConditionsStore(), conditions);
+  start.setState();
+  return start;
+}
+
+function findShipNode(name: string) {
+  const root = parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(1) === name);
+  if (!node) throw new Error(`ship "${name}" not found`);
+  return node;
+}
+
+function findIntroMissionNode() {
+  const root = parseData(readFileSync('endless-sky/data/human/intro missions.txt', 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === 'Intro [0]');
+  if (!node) throw new Error('mission "Intro [0]" not found');
+  return node;
+}
+
+function loadCatalog(): Map<string, Outfit> {
+  const catalog = new Map<string, Outfit>();
+  for (const file of ['outfits.txt', 'weapons.txt', 'engines.txt', 'power.txt']) {
+    const root = parseData(readFileSync(`endless-sky/data/human/${file}`, 'utf8'));
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'outfit') continue;
+      const outfit = parseOutfit(node);
+      if (outfit.name && !catalog.has(outfit.name)) catalog.set(outfit.name, outfit);
+    }
+  }
+  return catalog;
+}
+
+const CATALOG = loadCatalog();
+
+// A Map-backed storage — the tests never touch the browser's localStorage.
+function memoryStorage(): SaveStorage & { backing: Map<string, string> } {
+  const backing = new Map<string, string>();
+  return {
+    backing,
+    getItem: (key) => backing.get(key) ?? null,
+    setItem: (key, value) => { backing.set(key, value); },
+    removeItem: (key) => { backing.delete(key); },
+  };
+}
+
+// Build a pilot with a full, interesting state: fleet with two purchase days,
+// a bought outfit, a license, an accepted mission (logs + special log), chart
+// knowledge, a travel plan and an account with a mortgage.
+function buildPlayer(): PlayerInfo {
+  const player = new PlayerInfo();
+  player.new(loadDefaultScenario(), new PilotProfile());
+  player.setName('Elena', 'Voss');
+  player.advanceDate(3);
+
+  player.account.credits = 1_000_000;
+  player.account.creditScore = 420;
+  const mortgage = new Mortgage();
+  mortgage.type = 'Test mortgage';
+  mortgage.principal = 5000;
+  mortgage.interest = 3;
+  mortgage.term = 10;
+  player.account.mortgages = [mortgage];
+
+  const shuttle = parseShip(findShipNode('Shuttle'));
+  const sparrow = parseShip(findShipNode('Sparrow'));
+  player.buyShip(shuttle, 'Watchful', CATALOG);
+  player.advanceDate(2);
+  player.buyShip(sparrow, 'Fast', CATALOG);
+  // An outfit bought on a third day — the depreciation record differs from the
+  // ship's purchase day.
+  const blaster = CATALOG.get('Energy Blaster')!;
+  player.advanceDate(5);
+  player.buyOutfit(player.flagship()!, blaster);
+
+  const license: Outfit = {
+    name: 'Navy License',
+    category: 'Licenses',
+    cost: 5000,
+    thumbnail: '',
+    description: '',
+    attributes: {},
+    weapon: {},
+  };
+  player.buyLicense(license);
+
+  const mission = parseMission(findIntroMissionNode(), player.conditions);
+  player.acceptMission(mission);
+
+  const log = new BookEntry();
+  log.paragraphs.push('First line.', 'Second line.');
+  player.addLogEntry(log);
+  const special = new BookEntry();
+  special.paragraphs.push('Republic: democracies.');
+  player.addSpecialLog('Factions', 'Republic', special);
+
+  player.visitSystem('Rutilicus');
+  player.markSeen('Genserra');
+  player.setTravelPlan(['New Greenland', 'Genserra']);
+  return player;
+}
+
+// Resolve the blob's fleet and missions the way the app's loadGame does:
+// models by name from the ships file, the accepted mission re-parsed against
+// the restored conditions.
+function restore(player: PlayerInfo, blob: SaveBlob): void {
+  const models = new Map<string, Ship>();
+  for (const name of ['Shuttle', 'Sparrow']) {
+    const model = parseShip(findShipNode(name));
+    models.set(model.name, model);
+  }
+  const ships: OwnedShip[] = [];
+  for (const entry of blob.ships) {
+    const model = models.get(entry.model);
+    if (!model) continue;
+    ships.push({
+      model,
+      givenName: entry.givenName,
+      outfits: entry.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
+      boughtDay: entry.boughtDay,
+    });
+  }
+  const starts = [loadDefaultScenario()];
+  const start = starts.find(s => s.getIdentifier() === blob.startIdentifier) ?? null;
+  applySaveBlob(player, blob, { ships, start });
+  for (const name of blob.missions) {
+    if (name === 'Intro [0]') {
+      player.acceptedMissions.push(parseMission(findIntroMissionNode(), player.conditions));
+    }
+  }
+}
+
+describe('SaveLoad', () => {
+  it('round-trips a full game state through the blob', () => {
+    const player = buildPlayer();
+    const blob = serializePlayer(player, 'space');
+
+    // The blob is plain JSON with the version first.
+    const decoded = decodeSave(encodeSave(blob));
+    expect(decoded).not.toBeNull();
+    expect(decoded!.v).toBe(1);
+
+    const restored = new PlayerInfo();
+    restore(restored, decoded!);
+
+    // Identity and placement.
+    expect(restored.isLoaded()).toBe(true);
+    expect(restored.pilot!.fullName()).toBe('Elena Voss');
+    expect(restored.firstName).toBe('Elena');
+    expect(restored.lastName).toBe('Voss');
+    expect(restored.getSystem()).toBe('Rutilicus');
+    expect(restored.getPlanet()).toBe('New Boston');
+    expect(restored.getDate()?.toString()).toBe(player.getDate()?.toString());
+    expect(restored.startData?.getIdentifier()).toBe('default');
+
+    // The account — credits, score and the mortgage.
+    expect(restored.account.credits).toBe(player.account.credits);
+    expect(restored.account.creditScore).toBe(420);
+    expect(restored.account.mortgages).toHaveLength(1);
+    expect(restored.account.mortgages[0].principal).toBe(5000);
+    expect(restored.account.mortgages[0].interest).toBe(3);
+    expect(restored.account.mortgages[0].term).toBe(10);
+
+    // The fleet — order (flagship first), given names, purchase days and the
+    // per-ship outfits with their depreciation days.
+    expect(restored.ships).toHaveLength(2);
+    expect(restored.flagship()?.givenName).toBe('Watchful');
+    expect(restored.flagship()?.model.name).toBe('Shuttle');
+    expect(restored.ships[1].givenName).toBe('Fast');
+    const originalFlagship = player.flagship()!;
+    const restoredFlagship = restored.flagship()!;
+    expect(restoredFlagship.boughtDay).toBe(originalFlagship.boughtDay);
+    expect(restoredFlagship.outfits).toHaveLength(originalFlagship.outfits.length);
+    for (let i = 0; i < originalFlagship.outfits.length; i++) {
+      expect(restoredFlagship.outfits[i].name).toBe(originalFlagship.outfits[i].name);
+      expect(restoredFlagship.outfits[i].count).toBe(originalFlagship.outfits[i].count);
+      expect(restoredFlagship.outfits[i].boughtDay).toBe(originalFlagship.outfits[i].boughtDay);
+    }
+    // The bought outfit's day differs from the ship's purchase day and survives.
+    const blasterEntry = restoredFlagship.outfits.find(o => o.name === 'Energy Blaster');
+    expect(blasterEntry).toBeDefined();
+    expect(blasterEntry!.boughtDay).toBeGreaterThan(restoredFlagship.boughtDay);
+
+    // The conditions — the scenario's, the license, the mission tracking, and
+    // the derived fleet conditions re-registered against the restored fleet.
+    expect(restored.conditions.has('start: default')).toBe(true);
+    expect(restored.conditions.has('species: human')).toBe(true);
+    expect(restored.conditions.has('license: Navy')).toBe(true);
+    expect(restored.conditions.get('Intro [0]: offered')).toBe(1);
+    expect(restored.conditions.get('Intro [0]: active')).toBe(1);
+    expect(restored.conditions.get('total ships')).toBe(2);
+    expect(restored.conditions.get('ships: Transport')).toBe(1);
+    expect(restored.conditions.get('ships: Interceptor')).toBe(1);
+    expect(restored.conditions.get('ship model: Shuttle')).toBe(1);
+
+    // The mission — re-parsed against the restored conditions.
+    expect(restored.acceptedMissions).toHaveLength(1);
+    expect(restored.acceptedMissions[0].name).toBe('Intro [0]');
+
+    // The logbook and the special logs.
+    expect(restored.logbook).toHaveLength(player.logbook.length);
+    const originalLog = player.logbook.find(e => e.paragraphs[0] === 'First line.');
+    const restoredLog = restored.logbook.find(e => e.paragraphs[0] === 'First line.');
+    expect(restoredLog).toBeDefined();
+    expect(restoredLog!.paragraphs).toEqual(originalLog!.paragraphs);
+    expect(restored.specialLogs.get('Factions')?.get('Republic')?.paragraphs)
+      .toEqual(['Republic: democracies.']);
+
+    // The chart knowledge and the travel plan (front = destination, back = next hop).
+    expect(restored.hasVisited('Rutilicus')).toBe(true);
+    expect(restored.hasSeen('Genserra')).toBe(true);
+    expect(restored.hasVisited('Genserra')).toBe(false);
+    expect(restored.canView('Rutilicus')).toBe(true);
+    expect(restored.travelPlan).toEqual(['New Greenland', 'Genserra']);
+    expect(restored.travelPlanNext()).toBe('Genserra');
+  });
+
+  it('writes, reads, reports and clears the single slot', () => {
+    const storage = memoryStorage();
+    expect(hasSave(storage)).toBe(false);
+
+    const player = buildPlayer();
+    expect(writeSave(player, 'planet', storage)).toBe(true);
+    expect(hasSave(storage)).toBe(true);
+    // One slot — one key.
+    expect(storage.backing.size).toBe(1);
+    expect(storage.backing.has(SAVE_KEY)).toBe(true);
+
+    const blob = readSave(storage);
+    expect(blob).not.toBeNull();
+    expect(blob!.pilot.firstName).toBe('Elena');
+    expect(blob!.scene).toBe('planet');
+
+    clearSave(storage);
+    expect(hasSave(storage)).toBe(false);
+    expect(readSave(storage)).toBeNull();
+  });
+
+  it('refuses to write an unloaded player and reports a failed write', () => {
+    const storage = memoryStorage();
+    expect(writeSave(new PlayerInfo(), 'planet', storage)).toBe(false);
+    expect(hasSave(storage)).toBe(false);
+
+    // A storage that refuses the write (quota, private mode) reports false.
+    const broken: SaveStorage = {
+      getItem: () => null,
+      setItem: () => { throw new Error('quota exceeded'); },
+      removeItem: () => {},
+    };
+    expect(writeSave(buildPlayer(), 'space', broken)).toBe(false);
+  });
+
+  it('rejects a malformed or foreign blob instead of misreading it', () => {
+    expect(decodeSave('not json')).toBeNull();
+    expect(decodeSave('null')).toBeNull();
+
+    const blob = serializePlayer(buildPlayer(), 'space');
+    expect(decodeSave(encodeSave({ ...blob, v: 99 }))).toBeNull();
+    // The shape mutations go through JSON directly — they are blobs this
+    // build never writes.
+    expect(decodeSave(JSON.stringify({ ...blob, scene: 'nowhere' }))).toBeNull();
+    expect(decodeSave(JSON.stringify({ ...blob, ships: 'nope' }))).toBeNull();
+    expect(decodeSave(encodeSave(blob))?.v).toBe(1);
+  });
+});

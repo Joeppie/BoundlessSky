@@ -2746,3 +2746,17 @@ button { font-family: inherit; }
 }
 
 .shipyard-confirm-cancel:hover { color: var(--text); border-color: var(--border); }
+
+/* =========================================================================
+   Menu save / load status line (src/ui/MenuScreen.ts)
+   ========================================================================= */
+
+.menu-status {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent-dim);
+  min-height: 1.1rem;
+  margin-top: -0.25rem;
+}

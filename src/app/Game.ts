@@ -35,9 +35,13 @@ import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
 import type { SystemPlanet } from '../game/System';
 import { loadOutfitterStock, loadOutfitCatalog } from '../data/OutfitterData';
-import { loadIntroMission } from '../data/MissionData';
-import { PlayerInfo } from '../game/PlayerInfo';
+import { loadIntroMission, INTRO_MISSION_NAME } from '../data/MissionData';
+import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
+import {
+  writeSave, readSave, applySaveBlob, loadShipModels,
+  type SaveScene,
+} from '../game/SaveLoad';
 import type { StartConditions } from '../game/StartConditions';
 import type { Mission } from '../game/Mission';
 import type { Ship } from '../game/Ship';
@@ -63,6 +67,11 @@ export class Game {
   private player = new PlayerInfo();
   private starting = false;
   private cornerHud: CornerHud;
+  // Where the player was — the menu's Save writes this into the blob and Load
+  // resumes the game there (the reference resumes the saved game in the state
+  // it was saved in). Updated at the two places the player can be: the planet
+  // menu and the flight view.
+  private resumeScene: SaveScene = 'planet';
 
   constructor(appElement: HTMLElement) {
     this.app = appElement;
@@ -167,6 +176,7 @@ export class Game {
   // the PlanetPanel when the player lands), and the planet panel's step offers
   // any offerable mission's conversation (PlanetPanel.cpp:186-198).
   private enterPlanetMenu(): void {
+    this.resumeScene = 'planet';
     this.showScreen(this.planetMenuScreen());
     this.maybeOfferIntroMission();
   }
@@ -202,6 +212,7 @@ export class Game {
     launchedFromPlanet = true,
     arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null,
   ): FlightScreen {
+    this.resumeScene = 'space';
     return new FlightScreen({
       audio: this.audio,
       player: this.player,
@@ -504,9 +515,94 @@ export class Game {
       () => this.startNewPilot(),
       () => this.continuePilot(),
       () => this.quit(),
+      () => this.saveGame(),
+      () => this.loadGame(),
     );
     menu.setPlayer(this.player.isLoaded() ? this.player : null);
     return menu;
+  }
+
+  // Save the running game into the single localStorage slot (the reference's
+  // PlayerInfo::Save writes the same substance to a save file). Returns
+  // whether the save landed — the menu reports a refusal (no pilot, storage
+  // unavailable).
+  private saveGame(): boolean {
+    if (!this.player.isLoaded()) return false;
+    return writeSave(this.player, this.resumeScene);
+  }
+
+  // Load the saved game: resolve the blob against the game data (the ship
+  // models, the start scenario and the accepted missions — the reference's
+  // PlayerInfo::Load reads the same nodes against GameData), apply it, and
+  // resume the game at the saved system. Returns a status message on failure,
+  // null when the game resumed (the menu is replaced either way).
+  private async loadGame(): Promise<string | null> {
+    const blob = readSave();
+    if (!blob) return 'No saved game found.';
+
+    let data: LoadedGameData;
+    let shipModels: Map<string, Ship>;
+    try {
+      [data, shipModels] = await Promise.all([
+        this.ensureData(),
+        loadShipModels((m) => console.warn(m)),
+      ]);
+    } catch (err) {
+      console.warn('save load: the game data failed to load', err);
+      return 'The saved game could not be loaded — the game data failed to load.';
+    }
+
+    // The fleet, with the models resolved by name. A model the data no longer
+    // defines drops its ship (the reference warns and skips it on load).
+    const ships: OwnedShip[] = [];
+    for (const entry of blob.ships) {
+      const model = shipModels.get(entry.model);
+      if (!model) {
+        console.warn(`save load: ship model "${entry.model}" is not in ships.txt — dropped`);
+        continue;
+      }
+      ships.push({
+        model,
+        givenName: entry.givenName,
+        outfits: entry.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
+        boughtDay: entry.boughtDay,
+      });
+    }
+
+    const start = data.starts.find(s => s.getIdentifier() === blob.startIdentifier) ?? null;
+    applySaveBlob(this.player, blob, { ships, start });
+
+    // The accepted missions re-parse against the restored conditions (the
+    // reference's Load reads mission nodes the same way). A mission the data
+    // no longer defines drops — its conditions still restored.
+    for (const name of blob.missions) {
+      if (name !== INTRO_MISSION_NAME) {
+        console.warn(`save load: accepted mission "${name}" is not in the data — dropped`);
+        continue;
+      }
+      try {
+        const { mission } = await loadIntroMission(this.player.conditions, (m) => console.warn(m));
+        if (!this.player.acceptedMissions.some(m => m.name === mission.name)) {
+          this.player.acceptedMissions.push(mission);
+        }
+        // An accepted mission is not offered again when the planet menu opens.
+        this.offeredIntroMissions.add(mission.name);
+      } catch (err) {
+        console.warn(`save load: mission "${name}" failed to load`, err);
+      }
+    }
+
+    // Resume at the saved system: the flight view when the player was in
+    // space with a ship to fly, else the planet menu (the reference places
+    // the player in the saved system and pops the panel they left). A space
+    // save without a flagship falls back to the planet menu — the flight view
+    // has no ship to fly.
+    if (blob.scene === 'space' && this.player.flagship()) {
+      this.showScreen(this.flightScreen(false, null));
+    } else {
+      this.enterPlanetMenu();
+    }
+    return null;
   }
 
   private quit(): void {
