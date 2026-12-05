@@ -43,6 +43,8 @@ import {
   chooseRoam,
   isLingering,
   lingerSeconds,
+  placeIntent,
+  raidAttraction,
   rollArrivalFleets,
   rollSeededFleets,
   type FleetLinkDir,
@@ -50,7 +52,9 @@ import {
   type FleetSpawnIntent,
   type FleetWorld,
 } from './Fleets';
-import type { FleetEvent } from './System';
+import type { Politics } from './Politics';
+import type { GovernmentInfo } from '../data/GovernmentData';
+import type { FleetEvent, SystemRaidFleet } from './System';
 
 // A minable asteroid's current position (miners fly to and hold at these).
 export interface TrafficMinable {
@@ -124,6 +128,19 @@ export interface TrafficFleetTick {
   elapsed: number;
   // True once the system-entry seeding has run.
   seeded: boolean;
+  // The politics layer and the governments, for the raiding parties and the
+  // entry preference. Null until they load — then no raids, friendly entry.
+  politics: Politics | null;
+  governments: Map<string, GovernmentInfo> | null;
+  systemGovernment: string;
+  // The raid fleets this system sends (its own lines, else its government's).
+  raidFleets: SystemRaidFleet[];
+  // The player's fleet attraction to raiding parties (the cargo-space sum of
+  // their ships, Ship.cpp:5822-5825).
+  playerAttraction: () => number;
+  // Called when a raiding party enters, so the flight view can tell the
+  // player their fleet drew it in (Engine.cpp:1591-1593).
+  onRaid?: (governmentDisplayName: string) => void;
 }
 
 export interface TrafficStepContext {
@@ -266,6 +283,9 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     planets: ctx.planets,
     center: ctx.center,
     minFleetPeriod: tick?.minFleetPeriod ?? 600,
+    politics: tick?.politics ?? null,
+    governments: tick?.governments ?? null,
+    systemGovernment: tick?.systemGovernment ?? '',
   };
 
   if (tick) {
@@ -278,6 +298,32 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
           for (let c = 0; c < hull.count; c += 1) {
             const ship = instantiate(intent, ctx, hull.name);
             if (ship) ships.push(ship);
+          }
+        }
+      }
+      // Raiding parties on entry (Engine.cpp:1582-1595): each raid fleet
+      // rolls ten times at its attraction; a fired roll places the party
+      // around a planet and the engine tells the player their fleet drew it
+      // in.
+      if (tick.politics) {
+        const playerAttraction = tick.playerAttraction();
+        for (const raid of tick.raidFleets) {
+          const attraction = raidAttraction(tick.politics, raid, tick.defs, playerAttraction);
+          if (attraction <= 0) continue;
+          for (let i = 0; i < 10; i += 1) {
+            if (rand() >= attraction) continue;
+            const def = tick.defs.get(raid.name);
+            if (!def) continue;
+            const intent = placeIntent(def, tick.catalog, world, rand);
+            if (!intent) continue;
+            for (const hull of intent.hulls) {
+              for (let c = 0; c < hull.count; c += 1) {
+                const ship = instantiate(intent, ctx, hull.name);
+                if (ship) ships.push(ship);
+              }
+            }
+            const displayName = tick.governments?.get(def.government)?.displayName ?? def.government;
+            tick.onRaid?.(displayName);
           }
         }
       }

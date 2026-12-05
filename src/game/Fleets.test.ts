@@ -17,6 +17,13 @@ import {
   type FleetWorld,
 } from './Fleets';
 import type { FleetDefinition } from '../data/FleetData';
+import type { GovernmentInfo } from '../data/GovernmentData';
+import { PLAYER_GOVERNMENT, Politics } from './Politics';
+import {
+  raidAttraction,
+  raidFleetsFor,
+  type FleetLinkDir,
+} from './Fleets';
 import { Ship } from './Ship';
 
 function def(overrides: Partial<FleetDefinition> = {}): FleetDefinition {
@@ -45,11 +52,14 @@ const planet = (name: string, inhabited = true) => ({
   government: 'Republic',
 });
 
-const world = (links: { name: string; dx: number; dy: number }[] = [], planets = [planet('Here')]): FleetWorld => ({
+const world = (links: FleetLinkDir[] = [], planets = [planet('Here')]): FleetWorld => ({
   links,
   planets,
   center: { x: 0, y: 0 },
   minFleetPeriod: 600,
+  politics: null,
+  governments: null,
+  systemGovernment: '',
 });
 
 describe('personality traits', () => {
@@ -108,7 +118,7 @@ describe('enterIntent', () => {
     // The default variant's hull, with a drive so jump entry is possible.
     ['Shuttle', ship('Shuttle', { hyperdrive: 1 })],
   ]);
-  const links = [{ name: 'There', dx: 1, dy: 0 }];
+  const links = [{ name: 'There', dx: 1, dy: 0, government: '' }];
 
   it('refuses fleets with no government, no variants, or derelict personalities', () => {
     expect(enterIntent({ name: 'Missing', period: 600 }, new Map(), catalog, world(links), Math.random)).toBeNull();
@@ -166,7 +176,7 @@ describe('rollArrivalFleets', () => {
 describe('chooseRoam', () => {
   it('a ship with no jump drive can only land', () => {
     for (let i = 0; i < 50; i += 1) {
-      const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 0 }, world([{ name: 'There', dx: 1, dy: 0 }]), Math.random);
+      const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 0 }, world([{ name: 'There', dx: 1, dy: 0, government: '' }]), Math.random);
       expect(choice.kind).toBe('planet');
     }
   });
@@ -175,7 +185,10 @@ describe('chooseRoam', () => {
     let systems = 0;
     let planets = 0;
     for (let i = 0; i < 200; i += 1) {
-      const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, world([{ name: 'There', dx: 1, dy: 0 }, { name: 'Other', dx: -1, dy: 0 }]), Math.random);
+      const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, world([
+        { name: 'There', dx: 1, dy: 0, government: '' },
+        { name: 'Other', dx: -1, dy: 0, government: '' },
+      ]), Math.random);
       if (choice.kind === 'system') systems += 1;
       if (choice.kind === 'planet') planets += 1;
     }
@@ -186,8 +199,8 @@ describe('chooseRoam', () => {
   it('prefers the direction the ship faces', () => {
     // Facing up (0 degrees): the link ahead (0, -1) outweighs the one behind.
     const w = world([
-      { name: 'Ahead', dx: 0, dy: -1 },
-      { name: 'Behind', dx: 0, dy: 1 },
+      { name: 'Ahead', dx: 0, dy: -1, government: '' },
+      { name: 'Behind', dx: 0, dy: 1, government: '' },
     ]);
     const counts = new Map<string, number>();
     for (let i = 0; i < 400; i += 1) {
@@ -206,5 +219,48 @@ describe('chooseRoam', () => {
     const w = world([], [planet('Rock', false)]);
     const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 0 }, w, Math.random);
     expect(choice.kind).toBe('hover');
+  });
+});
+describe('raid fleets', () => {
+  const defOf = (government: string): FleetDefinition => def({ government });
+  const gov = (name: string, reputation: number): GovernmentInfo => ({
+    name,
+    displayName: name,
+    initialPlayerReputation: reputation,
+    defaultAttitude: 0,
+    attitudeToward: new Map(),
+    raidFleets: [],
+  });
+  const politicsOf = (reputations: [string, number][]) =>
+    new Politics(new Map(reputations.map(([name, rep]) => [name, gov(name, rep)])));
+  const defs = new Map([
+    ['pirate raid', defOf('Pirate')],
+    ['merchant raid', defOf('Merchant')],
+  ]);
+
+  it('a system\'s own raid lines override its government\'s', () => {
+    const governments = new Map<string, GovernmentInfo>([['Republic', {
+      ...gov('Republic', 0),
+      raidFleets: [{ name: 'merchant raid', maxAttraction: 2, minAttraction: 0 }],
+    }]]);
+    expect(raidFleetsFor([], governments, 'Republic')).toHaveLength(1);
+    expect(raidFleetsFor(
+      [{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }],
+      governments,
+      'Republic',
+    )).toEqual([{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }]);
+    expect(raidFleetsFor([], governments, 'Unknown')).toHaveLength(0);
+  });
+
+  it('only a government the player is enemy of raids, and only under its attraction band', () => {
+    const p = politicsOf([[PLAYER_GOVERNMENT, 0], ['Pirate', -10], ['Merchant', 0]]);
+    const raid = { name: 'pirate raid', maxAttraction: 2, minAttraction: 0 };
+    // Pirate reputation -10: the player is its enemy.
+    expect(raidAttraction(p, raid, defs, 0)).toBe(0);
+    expect(raidAttraction(p, raid, defs, 1.5)).toBeCloseTo(0.0075, 6);
+    // Above the raid fleet's maximum attraction: no raid.
+    expect(raidAttraction(p, raid, defs, 5)).toBe(0);
+    // A government the player is not enemy of never raids.
+    expect(raidAttraction(p, { ...raid, name: 'merchant raid' }, defs, 1.5)).toBe(0);
   });
 });

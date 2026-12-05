@@ -85,12 +85,24 @@ export interface FleetEvent {
   period: number;
 }
 
+// One raid fleet the system sends when the player is the raiding government's
+// enemy (the `raid` lines of map systems.txt — System.cpp:311, which override
+// the government's own raid fleets, System.cpp:1181-1186).
+export interface SystemRaidFleet {
+  name: string;
+  maxAttraction: number;
+  minAttraction: number;
+}
+
 export interface System {
   name: string;
   government: string;
   attributes: string[];
   // The system's fleet-arrival events, in file order.
   fleetEvents: FleetEvent[];
+  // The system's own raid fleets, in file order (empty = the system uses its
+  // government's raid fleets).
+  raidFleets: SystemRaidFleet[];
   // The system's stars, in file order (the reference's isStar rule: the sprite
   // starts with "star/").
   stars: SystemStar[];
@@ -146,6 +158,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     government: '',
     attributes: [],
     fleetEvents: [],
+    raidFleets: [],
     stars: [],
     sprite: '',
     pos: { x: 0, y: 0 },
@@ -177,6 +190,17 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       } else {
         system.fleetEvents.push({ name, period: Math.round(period) });
       }
+    } else if (key === 'raid') {
+      // `raid "pirate raid" 8 2` — fleet, max attraction, min attraction
+      // (RaidFleet.cpp:34-48; the defaults are 2 and 0).
+      const name = child.tokenOr(1);
+      if (!name) {
+        onWarn?.(`system "${system.name}": raid line with no fleet (line ${child.lineNumber})`);
+        continue;
+      }
+      const maxAttraction = child.getSize() >= 3 ? Number(child.tokenOr(2)) || 2 : 2;
+      const minAttraction = child.getSize() >= 4 ? Number(child.tokenOr(3)) || 0 : 0;
+      system.raidFleets.push({ name, maxAttraction, minAttraction });
     } else if (key === 'pos' && child.getSize() >= 3) {
       const x = Number(child.tokenOr(1));
       const y = Number(child.tokenOr(2));
@@ -263,7 +287,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       system.planets.push({ name: objectName, sprite, distance, offset, period, moons });
     } else if (key === 'trade' || key === 'hazard' || key === 'haze'
       || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
-      || key === 'starfield' || key === 'raid' || key === 'arrival' || key === 'music' || key === 'speed') {
+      || key === 'starfield' || key === 'arrival' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.
       continue;
     } else {

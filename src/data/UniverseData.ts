@@ -16,6 +16,9 @@ export interface UniverseEntry {
   // System::Position on the star map.
   pos: { x: number; y: number };
   links: string[];
+  // The system's government (the systems.txt "government" line) — the fleet
+  // entry choice weighs neighbor governments against the fleet's.
+  government: string;
 }
 
 let universePromise: Promise<Map<string, UniverseEntry>> | null = null;
@@ -27,12 +30,14 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
     if (node.tokenOr(0) !== 'system') continue;
     const name = node.tokenOr(1);
     if (!name || entries.has(name)) continue;
-    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [] };
+    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [], government: '' };
     for (const child of node.children) {
       const key = child.tokenOr(0);
       if (key === 'link') {
         const link = child.tokenOr(1);
         if (link && !entry.links.includes(link)) entry.links.push(link);
+      } else if (key === 'government') {
+        entry.government = child.tokenOr(1);
       } else if (key === 'pos' && child.getSize() >= 3) {
         const x = Number(child.tokenOr(1));
         const y = Number(child.tokenOr(2));

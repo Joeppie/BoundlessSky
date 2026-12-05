@@ -36,16 +36,19 @@
 //   - Phrase ship names, formations and cargo are not read (no phrase loader).
 
 import type { FleetDefinition } from '../data/FleetData';
+import type { GovernmentInfo } from '../data/GovernmentData';
 import type { Ship } from './Ship';
-import type { FleetEvent } from './System';
+import type { FleetEvent, SystemRaidFleet } from './System';
+import { PLAYER_GOVERNMENT, Politics } from './Politics';
 
 // A linked system as a direction from the system center (unit vector in the
 // clock-orientation plane: 0 degrees = up = -y), for the facing-weighted roam
-// choice.
+// choice, and the neighbor's government for the entry preference.
 export interface FleetLinkDir {
   name: string;
   dx: number;
   dy: number;
+  government: string;
 }
 
 // A planet traffic may enter from, place around or land on.
@@ -68,6 +71,13 @@ export interface FleetWorld {
   // The system's smallest fleet period (the reference's MinimumFleetPeriod):
   // how long a lingering ship stays.
   minFleetPeriod: number;
+  // The politics layer, for the entry preference (Fleet.cpp:239-261 weighs
+  // whether the system welcomes the fleet's government and which neighbors
+  // are the fleet government's enemies). Null until politics loads — then
+  // every government is treated as friendly, as before.
+  politics: Politics | null;
+  governments: Map<string, GovernmentInfo> | null;
+  systemGovernment: string;
 }
 
 // One fleet the spawner should create: which definition, which hulls it
@@ -133,20 +143,41 @@ export function pickVariant(def: FleetDefinition, rand: () => number): { name: s
 // One system's worth of entry options (Fleet::Enter:214-277): the linked
 // systems the fleet could come from, and the inhabited planets it could take
 // off from (a surveillance personality never takes off from planets).
+//
+// The reference's preference (Fleet.cpp:239-251): when the system does not
+// welcome the fleet's government, neighbors that are the fleet government's
+// enemies get one copy in the choice vector and neighbors that are friendly to
+// it get eight — attack fleets do not come from what ought to be a safe
+// direction. Planets whose government is the fleet government's enemy are
+// never departure points (Fleet.cpp:256-261). Travel restrictions are absent
+// (docs/LIMITS.md).
 function entryOptions(
   world: FleetWorld,
   canEnterFromPlanets: boolean,
+  fleetGovernment: string,
   rand: () => number,
 ): { kind: 'jump'; source: string } | { kind: 'takeoff'; planet: FleetPlanetInfo } | null {
-  const planets = canEnterFromPlanets ? world.planets.filter((p) => p.inhabited) : [];
-  const options = world.links.length + planets.length;
+  const politics = world.politics;
+  const isWelcomeHere = !politics || !world.systemGovernment
+    || !politics.isEnemy(world.systemGovernment, fleetGovernment);
+  const linkVector: string[] = [];
+  for (const link of world.links) {
+    const neighborEnemy = politics && link.government
+      ? politics.isEnemy(link.government, fleetGovernment)
+      : false;
+    if (isWelcomeHere || neighborEnemy) linkVector.push(link.name);
+    else for (let i = 0; i < 8; i += 1) linkVector.push(link.name);
+  }
+  const planets = canEnterFromPlanets
+    ? world.planets.filter(
+        (p) => p.inhabited && (!politics || !p.government || !politics.isEnemy(p.government, fleetGovernment)),
+      )
+    : [];
+  const options = linkVector.length + planets.length;
   if (options === 0) return null;
   const choice = Math.floor(rand() * options);
-  if (choice < world.links.length) {
-    const link = world.links[choice % world.links.length];
-    return { kind: 'jump', source: link.name };
-  }
-  return { kind: 'takeoff', planet: planets[(choice - world.links.length) % planets.length] };
+  if (choice < linkVector.length) return { kind: 'jump', source: linkVector[choice] };
+  return { kind: 'takeoff', planet: planets[choice - linkVector.length] };
 }
 
 // Build one spawn intent from a fired event (Fleet::Enter).
@@ -168,12 +199,14 @@ export function enterIntent(
   // spawns nothing (the reference skips invalid models, Fleet.cpp:515).
   const resolved = hulls.filter((h) => catalog.has(h.name));
   if (resolved.length === 0) return null;
-  const entry = entryOptions(world, !isSurveillance(def.personality), rand);
+  const entry = entryOptions(world, !isSurveillance(def.personality), def.government, rand);
   if (!entry) return null;
   if (entry.kind === 'jump') {
     // A fleet that can only enter from a system must be able to reach one.
     if (!canJump(resolved, catalog)) {
-      const planets = world.planets.filter((p) => p.inhabited);
+      const planets = world.planets.filter(
+        (p) => p.inhabited && (!world.politics || !p.government || !world.politics.isEnemy(p.government, def.government)),
+      );
       if (planets.length === 0) return null;
       return {
         def,
@@ -186,6 +219,25 @@ export function enterIntent(
     return { def, hulls: resolved, mode: 'jump', planet: null, source: entry.source };
   }
   return { def, hulls: resolved, mode: 'takeoff', planet: entry.planet, source: null };
+}
+
+// A placed fleet intent (Fleet::Place's centering): around a random inhabited
+// planet, or the system center when none is inhabited.
+export function placeIntent(
+  def: FleetDefinition,
+  catalog: Map<string, Ship>,
+  world: FleetWorld,
+  rand: () => number,
+): FleetSpawnIntent | null {
+  const hulls = pickVariant(def, rand);
+  if (!hulls) return null;
+  const resolved = hulls.filter((h) => catalog.has(h.name));
+  if (resolved.length === 0) return null;
+  const inhabited = world.planets.filter((p) => p.inhabited);
+  const planet = inhabited.length > 0
+    ? inhabited[Math.floor(rand() * inhabited.length) % inhabited.length]
+    : null;
+  return { def, hulls: resolved, mode: 'place', planet, source: null };
 }
 
 // The reference's system-entry seeding (Engine.cpp:1552-1580): five simulated
@@ -205,20 +257,40 @@ export function rollSeededFleets(
       const def = defs.get(event.name);
       if (!def || !def.government || def.variants.length === 0) continue;
       if (Math.floor(rand() * event.period) >= 60) continue;
-      const hulls = pickVariant(def, rand);
-      if (!hulls) continue;
-      const resolved = hulls.filter((h) => catalog.has(h.name));
-      if (resolved.length === 0) continue;
-      // Place centers on a random inhabited planet (Fleet::ChooseCenter);
-      // with none, on the system center (Point(), radius 0).
-      const inhabited = world.planets.filter((p) => p.inhabited);
-      const planet = inhabited.length > 0
-        ? inhabited[Math.floor(rand() * inhabited.length) % inhabited.length]
-        : null;
-      intents.push({ def, hulls: resolved, mode: 'place', planet, source: null });
+      const intent = placeIntent(def, catalog, world, rand);
+      if (intent) intents.push(intent);
     }
   }
   return intents;
+}
+
+// The raid fleets a system sends (System::RaidFleets, System.cpp:1181-1186):
+// the system's own `raid` lines where it has them, else its government's.
+export function raidFleetsFor(
+  systemRaidFleets: SystemRaidFleet[],
+  governments: Map<string, GovernmentInfo> | null,
+  systemGovernment: string,
+): SystemRaidFleet[] {
+  if (systemRaidFleets.length > 0) return systemRaidFleets;
+  return governments?.get(systemGovernment)?.raidFleets ?? [];
+}
+
+// The chance a raiding party enters per roll (PlayerInfo::
+// RaidFleetAttraction, PlayerInfo.cpp:1558-1580, minus deterrence: the
+// weapon-strength half of the factors is not modeled, docs/LIMITS.md). Only
+// a government the player is an enemy of raids at all — and only while the
+// player's fleet attraction stays under the raid fleet's maximum.
+export function raidAttraction(
+  politics: Politics,
+  raid: SystemRaidFleet,
+  defs: Map<string, FleetDefinition>,
+  playerAttraction: number,
+): number {
+  const def = defs.get(raid.name);
+  if (!def || !def.government) return 0;
+  if (!politics.isEnemy(def.government, PLAYER_GOVERNMENT)) return 0;
+  if (raid.maxAttraction > 0 && playerAttraction > raid.maxAttraction) return 0;
+  return 0.005 * (playerAttraction - raid.minAttraction);
 }
 
 // One second of the reference's per-second roll (Engine::SpawnFleets): each

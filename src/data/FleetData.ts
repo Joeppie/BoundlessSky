@@ -19,7 +19,7 @@
 import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
-import { parseShip, type Ship } from '../game/Ship';
+import { inheritFromBase, parseShip, type Ship } from '../game/Ship';
 
 // One weighted variant: the hulls it spawns and how often the variant occurs.
 export interface FleetVariant {
@@ -67,25 +67,61 @@ const FLEET_FILES = [
   '/content/data/wanderer/wanderers.txt',
 ];
 
+// Every file in the reference data tree that defines top-level `ship` nodes —
+// the ship files, the variant files (a variant node names only what it
+// changes and inherits the rest from its base, Ship.cpp:937), and the mission
+// files that define the hulls their NPCs fly. The reference loads all of them
+// into one catalog; so do we.
 const SHIP_FILES = [
   '/content/data/avgi/avgi ships.txt',
+  '/content/data/avgi/windjammers.txt',
   '/content/data/bunrodea/bunrodea ships.txt',
   '/content/data/coalition/coalition ships.txt',
   '/content/data/drak/drak ships.txt',
+  '/content/data/drak/indigenous.txt',
   '/content/data/gegno/gegno ships.txt',
   '/content/data/hai/hai ships.txt',
+  '/content/data/human/deep missions.txt',
+  '/content/data/human/derelicts.txt',
+  '/content/data/human/free worlds 0 prologue.txt',
+  '/content/data/human/free worlds 1 start.txt',
+  '/content/data/human/free worlds 3 reconciliation.txt',
+  '/content/data/human/free worlds side plots.txt',
+  '/content/data/human/human missions.txt',
+  '/content/data/human/intro missions.txt',
+  '/content/data/human/kestrel.txt',
+  '/content/data/human/marauders.txt',
   '/content/data/human/ships.txt',
+  '/content/data/human/syndicate jobs.txt',
+  '/content/data/human/variants.txt',
+  '/content/data/iije/iije.txt',
+  '/content/data/incipias/incipias first contact.txt',
   '/content/data/incipias/incipias ships.txt',
+  '/content/data/incipias/tace mesa.txt',
   '/content/data/kahet/aberrant ships.txt',
+  '/content/data/kahet/beyond patir assets.txt',
+  '/content/data/kahet/kahet missions.txt',
   '/content/data/kahet/kahet ships.txt',
+  '/content/data/korath/korath missions.txt',
   '/content/data/korath/korath ships.txt',
+  '/content/data/korath/korath variants.txt',
+  '/content/data/korath/nanobots.txt',
+  '/content/data/persons.txt',
   '/content/data/pug/pug ships.txt',
   '/content/data/quarg/quarg ships.txt',
+  '/content/data/remnant/remnant 1 introduction.txt',
+  '/content/data/remnant/remnant jobs.txt',
   '/content/data/remnant/remnant ships.txt',
   '/content/data/rulei/rulei ships.txt',
+  '/content/data/sheragi/archaeology missions.txt',
   '/content/data/sheragi/sheragi ships.txt',
+  '/content/data/starts.txt',
+  '/content/data/successors/predecessors.txt',
   '/content/data/successors/successor ships.txt',
+  '/content/data/successors/successor variants.txt',
+  '/content/data/vyrmeid/vyrmeid.txt',
   '/content/data/wanderer/wanderer ships.txt',
+  '/content/data/wanderer/wanderers start.txt',
 ];
 
 // Pure parse: one `fleet` node into a definition. Exported so tests can feed
@@ -163,23 +199,39 @@ export function loadFleetDefinitions(onWarn?: (message: string) => void): Promis
   return fleetPromise;
 }
 
-// The full ship catalog — every faction's ships.txt, so any fleet variant's
-// hull names resolve (the reference resolves against all of its data). Ships
-// a file does not define are skipped by the spawner, as the reference skips
-// invalid models (Fleet.cpp:515). Memoized; a failed attempt does not poison.
+// The full ship catalog — every file that defines ship nodes, so any fleet
+// variant's hull names resolve (the reference resolves against all of its
+// data). Two passes: plain `ship "Name"` nodes first, then variant nodes
+// (`ship "Base" "Variant name"`), which inherit everything they do not state
+// from their base (Ship.cpp:937, 964-975). Ships a file does not define are
+// skipped by the spawner, as the reference skips invalid models (Fleet.cpp
+// :515). Memoized; a failed attempt does not poison.
 export function loadShipCatalog(onWarn?: (message: string) => void): Promise<Map<string, Ship>> {
   if (!catalogPromise) {
     const promise = (async () => {
       const texts = await Promise.all(SHIP_FILES.map((url) => fetchText(url).catch(() => '')));
       const ships = new Map<string, Ship>();
+      const variants: { node: DataNode }[] = [];
       for (const text of texts) {
         if (!text) continue;
         const root = parseData(text, { onWarn });
         for (const node of root.children) {
           if (node.tokenOr(0) !== 'ship') continue;
+          if (node.getSize() >= 3) {
+            variants.push({ node });
+            continue;
+          }
           const ship = parseShip(node, onWarn);
           if (ship.isValid) ships.set(ship.name, ship);
         }
+      }
+      for (const { node } of variants) {
+        const base = ships.get(node.tokenOr(1));
+        const ship = parseShip(node, onWarn);
+        if (!ship.isValid) continue;
+        ship.name = node.tokenOr(2) || ship.name;
+        if (base) inheritFromBase(ship, base);
+        ships.set(ship.name, ship);
       }
       return ships;
     })();

@@ -34,6 +34,15 @@ describe('parseSystem (the real Rutilicus system)', () => {
     expect(warnings).toHaveLength(2);
   });
 
+  it('reads raid fleets with their attraction band', () => {
+    const root = parseData('system "Test"\n\traid "pirate raid"\n\traid "Heavy Raiders" 8 2\n');
+    const parsed = parseSystem(root.children[0]!);
+    expect(parsed.raidFleets).toEqual([
+      { name: 'pirate raid', maxAttraction: 2, minAttraction: 0 },
+      { name: 'Heavy Raiders', maxAttraction: 8, minAttraction: 2 },
+    ]);
+  });
+
   it('lists the planets — named New Boston, with scenery', () => {
     expect(system.planets.length).toBe(5);
     const newBoston = system.planets.find(p => p.name === 'New Boston')!;

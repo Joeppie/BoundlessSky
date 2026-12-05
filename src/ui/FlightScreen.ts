@@ -51,7 +51,9 @@ import {
 } from '../game/Traffic';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
-import type { FleetLinkDir, FleetPlanetInfo } from '../game/Fleets';
+import { loadGovernments } from '../data/GovernmentData';
+import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
+import { Politics } from '../game/Politics';
 import type { ShipInfo } from '../game/ShipInfo';
 import {
   createFlightState,
@@ -953,7 +955,8 @@ export class FlightScreen {
       loadShipCatalog((m) => console.warn(m)),
       loadOutfitCatalog((m) => console.warn(m)),
       loadUniverse((m) => console.warn(m)),
-    ]).then(([defs, catalog, outfitCatalog, universe]) => {
+      loadGovernments((m) => console.warn(m)),
+    ]).then(([defs, catalog, outfitCatalog, universe, governments]) => {
       const links: FleetLinkDir[] = [];
       for (const name of system.links) {
         const entry = universe.get(name);
@@ -961,9 +964,10 @@ export class FlightScreen {
         const dx = entry.pos.x - system.pos.x;
         const dy = entry.pos.y - system.pos.y;
         const len = Math.hypot(dx, dy) || 1;
-        links.push({ name, dx: dx / len, dy: dy / len });
+        links.push({ name, dx: dx / len, dy: dy / len, government: entry.government });
       }
       const periods = system.fleetEvents.map((e) => e.period);
+      const politics = new Politics(governments);
       this.trafficFleet = {
         events: system.fleetEvents,
         defs,
@@ -973,6 +977,19 @@ export class FlightScreen {
         minFleetPeriod: periods.length > 0 ? Math.min(...periods) : 600,
         elapsed: 0,
         seeded: false,
+        politics,
+        governments,
+        systemGovernment: system.government,
+        raidFleets: raidFleetsFor(system.raidFleets, governments, system.government),
+        // The player's fleet attraction to raiding parties: the cargo-space
+        // sum of their ships (Ship.cpp:5822-5825).
+        playerAttraction: () => this.player.ships.reduce(
+          (sum, owned) => sum + Math.max(0, 0.4 * Math.sqrt(owned.model.cargoSpace) - 1.8),
+          0,
+        ),
+        onRaid: (displayName) => this.setStatusMessage(
+          `Your fleet has attracted the interest of a ${displayName} raiding party.`,
+        ),
       };
     }).catch((err) => console.warn('fleet data failed to load', err));
   }

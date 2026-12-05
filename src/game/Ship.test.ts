@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { inheritFromBase, Ship } from './Ship';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseShip } from './Ship.ts';
@@ -57,5 +58,41 @@ describe('Ship (from ships.txt)', () => {
     // There is intentionally no such ship; parseShip of a real node works,
     // but unknown names must be caught by the caller (the shipyard warns).
     expect(node).toBeUndefined();
+  });
+});
+
+describe('inheritFromBase (variant ships)', () => {
+  it('takes every field the variant leaves unset from its base', () => {
+    const base = new Ship();
+    base.name = 'Argosy';
+    base.sprite = 'ship/argosy';
+    base.category = 'Heavy Warship';
+    base.cargoSpace = 200;
+    base.mass = 500;
+    base.attributes = { thrust: 30000, drag: 50, hyperdrive: 1 };
+    base.outfits = [{ name: ' outfitter', count: 1 } as never];
+    const variant = new Ship();
+    variant.name = 'Argosy (Blaster)';
+    variant.attributes = { thrust: 40000 };
+    inheritFromBase(variant, base);
+    expect(variant.attributes.thrust).toBe(40000);
+    expect(variant.attributes.drag).toBe(50);
+    expect(variant.attributes.hyperdrive).toBe(1);
+    expect(variant.sprite).toBe('ship/argosy');
+    expect(variant.category).toBe('Heavy Warship');
+    expect(variant.cargoSpace).toBe(200);
+    expect(variant.mass).toBe(500);
+    expect(variant.outfits).toHaveLength(1);
+  });
+
+  it('keeps what the variant states', () => {
+    const base = new Ship();
+    base.name = 'Clipper';
+    base.sprite = 'ship/clipper';
+    const variant = new Ship();
+    variant.name = 'Clipper (Speedy)';
+    variant.sprite = 'ship/clipper2';
+    inheritFromBase(variant, base);
+    expect(variant.sprite).toBe('ship/clipper2');
   });
 });

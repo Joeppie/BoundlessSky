@@ -62,6 +62,43 @@ function stringStat(node: DataNode, key: string): string {
   return child.token(1);
 }
 
+// A variant node (`ship "Base" "Variant name"`) carries only what it changes:
+// the reference copies any attribute the variant does not define from its base
+// model (Ship.cpp:937, and the outfits/hardpoints inheritance at Ship.cpp
+// :964-975). Merge a freshly parsed variant onto its base the same way: every
+// field the variant leaves unset takes the base's.
+const INHERITED_NUMERIC_FIELDS = [
+  'cost',
+  'shields',
+  'hull',
+  'requiredCrew',
+  'bunks',
+  'mass',
+  'drag',
+  'heatDissipation',
+  'fuelCapacity',
+  'cargoSpace',
+  'outfitSpace',
+  'weaponCapacity',
+  'engineCapacity',
+  'gunPorts',
+  'turretMounts',
+] as const;
+
+export function inheritFromBase(ship: Ship, base: Ship): Ship {
+  for (const key of Object.keys(base.attributes)) {
+    if (!(key in ship.attributes)) ship.attributes[key] = base.attributes[key];
+  }
+  if (ship.sprite === null) ship.sprite = base.sprite;
+  if (ship.thumbnail === null) ship.thumbnail = base.thumbnail;
+  if (ship.category === '') ship.category = base.category;
+  if (ship.outfits.length === 0) ship.outfits = base.outfits;
+  for (const field of INHERITED_NUMERIC_FIELDS) {
+    if ((ship[field] as number) === 0) ship[field] = base[field] as number;
+  }
+  return ship;
+}
+
 // Parse one `ship "<name>"` node from a ships.txt file.
 export function parseShip(node: DataNode, onWarn?: (message: string) => void): Ship {
   const ship = new Ship();

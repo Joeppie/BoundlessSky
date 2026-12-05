@@ -171,15 +171,25 @@ orbital positions, animated asteroids.
   events, so their sky is sparse between arrivals — that is the reference's
   behavior, not a stub. Busy ports fill because their events are many and
   short-period.
-- **No raiding parties.** The reference's raid fleets enter on the player's
-  attraction (`PlayerInfo::RaidFleetAttraction`), which reads reputations with
-  hostile governments; this milestone models neither combat nor reputation, so
-  the mechanism has nothing to read and is absent rather than inert.
-- **No government diplomacy.** Fleet entry and landing choice treat every
-  government as friendly (the reference prefers entry from systems its
-  government is welcome in, and planets its government is not restricted
-  from). Planet governments are read for the landing choice; relations are
-  not.
+- **Raiding parties exist, but only part of the reference's arithmetic.**
+  Their entry (Engine.cpp:1582-1595) is ported: each raid fleet of the system
+  (its own `raid` lines, else its government's) rolls ten times per system
+  entry at its attraction, and a fired roll places the party and tells the
+  player their fleet drew it in. The attraction reads the player's fleet
+  attraction — the cargo-space sum of their ships (Ship.cpp:5822) — but the
+  reference subtracts a weapon-strength deterrence (Ship.cpp:5829+) that this
+  milestone does not model, so raid rates run high.
+- **Reputation never moves during play.** It is seeded per government from
+  its `player reputation` (Pirate -10, so a fresh pilot is the pirate
+  government's enemy from day one and raids can fire), but the reference's
+  movers — offenses and fines, bribery, provocation, mission rewards — are
+  not ported, so the seeded values are the only values a save ever holds.
+- **Government diplomacy is read, partially used.** The attitude matrix and
+  the initial reputations drive the hostility question (Politics.cpp:77-103)
+  and the fleet entry preference (attack fleets avoid safe directions; enemy
+  governments' planets are never departure points). Travel restrictions
+  (`IsRestrictedFrom`) are not parsed, and two governments that are neither
+  the player's are only weighed through attitudes.
 - **No jump fuel.** Every hull with a hyperdrive or jump drive behaves as if
   it had one jump in the tank, and landing refuels it; the reference tracks
   fuel per ship. A hull with no drive never picks a system target — it lands
