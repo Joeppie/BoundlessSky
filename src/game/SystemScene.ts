@@ -55,6 +55,11 @@ export const FIELD_HALF = WRAP / 2;
 const CALM_DRIFT = 0.35;
 const CALM_SPIN = 0.3;
 
+// How many in-system days pass per simulation step. The reference re-places
+// every body from the advancing date (System::SetDate); we advance a slow
+// day-rate per step so a planet's orbit reads as a stately turn, not a spin.
+const ORBIT_DAYS_PER_STEP = 1 / 1200;
+
 // Good enough for a static milestone render.
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
@@ -79,6 +84,8 @@ export interface PlanetPlacement {
   // The orbital speed (degrees per day) and the object's angle today.
   speed: number;
   angle: number;
+  // The orbital radius, so stepScene can re-place the planet as it turns.
+  distance: number;
 }
 
 export interface MoonPlacement {
@@ -86,6 +93,10 @@ export interface MoonPlacement {
   moon: MoonObject;
   x: number;
   y: number;
+  // The moon's orbital parameters around its parent, for stepScene.
+  distance: number;
+  speed: number;
+  angle: number;
 }
 
 export interface AsteroidInstance {
@@ -210,7 +221,7 @@ export function buildScene(
     // Planets orbit the summed star mass.
     const speed = objectSpeed(planet.distance, planet.period, false, starMass, numStars, starMass, starDistance);
     const placed = placeAt(planet.distance, speed, planet.offset, now);
-    planets.push({ planet, x: placed.x, y: placed.y, speed, angle: placed.angle });
+    planets.push({ planet, x: placed.x, y: placed.y, speed, angle: placed.angle, distance: planet.distance });
 
     // Moons — positioned relative to the parent planet, at the parent's mass.
     const parentMass = masses.masses.get(planet.sprite) ?? 0;
@@ -222,6 +233,9 @@ export function buildScene(
         moon,
         x: placed.x + moonPlaced.x,
         y: placed.y + moonPlaced.y,
+        distance: moon.distance,
+        speed: moonSpeed,
+        angle: moonPlaced.angle,
       });
     }
   }
@@ -315,6 +329,24 @@ export function buildScene(
 // for the minables). Regular asteroids drift on their velocity and wrap at
 // the field's periodicity; minables advance along their ellipses.
 export function stepScene(scene: ScenePlacement): void {
+  // Planets and moons orbit slowly as time passes (the reference's SetDate
+  // re-placement, at a slow day-rate per step so the system visibly turns).
+  for (const planet of scene.planets) {
+    planet.angle += planet.speed * ORBIT_DAYS_PER_STEP;
+    const a = (planet.angle * Math.PI) / 180;
+    planet.x = Math.sin(a) * planet.distance;
+    planet.y = -Math.cos(a) * planet.distance;
+  }
+  const planetById = new Map<SystemPlanet, PlanetPlacement>();
+  for (const planet of scene.planets) planetById.set(planet.planet, planet);
+  for (const moon of scene.moons) {
+    moon.angle += moon.speed * ORBIT_DAYS_PER_STEP;
+    const parent = planetById.get(moon.planet);
+    const a = (moon.angle * Math.PI) / 180;
+    moon.x = (parent ? parent.x : 0) + Math.sin(a) * moon.distance;
+    moon.y = (parent ? parent.y : 0) - Math.cos(a) * moon.distance;
+  }
+
   for (const asteroid of scene.asteroids) {
     // Spin the object.
     asteroid.angle += asteroid.spin;

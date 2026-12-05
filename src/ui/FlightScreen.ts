@@ -33,7 +33,13 @@ import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
-import { stepScene, type ScenePlacement, type AsteroidInstance } from '../game/SystemScene';
+import {
+  stepScene,
+  type ScenePlacement,
+  type AsteroidInstance,
+  type PlanetPlacement,
+  type MoonPlacement,
+} from '../game/SystemScene';
 import {
   spawnTraffic,
   stepTraffic,
@@ -676,7 +682,10 @@ export class FlightScreen {
     // physics (the reference's fleets, AI::MoveIndependent).
     this.buildTraffic();
 
-    // Planets — named and scenery — at their SetDate positions.
+    // Planets — named and scenery — at their SetDate positions, orbiting from
+    // here on (stepScene advances them; updatePlanetTransforms follows).
+    this.planetEls = [];
+    this.moonEls = [];
     for (const placement of scene.planets) {
       const planet = placement.planet;
       const pos = { x: placement.x, y: placement.y };
@@ -700,17 +709,16 @@ export class FlightScreen {
       spriteEl.setAttribute('height', '90');
       spriteEl.setAttribute('class', 'flight-planet');
       spriteEl.setAttribute('data-planet-name', planet.name ?? '');
+      // The sprite follows its orbiting placement (updatePlanetTransforms);
+      // sw/sh are filled in once the sprite has loaded.
+      const entry: { el: SVGImageElement; label: SVGTextElement | null; placement: PlanetPlacement; sw: number; sh: number; last: string } =
+        { el: spriteEl, label, placement, sw: 0, sh: 0, last: '' };
+      this.planetEls.push(entry);
       spriteEl.addEventListener('load', () => {
-        // Centre the label over the actual sprite (which may differ from 90px).
         const w = (spriteEl as unknown as { naturalWidth?: number }).naturalWidth ?? 180;
         const h = (spriteEl as unknown as { naturalHeight?: number }).naturalHeight ?? 180;
-        const sw = w * SPRITE_WORLD_SCALE;
-        const sh = h * SPRITE_WORLD_SCALE;
-        spriteEl.setAttribute('x', String(pos.x - sw / 2));
-        spriteEl.setAttribute('y', String(pos.y - sh / 2));
-        spriteEl.setAttribute('width', String(sw));
-        spriteEl.setAttribute('height', String(sh));
-        if (label) label.setAttribute('y', String(pos.y - sh / 2 - 10));
+        entry.sw = w * SPRITE_WORLD_SCALE;
+        entry.sh = h * SPRITE_WORLD_SCALE;
         // Named planets are landable — record the radius for the landing gate
         // (the reference's StellarObject::Radius: half the sprite's smaller
         // dimension, in world units — one sprite pixel is two world units).
@@ -737,15 +745,14 @@ export class FlightScreen {
       moon.setAttribute('width', '100');
       moon.setAttribute('height', '100');
       moon.setAttribute('class', 'flight-moon');
+      const moonEntry: { el: SVGImageElement; placement: MoonPlacement; sw: number; sh: number; last: string } =
+        { el: moon, placement, sw: 0, sh: 0, last: '' };
+      this.moonEls.push(moonEntry);
       moon.addEventListener('load', () => {
         const w = (moon as unknown as { naturalWidth?: number }).naturalWidth ?? 100;
         const h = (moon as unknown as { naturalHeight?: number }).naturalHeight ?? 100;
-        const sw = w * SPRITE_WORLD_SCALE;
-        const sh = h * SPRITE_WORLD_SCALE;
-        moon.setAttribute('x', String(placement.x - sw / 2));
-        moon.setAttribute('y', String(placement.y - sh / 2));
-        moon.setAttribute('width', String(sw));
-        moon.setAttribute('height', String(sh));
+        moonEntry.sw = w * SPRITE_WORLD_SCALE;
+        moonEntry.sh = h * SPRITE_WORLD_SCALE;
       });
       this.worldGroup.appendChild(moon);
     }
@@ -1042,6 +1049,39 @@ export class FlightScreen {
     this.refreshShipTargetMarker();
   }
 
+  // Planet and moon sprites follow their orbiting placements (stepScene
+  // advances the orbits). sw/sh are the drawn world size once the sprite has
+  // loaded; until then the update skips them.
+  private planetEls: { el: SVGImageElement; label: SVGTextElement | null; placement: PlanetPlacement; sw: number; sh: number; last: string }[] = [];
+  private moonEls: { el: SVGImageElement; placement: MoonPlacement; sw: number; sh: number; last: string }[] = [];
+
+  private updatePlanetTransforms(): void {
+    for (const entry of this.planetEls) {
+      if (entry.sw <= 0) continue;
+      const key = `${entry.placement.x.toFixed(1)},${entry.placement.y.toFixed(1)},${entry.sw}`;
+      if (key === entry.last) continue;
+      entry.last = key;
+      entry.el.setAttribute('x', String(entry.placement.x - entry.sw / 2));
+      entry.el.setAttribute('y', String(entry.placement.y - entry.sh / 2));
+      entry.el.setAttribute('width', String(entry.sw));
+      entry.el.setAttribute('height', String(entry.sh));
+      if (entry.label) {
+        entry.label.setAttribute('x', String(entry.placement.x));
+        entry.label.setAttribute('y', String(entry.placement.y - entry.sh / 2 - 10));
+      }
+    }
+    for (const entry of this.moonEls) {
+      if (entry.sw <= 0) continue;
+      const key = `${entry.placement.x.toFixed(1)},${entry.placement.y.toFixed(1)},${entry.sw}`;
+      if (key === entry.last) continue;
+      entry.last = key;
+      entry.el.setAttribute('x', String(entry.placement.x - entry.sw / 2));
+      entry.el.setAttribute('y', String(entry.placement.y - entry.sh / 2));
+      entry.el.setAttribute('width', String(entry.sw));
+      entry.el.setAttribute('height', String(entry.sh));
+    }
+  }
+
   private updateAsteroidTransforms(): void {
     for (const entry of this.asteroidEls) {
       const transform = `translate(${entry.instance.x.toFixed(1)}, ${entry.instance.y.toFixed(1)}) rotate(${entry.instance.angle.toFixed(1)})`;
@@ -1224,9 +1264,13 @@ export class FlightScreen {
     if (!this.landing) return;
     // The reference: while landing, the ship eases toward the planet center
     // (position = .97 × position + .03 × target) and the view zooms in by
-    // landingSpeed per step; at zoom 0 the ship has landed.
+    // landingSpeed per step; at zoom 0 the ship has landed. Bleed off speed
+    // as it eases so an arrival that was not yet slow still settles.
     this.state.x = 0.97 * this.state.x + 0.03 * this.landing.x;
     this.state.y = 0.97 * this.state.y + 0.03 * this.landing.y;
+    this.state.vx *= 0.85;
+    this.state.vy *= 0.85;
+    this.state.speed = Math.hypot(this.state.vx, this.state.vy);
     this.landing.count += 1;
     if (this.landing.count >= this.landing.total) {
       const target = this.landing.target;
@@ -1353,7 +1397,10 @@ export class FlightScreen {
     this.audio.play('soft');
     const pos = this.planetSystemPosition(this.targetPlanet.planet);
     const radius = this.planetRadius(this.targetPlanet.planet);
-    if (canLand(this.state, this.physics!, pos.x, pos.y, radius)) {
+    const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
+    if (dist <= radius) {
+      // Over the planet: the descent brakes and eases in — landing does not
+      // require arriving already slow.
       this.beginLanding();
       return;
     }
@@ -1464,6 +1511,7 @@ export class FlightScreen {
     this.refreshShipTransform();
     this.updateCamera();
     this.updateAsteroidTransforms();
+    this.updatePlanetTransforms();
     this.updateTrafficTransforms();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;

@@ -222,7 +222,10 @@ export class ShipyardScreen {
     const leaveButton = document.createElement('button');
     leaveButton.type = 'button';
     leaveButton.className = 'shipyard-leave';
-    leaveButton.innerHTML = '<span class="menu-key">L</span> Leave — no ship, no quest';
+    // Plain "Leave" — the old "no ship, no quest" suffix was a legacy-model
+    // invention: after a purchase you do have a ship, and the intro quest is
+    // offered from the planet menu, so the suffix was simply wrong.
+    leaveButton.innerHTML = '<span class="menu-key">L</span> Leave';
     leaveButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     leaveButton.addEventListener('click', () => { this.audio.play('normal'); this.onLeave(); });
     footer.append(this.buyButton, leaveButton);
