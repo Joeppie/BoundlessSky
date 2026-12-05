@@ -35,6 +35,8 @@
 
 import { createScreen } from './Panel';
 import { MapScreen } from './MapScreen';
+import { TouchControls } from './TouchControls';
+import { showTouchControls } from '../util/device';
 import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 import { loadSystem } from '../data/SystemData';
 import { explosionSoundKey, weaponSoundKey, type Audio } from '../audio/Audio';
@@ -295,6 +297,8 @@ export class FlightScreen {
   // The fire command held (the reference's Command::PRIMARY — Tab,
   // keys.txt:7 "Fire primary weapon" 9 = SDLK_TAB).
   private firingHeld = false;
+  // The on-screen touch controls (phone), built only when they show.
+  private touchControls: TouchControls | null = null;
   private weaponSystem: WeaponSystem | null = null;
   private weaponInfoFailed = false;
   // The player's shields/hull — the reference's levels.shields/hull
@@ -351,7 +355,19 @@ export class FlightScreen {
     menuBtn.textContent = 'Menu';
     menuBtn.addEventListener('mouseenter', () => this.audio.play('soft'));
     menuBtn.addEventListener('click', () => { this.audio.play('normal'); this.onMenu(); });
-    header.append(kicker, menuBtn);
+    // The Map button — the M key's touch equivalent. Shown everywhere: a
+    // thumb has no M key either.
+    const mapBtn = document.createElement('button');
+    mapBtn.type = 'button';
+    mapBtn.className = 'flight-map-button';
+    mapBtn.textContent = 'Map';
+    mapBtn.addEventListener('mouseenter', () => this.audio.play('soft'));
+    mapBtn.addEventListener('click', () => {
+      this.audio.play('normal');
+      if (this.mapOpen) this.closeMap();
+      else this.openMap();
+    });
+    header.append(kicker, mapBtn, menuBtn);
 
     this.loadingEl = document.createElement('div');
     this.loadingEl.className = 'flight-loading';
@@ -465,12 +481,26 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold the map to steer toward your finger.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold the map to steer toward your finger; the Fire button, the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
     inner.className = 'flight-inner';
     inner.append(header, mapWrap, hud);
+    // The touch controls (phone): hold-to-fire and the targeting row, over
+    // the map you steer by holding. Coarse-pointer devices and ?touch=1.
+    if (showTouchControls()) {
+      this.touchControls = new TouchControls({
+        onFireStart: () => { this.firingHeld = true; },
+        onFireEnd: () => { this.firingHeld = false; },
+        onTargetNext: () => this.targetNextShip(),
+        onTargetNearest: () => this.targetNearestShip(),
+        onTargetEnemy: () => this.targetEnemyShip(),
+      });
+      // Anchored to the map row, not the screen: the controls then sit above
+      // the bottom bar in every orientation, however tall the bar wraps.
+      mapWrap.appendChild(this.touchControls.element);
+    }
     this.element.appendChild(inner);
 
     this.loadFlight()
@@ -1111,24 +1141,79 @@ export class FlightScreen {
 
   // T — target the nearest ship in the system.
   private targetNearestShip(): void {
-    if (this.traffic.length === 0) {
+    const best = this.nearestShip();
+    if (!best) {
       this.setStatusText('No ships in this system to target.');
+      return;
+    }
+    this.applyShipTarget(best, `Targeted: ${best.name}. H to hail.`);
+  }
+
+  // The targeting row's Next — cycle past the current target, nearest first.
+  private targetNextShip(): void {
+    const ordered = this.traffic
+      .filter((ship) => !ship.dead)
+      .map((ship) => ({ ship, dist: this.distanceTo(ship) }))
+      .sort((a, b) => a.dist - b.dist);
+    if (ordered.length === 0) {
+      this.setStatusText('No ships in this system to target.');
+      return;
+    }
+    const current = this.targetShip && !this.targetShip.dead ? this.targetShip : null;
+    const idx = current ? ordered.findIndex((entry) => entry.ship === current) : -1;
+    const next = ordered[(idx + 1) % ordered.length].ship;
+    this.applyShipTarget(next, `Targeted: ${next.name}. H to hail.`);
+  }
+
+  // The targeting row's Enemy — the nearest ship whose government is at war
+  // with ours: Politics.isEnemy, the same test combat uses for friendly fire.
+  private targetEnemyShip(): void {
+    const politics = this.trafficFleet?.politics ?? null;
+    if (!politics) {
+      this.setStatusText("Enemy targeting needs the system's politics data.");
       return;
     }
     let best: TrafficShip | null = null;
     let bestDist = Infinity;
     for (const ship of this.traffic) {
-      const dist = Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y);
+      if (ship.dead) continue;
+      if (!politics.isEnemy(PLAYER_GOVERNMENT, ship.government)) continue;
+      const dist = this.distanceTo(ship);
       if (dist < bestDist) {
         bestDist = dist;
         best = ship;
       }
     }
-    this.targetShip = best;
-    if (best) {
+    if (!best) {
+      this.setStatusText('No enemies in this system.');
+      return;
+    }
+    this.applyShipTarget(best, `Targeted enemy: ${best.name}.`);
+  }
+
+  private distanceTo(ship: TrafficShip): number {
+    return Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y);
+  }
+
+  private nearestShip(): TrafficShip | null {
+    let best: TrafficShip | null = null;
+    let bestDist = Infinity;
+    for (const ship of this.traffic) {
+      const dist = this.distanceTo(ship);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = ship;
+      }
+    }
+    return best;
+  }
+
+  private applyShipTarget(ship: TrafficShip | null, message: string): void {
+    this.targetShip = ship;
+    if (ship) {
       this.audio.play('target');
       // A message, not the per-frame status line (which would overwrite it).
-      this.setStatusMessage(`Targeted: ${best.name}. H to hail.`);
+      this.setStatusMessage(message);
     }
     this.refreshShipTargetMarker();
   }
@@ -2172,6 +2257,7 @@ export class FlightScreen {
   private openMap(): void {
     if (this.mapOpen || !this.system) return;
     this.mapOpen = true;
+    this.touchControls?.setMapOpen(true);
     this.audio.play('normal');
     loadUniverse((m) => console.warn(m)).then((universe) => {
       if (this.destroyed) return;
@@ -2192,6 +2278,7 @@ export class FlightScreen {
   private closeMap(): void {
     if (!this.mapOpen) return;
     this.mapOpen = false;
+    this.touchControls?.setMapOpen(false);
     this.mapScreen?.unmount();
     this.mapScreen = null;
   }

@@ -10,6 +10,7 @@ import '@fontsource/ibm-plex-mono/500.css';
 
 import './style.css';
 import { Game } from './app/Game';
+import { FullscreenButton } from './ui/FullscreenButton';
 
 const app = document.getElementById('app');
 
@@ -33,6 +34,11 @@ function scheduleShootingStar(): void {
 async function boot(): Promise<void> {
   if (!app) throw new Error('#app element not found');
   const game = new Game(app);
+
+  // The global fullscreen switch (touch devices): fixed chrome over every
+  // screen, outside the Game's screen stack.
+  const fullscreenButton = new FullscreenButton();
+  document.body.appendChild(fullscreenButton.element);
 
   // Read-only debug/test handle for the e2e suite — never used by the game itself.
   (window as unknown as Record<string, unknown>).__boundlessSky = game;

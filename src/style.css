@@ -1579,7 +1579,7 @@ button { font-family: inherit; }
   /* Shipyard */
   .shipyard-screen { overflow: hidden; }
   .shipyard-inner {
-    padding: 0.85rem;
+    padding: 0.85rem 0.85rem 0;
     max-height: 100%;
     overflow-y: auto;
     gap: 0.6rem;
@@ -1603,10 +1603,14 @@ button { font-family: inherit; }
     gap: 0.5rem;
     align-items: stretch;
     text-align: center;
-    padding: 0.5rem 0 0.2rem;
-    background: linear-gradient(180deg, transparent, var(--bg-panel-solid) 45%);
+    /* Solid, not a fade: a thumb must not aim through scrolling cards. The
+       inner drops its bottom padding so the sealed footer sits flush. */
+    padding: 0.55rem 0 calc(0.35rem + env(safe-area-inset-bottom, 0px));
+    background: var(--bg-panel-solid);
+    border-top: 1px solid var(--border-soft);
   }
   .shipyard-buy { min-height: 46px; padding: 0.75rem 1rem; font-size: 1rem; }
+  .shipyard-leave { min-height: 46px; padding: 0.75rem 1rem; font-size: 0.9rem; }
 }
 
 /* Very small phones: one-column name fields */
@@ -2489,7 +2493,8 @@ button { font-family: inherit; }
 
 
 
-.flight-menu-button {
+.flight-menu-button,
+.flight-map-button {
   font-family: var(--font-ui);
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -2503,7 +2508,12 @@ button { font-family: inherit; }
   transition: color 0.14s ease, border-color 0.14s ease;
 }
 
-.flight-menu-button:hover { color: var(--text); border-color: var(--border); }
+.flight-menu-button:hover,
+.flight-map-button:hover { color: var(--text); border-color: var(--border); }
+
+/* The header is space-between: the auto margin keeps Map and Menu a pair on
+   the right instead of straddling the header. */
+.flight-map-button { margin-left: auto; }
 
 @media (max-width: 880px) {
   .flight-hud { gap: 0.4rem; padding: 0.45rem 0.6rem; }
@@ -2972,3 +2982,162 @@ button { font-family: inherit; }
 /* The shields/hull readouts — live values (the corner HUD's rings stay
    decorative 100%, docs/LIMITS.md). */
 .flight-integrity { color: var(--accent-bright); }
+
+/* ---------------------------------------------------------------------
+   Touch controls (phones and tablets)
+
+   The flight view's on-screen controls: a hold-to-fire button and the
+   Next/Nearest/Enemy targeting row, over a map you steer by holding
+   (FlightScreen's own gesture). The header's Map button and the bottom
+   bar's Land/Jump/Abort cover the rest. Shown on coarse-pointer devices,
+   or forced with ?touch=1 / the localStorage flag for testing.
+   --------------------------------------------------------------------- */
+
+.flight-touch {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+}
+
+/* The star map covers the screen while open — the controls go with it. */
+.flight-touch.is-map-open { display: none; }
+
+.flight-touch-targets {
+  position: absolute;
+  left: calc(env(safe-area-inset-left, 0px) + 0.7rem);
+  bottom: 0.7rem;
+  display: flex;
+  gap: 0.4rem;
+  pointer-events: auto;
+}
+
+.flight-touch-target {
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.10), rgba(10, 14, 24, 0.8));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  min-height: 42px;
+  padding: 0 0.85rem;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.flight-touch-target:active {
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
+}
+
+.flight-touch-fire {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 0.9rem);
+  bottom: 0.7rem;
+  width: 4.8rem;
+  height: 4.8rem;
+  border-radius: 50%;
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+  color: #06121f;
+  background: radial-gradient(circle at 35% 30%, var(--accent-bright), var(--accent));
+  border: 2px solid rgba(127, 212, 255, 0.55);
+  box-shadow: 0 0 22px rgba(127, 212, 255, 0.35);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.flight-touch-fire.is-held {
+  box-shadow: 0 0 34px rgba(127, 212, 255, 0.75);
+  filter: brightness(1.15);
+}
+
+/* Short landscape phones: the bar eats the height — compact controls. */
+@media (max-height: 480px) {
+  .flight-touch-target { min-height: 36px; font-size: 0.66rem; padding: 0 0.7rem; }
+  .flight-touch-fire {
+    width: 4rem;
+    height: 4rem;
+    font-size: 0.72rem;
+  }
+}
+
+/* The global fullscreen switch — fixed top-right, touch devices only. */
+.fs-button {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 0.55rem);
+  right: calc(env(safe-area-inset-right, 0px) + 0.55rem);
+  z-index: 200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  color: var(--text);
+  background: rgba(10, 14, 24, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.fs-button svg { width: 1.1rem; height: 1.1rem; }
+
+@media (pointer: coarse) {
+  .fs-button { display: inline-flex; }
+  /* Keyboard hints are dead weight under a thumb. */
+  .menu-key { display: none; }
+}
+
+/* Forced on for testing (e2e, desktop previews): ?touch=1 or the flag. */
+.fs-button.is-forced { display: inline-flex; }
+
+/* The switch lives in the top-right corner: the flight header reserves that
+   space so its Map/Menu buttons never sit under it. */
+@media (pointer: coarse) {
+  .flight-header { padding-right: 3.6rem; }
+}
+body.touch-forced .flight-header { padding-right: 3.6rem; }
+
+/* The star map's button column steps out of the same corner. */
+@media (pointer: coarse) {
+  .map-buttons { right: 3.4rem; }
+}
+body.touch-forced .map-buttons { right: 3.4rem; }
+
+.fs-button-hint {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 3.2rem);
+  right: calc(env(safe-area-inset-right, 0px) + 0.55rem);
+  z-index: 201;
+  max-width: 15rem;
+  padding: 0.6rem 0.75rem;
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.fs-button-hint.is-visible { opacity: 1; }
+
+/* Touch hygiene: no double-tap zoom on buttons, no tap highlight, and no
+   text selection on the chrome (name fields keep selection). */
+button { touch-action: manipulation; }
+body { -webkit-tap-highlight-color: transparent; }
+.flight-header, .flight-hud, .flight-touch {
+  user-select: none;
+  -webkit-user-select: none;
+}

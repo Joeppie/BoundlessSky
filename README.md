@@ -93,3 +93,25 @@ the CDN cache (`src/util/net.ts`). One known caveat: sprites the flight view
 embeds directly by URL (planets, ships, stars) do not go through that fetch
 path, so a poisoned cache entry for one of them hides the sprite until the
 CDN cache heals; a reload afterwards restores it.
+
+## Playing on a phone
+
+The game is playable by touch, in either orientation. The reference is
+keyboard-only; the touch scheme is ours:
+
+- **Steer**: hold anywhere on the map — the ship turns toward your finger.
+- **Fire**: hold the round Fire button (the Tab key's equivalent).
+- **Target**: the Next / Nearest / Enemy row picks a ship; the Enemy button
+  uses the same government test combat uses for friendly fire.
+- **Map**: the header's Map button opens the star map — plot a course there to
+  jump.
+- **Fullscreen**: the corner switch, on every screen. iOS Safari has no page
+  fullscreen API; there the switch explains the Add-to-Home-Screen route,
+  which does give a fullscreen app.
+- The shipyard's Buy and Leave stay pinned under the thumb instead of buried
+  below the stock list.
+
+The controls appear on touch devices automatically. To try them in a desktop
+browser, add `?touch=1` to the URL (or set the localStorage flag
+`boundless-sky:touch-controls` to `1`) — the same switch the e2e suite drives
+them with.
