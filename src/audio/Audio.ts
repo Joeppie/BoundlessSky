@@ -28,6 +28,7 @@
 // the loading panel unlocks it on first interaction.
 
 import { contentUrl } from '../util/content';
+import { fetchWithRetry } from '../util/net';
 export type UiSound =
   | 'normal'
   | 'soft'
@@ -103,7 +104,9 @@ export class Audio {
       const key = keys[i];
       onProgress?.((i + 1) / keys.length * 0.5, `Loading sounds… (${key})`);
       try {
-        const response = await fetch(contentUrl(SOUND_FILES[key]), { credentials: 'omit' });
+        // Bounded: the loop is sequential, so one hung fetch would stall
+        // every sound behind it.
+        const response = await fetchWithRetry(contentUrl(SOUND_FILES[key]), { timeoutMs: 15_000 });
         if (!response.ok) continue;
         const bytes = await response.arrayBuffer();
         const buffer = await ctx.decodeAudioData(bytes);

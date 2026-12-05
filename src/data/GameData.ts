@@ -13,6 +13,7 @@ import type { DataNode } from './DataNode';
 import { StartConditions, StartState } from '../game/StartConditions';
 import { ConditionsStore } from '../game/ConditionsStore';
 import { contentUrl } from '../util/content';
+import { fetchWithRetry } from '../util/net';
 
 export interface LoadedGameData {
   starts: StartConditions[];
@@ -38,7 +39,7 @@ const STARTS_URL = 'data/starts.txt';
 // report an honest progress bar.
 export async function loadGameData(onProgress?: (fraction: number, message: string) => void): Promise<LoadedGameData> {
   onProgress?.(0.05, 'Fetching start scenarios…');
-  const response = await fetch(contentUrl(STARTS_URL), { credentials: 'omit' });
+  const response = await fetchWithRetry(contentUrl(STARTS_URL), { timeoutMs: 20_000 });
   if (!response.ok) throw new Error(`could not load ${STARTS_URL} (HTTP ${response.status})`);
   const text = await response.text();
   onProgress?.(0.35, 'Parsing start scenarios…');

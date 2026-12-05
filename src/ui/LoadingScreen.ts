@@ -5,6 +5,7 @@ import { createScreen } from './Panel';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { Audio } from '../audio/Audio';
 import { contentUrl } from '../util/content';
+import { loadImageWithRetry } from '../util/net';
 
 const MENU_SPRITES = [
   'images/_menu/title@1x.png',
@@ -30,7 +31,6 @@ const SCENE_SPRITES = [
   'images/scene/greenwater.jpg',
 ];
 
-const CONTENT_BASE = '/content';
 // Hold the boot screen for at least this long so the transition feels deliberate.
 const MIN_BOOT_MS = 1600;
 
@@ -111,12 +111,7 @@ export class LoadingScreen {
   }
 
   private loadImage(src: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve(true);
-      img.onerror = () => resolve(false);
-      img.src = src;
-    });
+    return loadImageWithRetry(src);
   }
 
   private async run(): Promise<void> {
@@ -131,8 +126,8 @@ export class LoadingScreen {
     // Phase 2: images (menu sprites + scenes + scenario thumbnails).
     const thumbs = data.starts.map(s => s.getThumbnail()).filter((name): name is string => !!name);
     const imageSet = new Set([...MENU_SPRITES, ...SCENE_SPRITES]);
-    for (const thumb of thumbs) imageSet.add(contentUrl(`images/${thumb}.jpg`));
-    const images = [...imageSet].map(name => `${CONTENT_BASE}/${name}`);
+    for (const thumb of thumbs) imageSet.add(`images/${thumb}.jpg`);
+    const images = [...imageSet].map(name => contentUrl(name));
 
     let imagesDone = 0;
     const imageWeight = 0.35;
