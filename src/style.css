@@ -1540,16 +1540,21 @@ button { font-family: inherit; }
   }
   .startconditions-button { flex: 1; justify-content: center; padding: 0.75rem 0.4rem; font-size: 1rem; }
 
-  /* Conversation */
+  /* Conversation — a flex column, not the desktop's two-column grid. The
+     scene is display:none for most conversations; in a grid a hidden child
+     takes no row, so the body would land in the small first row (26%) and
+     its text/choices/done would be clipped by overflow:hidden. As flex items
+     a display:none scene drops out of flow entirely and the body takes the
+     full height, with the text scrolling and the choices/done pinned. */
   .conversation-screen { padding: 0.55rem; }
   .conversation-inner {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(110px, 26%) 1fr;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     border-radius: 12px;
   }
-  .conversation-scene { min-height: 0; }
-  .conversation-body { min-width: 0; min-height: 0; }
+  .conversation-scene { flex: 0 0 auto; max-height: 26%; min-height: 0; }
+  .conversation-body { flex: 1 1 auto; min-width: 0; min-height: 0; }
   .conversation-header { padding: 0.55rem 0.8rem 0.45rem; }
   .conversation-text { padding: 0.7rem 0.9rem; min-height: 0; }
   .conversation-paragraph { font-size: 0.82rem; line-height: 1.65; }
@@ -2181,9 +2186,18 @@ button { font-family: inherit; }
 }
 
 @media (max-width: 880px) {
-  .outfitter-inner { width: 100vw; max-height: 100dvh; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding: 0.7rem; }
-  .outfitter-body { grid-template-columns: 1fr; overflow-y: auto; }
-  .outfitter-list, .outfitter-detail, .outfitter-ships { overflow: visible; }
+  /* The panel fills the viewport and the body is the only scroller: the
+     generic mobile `.screen { overflow-y: auto }` would otherwise make the
+     screen scroll past the panel's background, showing the planet menu
+     through the gap below it. */
+  .outfitter-screen { overflow: hidden; }
+  .outfitter-inner { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; border-left: none; border-right: none; border-bottom: none; padding: 0.7rem; }
+  /* A flex column, not a compressed grid: the three sections keep their
+     content height (flex-shrink 0) and the body scrolls as a whole. As grid
+     rows they were stretched to the container height with overflow:visible,
+     so each section's content spilled out and overlapped the ones below. */
+  .outfitter-body { display: flex; flex-direction: column; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+  .outfitter-list, .outfitter-detail, .outfitter-ships { overflow: visible; flex: 0 0 auto; }
   .outfitter-section-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .outfitter-detail-image { height: 110px; }
 }

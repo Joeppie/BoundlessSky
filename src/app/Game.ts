@@ -33,6 +33,7 @@ import { buildScene } from '../game/SystemScene';
 import { computeShipInfo, resolveInstalledOutfits, type ShipInfo } from '../game/ShipInfo';
 import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
+import type { SystemPlanet } from '../game/System';
 import { loadOutfitterStock, loadOutfitCatalog } from '../data/OutfitterData';
 import { loadIntroMission } from '../data/MissionData';
 import { PlayerInfo } from '../game/PlayerInfo';
@@ -252,20 +253,33 @@ export class Game {
     // Minables first — the system parse needs the minable sprite resolver.
     const minables = await loadMinables((m) => console.warn(m));
     const system = await loadSystem(systemName, (m) => console.warn(m), (name) => minables.get(name)?.sprite ?? null);
-    // A star-map course arrives without a picked destination planet: the
-    // spawn falls back to the first named planet (the reference exits at the
-    // first planet with services; services are not modeled).
-    const spawnSystemPlanet = system.planets.find(p => p.name === planetName)
-      ?? system.planets.find(p => p.name);
-    if (!spawnSystemPlanet) {
-      throw new Error(`planet "${planetName}" not found in system "${systemName}"`);
-    }
+    // The spawn planet. A star-map course arrives without a picked destination
+    // planet, and some systems have no named planets at all — so the spawn
+    // falls back: the picked planet, else the first named one, else the first
+    // planet of any kind, else a synthetic object at the system center. The
+    // reference exits hyperspace at the target planet, else the first planet
+    // with services, else the system center (Ship.cpp DoHyperspaceLogic);
+    // services are not modeled.
+    const named = system.planets.filter(p => p.name);
+    const spawnSystemPlanet: SystemPlanet = system.planets.find(p => p.name === planetName)
+      ?? named[0]
+      ?? system.planets[0]
+      ?? { name: null, sprite: '', distance: 0, offset: 0, period: 0, moons: [] };
     // The reference places every object on the player's date (SetDate):
     // planets by the (summed) star mass, moons by the parent mass, asteroids
     // seeded with the reference's velocity/spin dynamics.
     const starMasses = await loadStarMasses((m) => console.warn(m));
     const scene = buildScene(system, starMasses, this.player.date, 1337);
-    const spec = await loadPlanet(planetName, this.player.conditions, (m) => console.warn(m));
+    // The spawn's spec loads for the chosen planet's name when it has one; a
+    // scenery or synthetic spawn carries none (landing targets always do).
+    let spec: Planet | null = null;
+    if (spawnSystemPlanet.name) {
+      try {
+        spec = await loadPlanet(spawnSystemPlanet.name, this.player.conditions, (m) => console.warn(m));
+      } catch {
+        spec = null;
+      }
+    }
     const spawnPlanet: LandableTarget = { planet: spawnSystemPlanet, spec };
 
     // Every named planet in the system is landable (with its spec from the real file).

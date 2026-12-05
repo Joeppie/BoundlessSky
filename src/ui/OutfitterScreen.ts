@@ -169,6 +169,18 @@ export class OutfitterScreen {
           this.selectedIndex = index;
           this.audio.play('soft');
           this.render();
+          // On narrow screens the detail pane stacks below the (tall) outfit
+          // list, so a tap would update it off-screen; bring it into view so
+          // the selection is visible (mobile usability). Scroll the body
+          // directly — scrollIntoView() walks every scrollable ancestor and
+          // can drag the panel off the viewport on mobile.
+          if (window.matchMedia('(max-width: 880px)').matches) {
+            const body = this.detailEl.parentElement;
+            if (body) {
+              const delta = this.detailEl.getBoundingClientRect().top - body.getBoundingClientRect().top;
+              body.scrollTo({ top: body.scrollTop + delta - 8, behavior: 'smooth' });
+            }
+          }
         });
         if (outfit.thumbnail) {
           const img = document.createElement('img');

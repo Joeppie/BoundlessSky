@@ -54,10 +54,12 @@ import {
   NO_INPUT,
 } from '../game/FlightSim';
 
-// A landable planet — a named world in the current system, with its spec.
+// A landable planet — a named world in the current system, with its spec. The
+// spec is null only for the synthetic center spawn of a system with no planets
+// at all (never landable; landing targets always carry a spec).
 export interface LandableTarget {
   planet: SystemPlanet;
-  spec: Planet;
+  spec: Planet | null;
 }
 
 // The resolved flight scene — everything the view needs for one system visit.
@@ -95,8 +97,7 @@ export interface FlightScreenOptions {
   onLand: (spec: Planet, system: System) => void;
   // The jump: (destination system, destination planet — null when the course
   // was plotted on the star map and no travel destination was picked, the
-  // ship's facing and speed at the moment of the jump — the arrival exits
-  // hyperspace with them).
+  // ship's facing and speed at the moment of the jump).
   onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
   onAbort: () => void;
   onMenu: () => void;
@@ -106,7 +107,11 @@ export interface FlightScreenOptions {
   // A hyperspace arrival (set after a jump): the ship exits hyperspace
   // HYPERSPACE_EXIT_DISTANCE from the target planet, facing `facingDeg`,
   // decelerating from `speed` to the exit velocity.
-  arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
+  arrival?: {
+    facingDeg: number;
+    targetPlanetName: string | null;
+    speed: number;
+  } | null;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -130,8 +135,8 @@ const MAX_STEPS_PER_FRAME = 8;
 type Autopilot = 'stop' | 'land' | 'jump' | null;
 
 // The hyperspace phases — the reference's DoHyperspaceLogic: 100 steps of
-// entry (the ship keeps its velocity), the system switch (handled by the
-// caller via onWarp), then the exit deceleration.
+// entry (the ship accelerates along its heading, HYPER_A/step), the system
+// switch (handled by the caller via onWarp), then the exit deceleration.
 type HyperspacePhase = 'entering' | 'exiting';
 
 export class FlightScreen {
@@ -977,21 +982,30 @@ export class FlightScreen {
   private stepHyperspace(): void {
     if (!this.hyperspace || !this.physics) return;
     if (this.hyperspace.phase === 'entering') {
-      // The entry frames: no forces are applied — the ship keeps its
-      // velocity — for HYPER_C steps, then the system switches.
+      // The entry frames: the reference accelerates the flagship along its
+      // heading (Ship.cpp DoHyperspaceLogic: velocity += HYPER_A * angle per
+      // step) while the hyperspace count runs 0→HYPER_C, then the system
+      // switches. This acceleration is the warp motion — the camera tracks
+      // the speeding ship, so the current system's planets and suns stream
+      // past, and the ship reaches the next system fast enough that the exit
+      // deceleration sweeps the new system past too.
       this.hyperspace.count += 1;
+      const travel = directionUnit(this.state.facing);
+      this.state.vx += HYPERSPACE_ACCEL * travel.x;
+      this.state.vy += HYPERSPACE_ACCEL * travel.y;
+      this.state.speed = Math.hypot(this.state.vx, this.state.vy);
       this.state.x += this.state.vx;
       this.state.y += this.state.vy;
       if (this.hyperspace.count >= HYPERSPACE_ENTRY_STEPS) {
         const target = this.warpTarget!;
         const speed = this.state.speed;
-        const facing = this.state.facing;
+        const shipFacing = this.state.facing;
         // Clear the phase first: the handover replaces this screen (and
         // unmounts it), and no further step may run the jump again.
         this.hyperspace = null;
         // The system switch is the caller's: it advances the date and builds
         // the destination's flight view with the arrival parameters.
-        this.onWarp(target.system, target.planetName, facing, speed);
+        this.onWarp(target.system, target.planetName, shipFacing, speed);
       }
       return;
     }
@@ -1041,6 +1055,7 @@ export class FlightScreen {
     if (this.landing.count >= this.landing.total) {
       const target = this.landing.target;
       this.landing = null;
+      if (!target.spec) return; // unreachable: landing targets carry a spec
       // The reference's landing sound (PlayerInfo::Land, PlayerInfo.cpp:1730).
       this.audio.play('landing');
       this.onLand(target.spec, this.system!);
@@ -1218,7 +1233,11 @@ export class FlightScreen {
 
   private updateCamera(): void {
     if (!this.mapSvg || !this.worldGroup || !this.physics) return;
-    // Camera follows the ship; the zoomed world is centered on the ship.
+    // The camera follows the flagship (the reference's Camera tracks the
+    // ship). On a system entry the reference snaps the camera to the flagship
+    // (Engine::Place → Camera::SnapTo); the arrival motion then comes from
+    // the ship decelerating from its jump speed while the camera tracks it —
+    // the new system's planets and suns sweep past.
     const cx = this.mapRect.width / 2;
     const cy = this.mapRect.height / 2;
     const transform = `translate(${cx}, ${cy}) scale(${this.zoom()}) translate(${-this.state.x}, ${-this.state.y})`;
