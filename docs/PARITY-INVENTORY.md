@@ -380,8 +380,11 @@ non-optional gate (Mission.cpp:1126-1129) folded into isSatisfiedNow; the
 activation context from the step's commands and post-movement velocity²);
 elapsed save/load, completed timers not serialized. Documented rather than
 faked: uncloaked passes trivially and solo always satisfied (no data mission
-uses either); a timer action's conversation/dialog content is not yet
-displayable. 29 new tests (MissionTimer.test.ts) including real-file parse
+uses either). A timer action's conversation/dialog content became displayable
+2026-12-06 (the follow-up package: a fired timer carries its content to an
+in-flight overlay — the engine keeps simulating underneath; headless
+resolution via the shared MissionText layer; Sad Archie parses warning-free).
+29 new tests (MissionTimer.test.ts) including real-file parse
 oracles for both data missions ("Sad Archie", "Mereti Observation"); 503
 total green.
 
@@ -1082,3 +1085,70 @@ scenery. **Fixed 2026-12-06**: the offer step applies the reference's
 Instantiate fallback (Mission.cpp:1570-1578) keyed on this build's
 landability — `Mission.resolveDestinationFallback`, ten tests in
 `MissionDestination.test.ts`.
+
+## Testability audit — 2026-12-06
+
+The owner's directive after the closure run: every remainder that is not
+dynamic gameplay a human must audit — i.e. everything objectively verifiable
+— gets tested; refactor the code where needed to make that possible. The
+audit classified every documented remainder into four buckets: **close**
+(closable fidelity gap → closed + tested), **pin** (implemented reduction →
+regression test locking the behavior, reference citation in the test),
+**report** (unimplemented parity → cost + testability, below), **human-audit**
+(dynamic gameplay — no test can capture it beyond the mechanics).
+
+**Closed (all tested, round-trip or headless):**
+- The three save-schema gaps the closures flagged "not faked": NPC runtime
+  state (scars, spawn latches, destroy — NPC.cpp:268-338), waypoint/
+  stopover/mark progress + the performed on-enter/on-land markers
+  (Mission.cpp:559-597), tracked-system recalculation on load
+  (PlayerInfo.cpp:542-550). `MissionSaveState.test.ts`, 7 tests (`8fe7b5a`).
+- On-visit action execution: the reference runs Do(VISIT)'s GameAction half
+  at every destination visit (PlayerInfo.cpp:4930-4932 — CanBeDone-gated,
+  no conditions written); ours showed text only. Plus the anti-spam
+  aggregation (:4939-4954) and the freshlyLoaded guard (:4930, spent on the
+  resume path since this build opens the saved scene directly instead of
+  landing — the documented divergence, noted at the field). 6 tests
+  (`334c733`).
+- Timer-action conversation/dialog display: a fired timer carries its
+  content (TimerFire) to an in-flight DOM overlay over the flight view —
+  the engine keeps simulating underneath, only the timer step pauses while
+  the panel is open (MainPanel.cpp:120, :129-130); headless resolution via
+  the extracted `MissionText.renderMissionText` + `resolveTimerFireDisplay`.
+  Sad Archie parses warning-free; Mereti's `<planet>` fills at display.
+  4 tests (`334c733`).
+
+**Pinned (implemented reductions — the prose claims are now executable;
+`ReductionPins.test.ts`, 6 tests, `334c733`):** failMission-at-once vs the
+reference's deferred removal (PlayerInfo.cpp:2878-2887); action-conditions-
+before-fails (GameAction.cpp:522 vs :481-504); the circular pickup bound,
+flotsam-at-rest and same-frame destruction (Harvest.ts:34-48); view-range-
+as-direct-links + the 'hyperdrive' entry record (PlayerInfo.cpp:3088-3092,
+Engine.cpp:1835-1837); escort re-place vs the jump-gated routing
+(AI.cpp:126-143, :2277-2298). Three structural affordances
+(isEscort/spawnsInSystem, recordWarpEntry, flotsamPickupRadius) make the
+app-layer reductions headless-testable.
+
+**Reported — unimplemented parity (deterministic once built; each is a
+scope decision, not a verification gap):** traffic harvesting
+(AI.cpp:3366-3420 — traffic miners produce nothing; M); NPC fleet
+instantiation + on-trigger actions at scale (held/warn today; M); the
+personality catalog beyond intro scale (L, partially human-audit); in-flight
+offer locations (entering/transition parse into the default location; M);
+shipyard/outfitter offer surfaces (S-M); live-outfit recompute for ship
+attributes (S); fleet cargo takeoff distribution/overflow (M); data-driven
+hails (needs whole-tree phrase loading + selection; S-M); whole-tree phrase
+loading (the 18-file subset is measured and pinned; S); the WRITE sides of
+combat-rating/event:/language:/reputation: (reads work through plain
+entries — writes need disable events, campaign events, or the reputation
+model; mixed); harvested-record; bay propagation; the chassis-depreciation
+record; the negative stock state (XS-S each).
+
+**Human-audit dynamic gameplay (no test can capture it beyond the
+mechanics):** escort-following and timid-AI feel; formation choreography
+(the positioner math would be testable; the dance is not); conversation
+pacing; flight feel; flotsam drift and mining visuals; the quantity-stepper
+UX choice (option buttons vs held modifiers); hail text content.
+
+State at the audit's end: 788 unit tests, 17/17 e2e, typecheck clean,
+deployed.

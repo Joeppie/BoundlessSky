@@ -284,7 +284,10 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
 - **The lifecycle is the reference's** — accept (`++offered ++active`), decline
   (`++offered ++declined`), complete (`--active ++done` + the on-complete
   action's payment/logs/conversation), fail (`--active ++failed`), visit
-  (on-visit dialog when landed at the destination without completing), defer
+  (the on-visit action's GameAction half RUNS at the destination — payment/
+  logs/conditions, CanBeDone-gated, writing no conditions — and its dialog
+  shows when landed without completing, with the reference's anti-spam
+  aggregation and the freshlyLoaded guard, PlayerInfo.cpp:4930-4954), defer
   (no condition — offered again at the next visit), the landing step's two
   passes (PlayerInfo.cpp:4890-4968), the blocked message
   (HandleBlockedMissions), and SortMissions' priority filter over the
@@ -306,7 +309,9 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   `landing`-located and gated by their own condition chains, so they surface
   only where those pass; the mechanics are proven by synthetic tests with
   real-file parse oracles; a timer action's conversation/dialog content is
-  not yet displayable.
+  displayable (closed 2026-12-06 — a fired timer carries its content to an
+  in-flight overlay over the flight view, the engine keeping simulating
+  underneath; headless resolution through the shared mission-text layer).
 - **The quest line is walked end to end** — Intro [0] → the tier the fleet
   opens (Transport / Freighter / Interceptor) → [1] → [2] → [3] → the finale
   conversation. Verified headless against the real data file
