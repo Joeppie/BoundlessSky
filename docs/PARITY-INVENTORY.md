@@ -143,7 +143,8 @@ never loaded. Buy/install: PlayerInfo.ts:302-314, 403-408; OutfitShop.ts:
 sell: PlayerInfo.ts:414-425. Attribute aggregation matches `Outfit::Add`
 (ShipInfo.ts:30-45). `gun`/`turret` parsed as counts only (Ship.ts:160-175).
 What the inventory model lacks: planetary storage **0** (no CargoHold, no
-per-planet map, nothing persisted — SaveLoad.ts:13); buy-back stock **0**
+per-planet map, nothing persisted — the save blob carries no planetary-
+storage field); buy-back stock **0**
 (a sold outfit is gone for good); outfit tonnage **0** (no OutfitsSize
 anywhere); quantity steppers, Sell-Hull-with-storeOutfits
 (PlayerInfo.cpp:1379-1416), uninstall-without-sale, linked-outfit

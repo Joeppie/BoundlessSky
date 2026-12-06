@@ -553,7 +553,21 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
 ## Corner HUD / menu / screens not implemented
 
 - **No menu-level tabs** beyond the ones wired in the Milestone 1 tail.
-- **No save/load** — the game does not persist anything across reloads.
+- **Save games are localStorage slots** (closed 2026-12-06): an 8-slot registry
+  with per-slot metadata (pilot, in-game date, system, scene, credits, ships,
+  saved-at), **silent auto-save at takeoff** — the reference's semantics
+  (PlanetPanel::TakeOff calls player.Save() as its first act,
+  PlanetPanel.cpp:601/:604, gated by CanBeSaved PlayerInfo.cpp:5621-5624; a
+  landing-only save would miss the visit's trading/purchases/accepts) — the
+  mission `autosave` action (149 action lines across 10 loaded files; the
+  intro set carries none), per-slot upload/download as JSON files, Continue =
+  the most recently saved slot (recent.txt semantics, PlayerInfo.cpp:649),
+  and a migration of the legacy single-key save into slot 1. Remaining gaps
+  vs the reference: no backup rotation ("~~previous-N", PlayerInfo.cpp:
+  652-660) and no ~autosave.txt side file (PlayerInfo::Autosave :5006-5013 —
+  an autosave here writes the bound slot itself); the reference's file-based
+  saves (SavedGame/Files/ZipFile) are a versioned JSON blob in localStorage
+  per the owner's request.
 - **The star map is the milestone's map** — `m` opens it over the flight view: it charts
   the systems the pilot has seen (`PlayerInfo::Visit` marks a system and everything within
   the neighbor distance seen), links draw only between two seen systems with at least one
