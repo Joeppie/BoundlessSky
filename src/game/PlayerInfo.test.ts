@@ -11,6 +11,9 @@ import { parseOutfit, type Outfit } from './Outfit.ts';
 import { parseMission, type Mission } from './Mission.ts';
 import { applySaveBlob, decodeSave, encodeSave, serializePlayer } from './SaveLoad.ts';
 import { CargoHold } from './CargoHold.ts';
+import { Politics } from './Politics.ts';
+import { parseGovernmentNode, type GovernmentInfo } from '../data/GovernmentData.ts';
+import { ConditionAssignments } from './ConditionAssignments.ts';
 
 // Tests mirror the reference's PlayerInfo::New semantics for the start flow:
 // creating a pilot from a scenario applies the scenario's conditions, and
@@ -469,8 +472,9 @@ describe('Derived conditions — the gap-#8 readers (PlayerInfo.cpp:3987-4015 an
     // Wasp: cargo space 10, outfit space 150 (ships.txt:4233-4234).
     expect(player.conditions.get('ship attribute: cargo space')).toBe(10);
     expect(player.conditions.get('ship attribute: outfit space')).toBe(150);
-    // An attribute no owned ship carries reads 0 (the parsed model does not
-    // recompute on purchase — the documented partial).
+    // An attribute no owned ship carries reads 0. Without the injected
+    // outfit resolver the aggregate reads the chassis alone (the block below
+    // pins the resolver's live recompute).
     expect(player.conditions.get('ship attribute: quantum keystone')).toBe(0);
   });
 
@@ -915,5 +919,314 @@ mission "Visit Resume Test"
     expect(again).toHaveLength(1);
     expect(again[0].kind).toBe('visited');
     expect(restored.account.credits).toBe(before + 500);
+  });
+});
+
+// --- wave 4B -----------------------------------------------------------------
+
+describe('The start date is a copy of the scenario\'s (PlayerInfo.cpp:271)', () => {
+  // The reference's PlayerInfo::New runs `date = start.GetDate()` into a Date
+  // VALUE member (PlayerInfo.h:488 — `Date date;`), so the scenario's date is
+  // copied and AdvanceDate moves only the player's; the scenario's StartConditions
+  // carries its own value member (StartConditions.h:62). This build's Date is a
+  // mutable class, so new() copies explicitly — binding the scenario's object
+  // would let advanceDate move it and the "days since start" provider would
+  // read 0 forever (the bug wave 3B measured).
+
+  it('binds a copy — advancing never moves the scenario date', () => {
+    const start = loadDefaultScenario();
+    const player = new PlayerInfo();
+    player.new(start, new PilotProfile());
+    expect(player.date).not.toBe(start.core.getDate());
+    const scenarioDay = start.core.getDate().daysSinceEpoch();
+    player.advanceDate(5);
+    expect(start.core.getDate().daysSinceEpoch()).toBe(scenarioDay);
+    expect(player.date!.daysSinceEpoch() - scenarioDay).toBe(5);
+  });
+
+  it('"days since start" counts real days (the provider, PlayerInfo.cpp:4016)', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('days since start')).toBe(0);
+    player.advanceDate();
+    expect(player.conditions.get('days since start')).toBe(1);
+    player.advanceDate(3);
+    expect(player.conditions.get('days since start')).toBe(4);
+  });
+
+  it('the intro invalid-start guards gate day 0 (human/intro missions.txt)', () => {
+    // "Intro [0 Fighter]" — the shipyard guard that fires when the player
+    // tries to use an invalid starting ship (the Fighter/Drone/Jackal trio:
+    // intro missions.txt:490,504,519 — `"days since start" == 0`).
+    const root = parseData(readFileSync('endless-sky/data/human/intro missions.txt', 'utf8'));
+    const node = root.children.find(
+      n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === 'Intro [0 Fighter]');
+    if (!node) throw new Error('mission "Intro [0 Fighter]" not found');
+    const player = makePlayer();
+    const mission = parseMission(node, player.conditions);
+    // Day 0: the guard reads true...
+    expect(mission.toOffer.test()).toBe(true);
+    // ...and day 1: false. The aliasing bug made the reading 0 forever, so
+    // the guard was always true in-app.
+    player.advanceDate();
+    expect(mission.toOffer.test()).toBe(false);
+  });
+});
+
+describe('The owned ship\'s live attribute aggregate (the wave-4B recompute)', () => {
+  // The reference: Ship::attributes — the chassis (baseAttributes) plus every
+  // installed outfit's attributes × count (the constructor: Ship.cpp:1065-
+  // 1074; Outfit::Add sums each numeric attribute, Outfit.cpp:687-692),
+  // maintained by Ship::AddOutfit on every install/uninstall (Ship.cpp:
+  // 4131-4136) and read by the condition providers (the "ship attribute: "
+  // sum, PlayerInfo.cpp:4196-4207; "cargo space", :4294-4299). This build
+  // derives the aggregate from the ship's CURRENT outfit list wherever a
+  // reader asks (PlayerInfo.ownedShipAttributes); the resolver is the app's
+  // catalog injection (Game.injectOutfitMassLookup). The cargo-space arm of
+  // the reference's AddOutfit (Ship.cpp:4144-4149) resizes the hold.
+
+  function playerWithCatalog(): PlayerInfo {
+    const player = makePlayer();
+    player.outfitAttributesOf = (name) => CATALOG.get(name)?.attributes;
+    return player;
+  }
+
+  it('the default outfits sum into the aggregate (the Shuttle)', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    // The Shuttle's chassis block carries no drive/thrust keys — its default
+    // outfits do (measured: Hyperdrive "hyperdrive" 1, X2700 Ion Thruster
+    // "thrust" 24.075, X2200 Ion Steering "turn" 552).
+    expect(shuttle.attributes['hyperdrive']).toBeUndefined();
+    expect(player.conditions.get('ship attribute: hyperdrive')).toBe(1);
+    expect(player.conditions.get('ship attribute: thrust')).toBe(24.075);
+    expect(player.conditions.get('ship attribute: turn')).toBe(552);
+    // The chassis keys sum with the outfits': mass 80 + 112 (the default
+    // outfits' masses), engine capacity 60 − 47, outfit space 120 − 112.
+    expect(player.conditions.get('ship attribute: mass')).toBe(192);
+    expect(player.conditions.get('ship attribute: engine capacity')).toBe(13);
+    expect(player.conditions.get('ship attribute: outfit space')).toBe(8);
+    // The hardpoint seeding (Ship.cpp:1053-1054): the gun line.
+    expect(player.conditions.get('ship attribute: gun ports')).toBe(1);
+  });
+
+  it('buying a cargo-space outfit moves the reading and resizes the hold', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    expect(player.conditions.get('cargo space')).toBe(20);
+    const expansion = CATALOG.get('Cargo Expansion')!;
+    player.account.credits = 1000000;
+    expect(player.buyOutfit(player.flagship()!, expansion)).toBe(true);
+    // Ship.cpp:4144-4149 — the hold follows the aggregate.
+    expect(player.flagship()!.hold.size).toBe(35);
+    expect(player.conditions.get('cargo space')).toBe(35);
+    expect(player.conditions.get('ship attribute: cargo space')).toBe(35);
+  });
+
+  it('uninstalling moves it back (the store flow)', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const expansion = CATALOG.get('Cargo Expansion')!;
+    player.account.credits = 1000000;
+    player.buyOutfit(player.flagship()!, expansion);
+    expect(player.uninstallOutfit(player.flagship()!, expansion)).toBe(true);
+    expect(player.flagship()!.hold.size).toBe(20);
+    expect(player.conditions.get('cargo space')).toBe(20);
+  });
+
+  it('selling the hyperdrive removes it from the aggregate', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const hyperdrive = CATALOG.get('Hyperdrive')!;
+    expect(player.sellOutfit(player.flagship()!, hyperdrive)).not.toBeNull();
+    expect(player.conditions.get('ship attribute: hyperdrive')).toBe(0);
+    expect(player.conditions.get('ship attribute: jump speed')).toBe(0);
+  });
+
+  it('the install-from-cargo and install-from-storage flows ride too', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const expansion = CATALOG.get('Cargo Expansion')!;
+    player.cargo.add('Cargo Expansion', 1, player.today());
+    expect(player.installFromCargo(player.flagship()!, expansion)).toBe(true);
+    expect(player.conditions.get('ship attribute: cargo space')).toBe(35);
+    expect(player.uninstallOutfit(player.flagship()!, expansion)).toBe(true);
+    player.planetName = 'New Boston';
+    player.storage().add('Cargo Expansion', 1, player.today());
+    expect(player.installFromStorage(player.flagship()!, expansion)).toBe(true);
+    expect(player.conditions.get('ship attribute: cargo space')).toBe(35);
+    expect(player.flagship()!.hold.size).toBe(35);
+  });
+
+  it('the negative case — Outfits Expansion trades cargo space for outfit space', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const expansion = CATALOG.get('Outfits Expansion')!;
+    player.account.credits = 1000000;
+    expect(player.buyOutfit(player.flagship()!, expansion)).toBe(true);
+    // "cargo space" −20, "outfit space" +15 (human/outfits.txt): the
+    // aggregate's outfit space is the chassis 120 − 112 (default outfits)
+    // + 15.
+    expect(player.conditions.get('ship attribute: cargo space')).toBe(0);
+    expect(player.conditions.get('ship attribute: outfit space')).toBe(23);
+    expect(player.flagship()!.hold.size).toBe(0);
+  });
+
+  it('the shared model is never mutated — each owned ship aggregates alone', () => {
+    const player = playerWithCatalog();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.account.credits = 1000000;
+    player.buyShip(shuttle, 'One', CATALOG);
+    player.buyShip(shuttle, 'Two', CATALOG);
+    const expansion = CATALOG.get('Cargo Expansion')!;
+    player.buyOutfit(player.ships[1], expansion);
+    // The fleet sum moves (20 + 35), the per-ship readings stay apart.
+    expect(player.conditions.get('cargo space')).toBe(55);
+    expect(player.ownedShipAttribute(player.ships[0], 'cargo space')).toBe(20);
+    expect(player.ownedShipAttribute(player.ships[1], 'cargo space')).toBe(35);
+    expect(shuttle.attributes['cargo space']).toBe(20);
+    expect(shuttle.outfits.some(o => o.name === 'Cargo Expansion')).toBe(false);
+  });
+
+  it('without the resolver the aggregate reads the chassis alone', () => {
+    const player = makePlayer();
+    player.buyShip(parseShip(findShipNode('Shuttle')), 'Watchful', CATALOG);
+    // The pre-recompute readings: no resolver, the default outfits do not
+    // sum — the documented skip (Game.injectOutfitMassLookup injects it).
+    expect(player.conditions.get('ship attribute: hyperdrive')).toBe(0);
+    expect(player.conditions.get('ship attribute: mass')).toBe(80);
+    expect(player.conditions.get('cargo space')).toBe(20);
+  });
+});
+
+describe('The reputation: condition — read and write (PlayerInfo.cpp:4724-4739)', () => {
+  // The reference's provider reads/writes the government's reputation over
+  // the global politics (Government::Reputation/SetReputation delegate to
+  // GameData::GetPolitics, Government.cpp:948-980; Politics::Reputation/
+  // SetReputation, Politics.cpp:409-429). The writes in the data are mission
+  // trigger blocks and conversation action nodes. This build's model is the
+  // injected Politics, seeded from each government's `player reputation`
+  // (Politics::Reset, Politics.cpp:60-67 — the Politics constructor).
+
+  const governments = new Map<string, GovernmentInfo>();
+  {
+    const root = parseData(readFileSync('endless-sky/data/governments.txt', 'utf8'));
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'government') continue;
+      const info = parseGovernmentNode(node);
+      if (info.name) governments.set(info.name, info);
+    }
+  }
+
+  function makePlayerWithPolitics(): { player: PlayerInfo; politics: Politics } {
+    const player = makePlayer();
+    const politics = new Politics(governments);
+    player.politics = politics;
+    return { player, politics };
+  }
+
+  // Parse an assignment block the way ConditionAssignments.test.ts does and
+  // apply it to the store.
+  function assign(text: string, store: ConditionsStore): void {
+    const root = parseData(`toplevel\n${text.split('\n').map(l => `\t${l}`).join('\n')}\n`);
+    const assignments = new ConditionAssignments(store);
+    for (const child of root.children[0].children) assignments.add(child);
+    assignments.apply(store);
+  }
+
+  it('reads the seeded reputation (Politics::Reset, Politics.cpp:60-67)', () => {
+    const { player } = makePlayerWithPolitics();
+    // governments.txt seeds (measured): Pirate −10, Republic 2, Avgi 1.
+    expect(player.conditions.get('reputation: Pirate')).toBe(-10);
+    expect(player.conditions.get('reputation: Republic')).toBe(2);
+    expect(player.conditions.get('reputation: Avgi')).toBe(1);
+    // An unknown government reads 0 (the reference's unknown-government reading).
+    expect(player.conditions.get('reputation: Nowhere')).toBe(0);
+  });
+
+  it('writes through the condition land in the model', () => {
+    const { player, politics } = makePlayerWithPolitics();
+    player.conditions.set('reputation: Avgi', 10);
+    expect(politics.reputation('Avgi')).toBe(10);
+    expect(player.conditions.get('reputation: Avgi')).toBe(10);
+  });
+
+  it('the write grammar — the reference\'s assign operators (ConditionAssignments.cpp:96-127)', () => {
+    const { player, politics } = makePlayerWithPolitics();
+    // "+=" reads the current value through the provider (the reference's
+    // ConditionEntry::operator+= reuses operator= over the int64 conversion,
+    // ConditionEntry.cpp:112-118): seed 1 + 10.
+    assign('"reputation: Avgi" += 10', player.conditions);
+    expect(politics.reputation('Avgi')).toBe(11);
+    // "=" assigns outright.
+    assign('"reputation: Avgi" = 0', player.conditions);
+    expect(politics.reputation('Avgi')).toBe(0);
+    // ">?=" raises to the value, "<?=" lowers to it (the reference's
+    // AssignOp::GT/LT arms, ConditionAssignments.cpp:121-126).
+    assign('"reputation: Avgi" >?= 5', player.conditions);
+    expect(politics.reputation('Avgi')).toBe(5);
+    assign('"reputation: Avgi" <?= 3', player.conditions);
+    expect(politics.reputation('Avgi')).toBe(3);
+  });
+
+  it('the mission trigger path — the real data writes (bunrodea / avgi)', () => {
+    const { player, politics } = makePlayerWithPolitics();
+    // "First Contact: Bunrodea (Hostile)" — the on-accept block sets the four
+    // Bunrodea reputations to 0 (bunrodea missions.txt:56-59; the seeds are 1).
+    const bunrodeaRoot = parseData(readFileSync('endless-sky/data/bunrodea/bunrodea missions.txt', 'utf8'));
+    const bunrodeaNode = bunrodeaRoot.children.find(
+      n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === 'First Contact: Bunrodea (Hostile)');
+    if (!bunrodeaNode) throw new Error('mission not found');
+    player.acceptMission(parseMission(bunrodeaNode, player.conditions));
+    expect(politics.reputation('Bunrodea')).toBe(0);
+    expect(politics.reputation('Bunrodea (Guard)')).toBe(0);
+    expect(player.conditions.get('reputation: Bunrodea')).toBe(0);
+    // "Avgi: First Contact" — TWO writes: the on-accept block raises the
+    // three Avgi reputations to 5 ("reputation: Avgi" >?= 5, avgi 0 first
+    // contact.txt:170-173 — the seed 1 rises to 5), and the on-complete
+    // block adds 10 (:243-245 — 5 + 10 = 15).
+    const avgiRoot = parseData(readFileSync('endless-sky/data/avgi/avgi 0 first contact.txt', 'utf8'));
+    const avgiNode = avgiRoot.children.find(
+      n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === 'Avgi: First Contact');
+    if (!avgiNode) throw new Error('mission not found');
+    const avgi = parseMission(avgiNode, player.conditions);
+    player.acceptMission(avgi);
+    expect(politics.reputation('Avgi')).toBe(5);
+    expect(politics.reputation('Avgi (Consonance)')).toBe(5);
+    player.completeMission(avgi);
+    expect(politics.reputation('Avgi')).toBe(15);
+    expect(politics.reputation('Avgi (Consonance)')).toBe(15);
+    expect(politics.reputation('Avgi (Twilight Guard)')).toBe(15);
+    expect(player.conditions.get('reputation: Avgi')).toBe(15);
+  });
+
+  it('the read truncates toward zero (the reference\'s int64 return, PlayerInfo.cpp:4726)', () => {
+    const { player, politics } = makePlayerWithPolitics();
+    politics.setReputation('Avgi', 10.7);
+    expect(player.conditions.get('reputation: Avgi')).toBe(10);
+    politics.setReputation('Avgi', -10.7);
+    expect(player.conditions.get('reputation: Avgi')).toBe(-10);
+  });
+
+  it('no politics: the reference\'s unknown-government readings (0 / no-op)', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('reputation: Pirate')).toBe(0);
+    player.conditions.set('reputation: Pirate', 5);
+    expect(player.conditions.get('reputation: Pirate')).toBe(0);
+  });
+
+  it('event:/language: stay plain entries — the writes stay blocked-by-absence', () => {
+    // Campaign events are Milestone 4 and there is no language model: the
+    // two families keep the plain-entry semantics (documented, not faked).
+    const { player } = makePlayerWithPolitics();
+    player.conditions.set('event: outer limits label', 1);
+    expect(player.conditions.get('event: outer limits label')).toBe(1);
+    player.conditions.set('language: Hai', 1);
+    expect(player.conditions.get('language: Hai')).toBe(1);
   });
 });

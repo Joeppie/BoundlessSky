@@ -44,11 +44,16 @@ export class Ship {
   // gates the shipyard's buy on them; e.g. "Auxiliary" requires "Navy
   // Auxiliary" (human/ships.txt:205-206).
   licenses: string[] = [];
-  // The ship's full attributes block as a flat name → number map, the way the
-  // reference aggregates them: Ship's base attributes plus every installed
-  // outfit's attributes × count (Outfit::Add sums each numeric attribute).
-  // Movement reads this map (thrust, drag, turn, and the reduction/multiplier
-  // attributes), not the named fields above — the named fields are for display.
+  // The ship's own attributes block as a flat name → number map — the
+  // reference's chassis attributes (baseAttributes, Ship.h:790: "Get the
+  // attributes of this ship chassis before any outfits were added", Ship.cpp:
+  // 4086-4089). The reference's live aggregate — base plus every installed
+  // outfit's attributes × count (Outfit::Add, Outfit.cpp:687-692) — is a
+  // per-instance value (Ship::attributes, maintained by Ship::AddOutfit,
+  // Ship.cpp:4131-4136): this build derives it per owned ship from the ship's
+  // CURRENT outfit list (PlayerInfo.ownedShipAttributes). Movement reads the
+  // aggregate (thrust, drag, turn, and the reduction/multiplier attributes),
+  // not the named fields above — the named fields are for display.
   attributes: Record<string, number> = {};
 
   get isValid(): boolean {

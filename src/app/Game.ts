@@ -231,10 +231,16 @@ export class Game {
     return this.economyPromise;
   }
 
-  // The fleet hold's mass lookup (PlayerInfo.outfitMassOf): the harvest
-  // outfits first (the minerals are not in the human catalog — they are
-  // defined in harvesting.txt), then the catalog. The reference reads
-  // Outfit::Mass off the stored outfit pointer (CargoHold.cpp:224-229).
+  // The fleet hold's mass lookup (PlayerInfo.outfitMassOf) and the owned
+  // ships' attribute resolver (PlayerInfo.outfitAttributesOf): the harvest
+  // outfits first for the mass (the minerals are not in the human catalog —
+  // they are defined in harvesting.txt), then the catalog. The reference
+  // reads Outfit::Mass off the stored outfit pointer (CargoHold.cpp:224-229)
+  // and Ship::AddOutfit resolves the installed Outfit* against GameData
+  // (Ship.cpp:4107-4140) — the attribute resolver serves the owned-ship
+  // aggregate; the harvest minerals carry no attributes (MinablesData.ts's
+  // HarvestOutfit is mass/cost only) and are never installed, so the
+  // resolver reads the catalog alone.
   private async ensureOutfitMassLookup(): Promise<void> {
     try {
       const [catalog, harvest] = await Promise.all([
@@ -251,6 +257,7 @@ export class Game {
     const lookup: OutfitMassLookup = (name) =>
       harvest.get(name)?.mass ?? catalog.get(name)?.attributes['mass'] ?? 0;
     this.player.outfitMassOf = lookup;
+    this.player.outfitAttributesOf = (name) => catalog.get(name)?.attributes;
   }
 
   // One day of the universe economy — the reference's Engine::EnterSystem
@@ -295,9 +302,17 @@ export class Game {
     pilot.new(DEFAULT_GAMERULES);
     this.player.new(start, pilot);
     // The reference advances the date when the game places the player
-    // (Engine::Place → EnterSystem → AdvanceDate) — the first day of the
-    // pilot's life.
-    this.advanceDateWithDeadlineCheck();
+    // (Engine::Place → EnterSystem → AdvanceDate) — but EnterSystem's first
+    // act is the flagship gate (Engine.cpp:1472-1478: `if(!flagship) return;`
+    // before the AdvanceDate at :1478), so a start scenario without a ship
+    // never advances at placement: its "days since start" reads 0 on the
+    // first day — which is what the Intro [0 Fighter/Drone/Jackal] invalid-
+    // start guards (human/intro missions.txt:490,504,519 — `"days since
+    // start" == 0`) gate on. The advance rides the first system entry instead
+    // (onWarp). The politics wire alongside: the "reputation: " condition
+    // provider reads PlayerInfo.politics (PlayerInfo.ts registerGap8Conditions).
+    this.wirePolitics();
+    if (this.player.flagship()) this.advanceDateWithDeadlineCheck();
     const data = this.data!;
     const conversation = start.conversationNode
       ?? data.conversationsByName.get(start.getConversationByName() ?? '');
@@ -433,6 +448,19 @@ export class Game {
       this.politicsPromise = promise;
     }
     return this.politicsPromise;
+  }
+
+  // Hand the player's live politics to the PlayerInfo — the reference's
+  // "reputation: " condition provider reads and writes the GameData politics
+  // (PlayerInfo.cpp:4724-4739); this build's provider reads
+  // PlayerInfo.politics. The wire is idempotent and survives player.clear()
+  // (the field is app-injected, like locationContext): a new pilot or a save
+  // load re-wires the same memoized instance. Until the governments load
+  // resolves, the provider reads the reference's unknown-government 0.
+  private wirePolitics(): void {
+    void this.ensurePolitics()
+      .then((politics) => { this.player.politics = politics; })
+      .catch((err) => console.warn('the politics failed to load', err));
   }
 
   private ensureGovernments(): Promise<Map<string, GovernmentInfo>> {
@@ -2074,6 +2102,10 @@ export class Game {
 
     const start = data.starts.find(s => s.getIdentifier() === blob.startIdentifier) ?? null;
     applySaveBlob(this.player, blob, { ships, start });
+    // The restored player's "reputation: " provider reads the live politics
+    // (the reference's Load re-registers the derived conditions against the
+    // same GameData politics — PlayerInfo.cpp:330).
+    this.wirePolitics();
 
     // The accepted missions re-parse against the restored conditions (the
     // reference's Load reads mission nodes the same way): the pool resolves

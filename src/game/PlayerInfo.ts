@@ -14,7 +14,7 @@ import type { PilotProfile } from './PilotProfile.ts';
 import type { BookEntry, GameAction } from './GameAction.ts';
 import type { TimerActivationContext, TimerFire } from './MissionTimer.ts';
 import { Account } from './Account.ts';
-import type { Date } from '../util/Date.ts';
+import { Date } from '../util/Date.ts';
 import type { Ship } from './Ship.ts';
 import type { Outfit } from './Outfit.ts';
 import type { Mission } from './Mission.ts';
@@ -22,6 +22,7 @@ import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
 import { CargoHold, type OutfitMassLookup } from './CargoHold.ts';
 import type { Economy } from './Economy.ts';
+import type { Politics } from './Politics.ts';
 import { SHIP_EVENT } from './NPC.ts';
 import { randomInt } from './Random.ts';
 import { isNumber } from './ConditionSet.ts';
@@ -123,7 +124,13 @@ export interface OwnedShip {
   // The ship's live outfit list — the reference's Ship::outfits, per owned
   // ship (never the shared model: the same model can be owned more than
   // once). Starts as a copy of the model's default outfits; an outfit bought
-  // at an outfitter is added, a sold one removed.
+  // at an outfitter is added, a sold one removed. The list is the single
+  // source of the ship's derived attributes: the reference's live aggregate
+  // (Ship::attributes — base plus every installed outfit, recomputed by
+  // Ship::AddOutfit, Ship.cpp:4131-4136) is derived from the CURRENT list
+  // wherever a reader asks (ownedShipAttributes), so a purchase/sale/store
+  // move is visible at the next read; the cargo-space arm of the same
+  // reference site (Ship.cpp:4144-4149) resizes the hold below.
   outfits: OwnedOutfit[];
   // The day (DaysSinceEpoch) the ship was bought — the depreciation record
   // for the chassis and its default outfits.
@@ -141,9 +148,14 @@ export interface OwnedShip {
 // The per-ship hold factory: the size is the ship's "cargo space" (the
 // reference reads the aggregated attribute, Ship.cpp:1136 — the named field
 // is the same number for parsed models) and the bunks are bunks − required
-// crew. `saved` re-attaches a blob's mission allocations (a save's ship
-// entry carries them; the reference persists off-world ships' allocations in
-// the "mission cargo"/"mission passengers" blocks, PlayerInfo.cpp:5209-5244).
+// crew. The creation size reads the chassis block; the reference would size
+// from the live aggregate — measured at this pin: no ship's default-outfit
+// list carries a "cargo space" outfit (human/ships.txt), so the two are the
+// same number at creation, and the outfit-change flows carry the resize
+// (resizeHoldForCargoSpace, Ship.cpp:4144-4149). `saved` re-attaches a blob's
+// mission allocations (a save's ship entry carries them; the reference
+// persists off-world ships' allocations in the "mission cargo"/"mission
+// passengers" blocks, PlayerInfo.cpp:5209-5244).
 export function createShipHold(
   model: Ship,
   saved?: { missionCargo?: [string, number][]; passengers?: [string, number][] },
@@ -168,6 +180,16 @@ export class PlayerInfo {
   logbook: BookEntry[] = [];
   specialLogs = new Map<string, Map<string, BookEntry>>();
   startData: StartConditions | null = null;
+  // The player's politics — the reference's GameData politics (GameData::
+  // GetPolitics()), which the "reputation: " condition provider reads and
+  // writes (PlayerInfo.cpp:4724-4739) and every government-reputation site
+  // consults. The reference's politics is global game state (shared across
+  // pilots); this build's is injected by the app (Game.wirePolitics, over the
+  // memoized governments load) and survives clear() the way the other
+  // injected fields below do. Null (before the governments load resolves, or
+  // in a headless test without one): the provider reads 0 and writes are
+  // no-ops — the reference's unknown-government readings.
+  politics: Politics | null = null;
   ships: OwnedShip[] = [];
   acceptedMissions: Mission[] = [];
   // The reference's freshlyLoaded (PlayerInfo.h:607 — true from construction
@@ -276,6 +298,14 @@ export class PlayerInfo {
   // app injects the catalog's lookup once it loads (src/app/Game.ts); null
   // reads 0 — the same skip-and-warn the outfit resolution does.
   outfitMassOf: OutfitMassLookup | null = null;
+  // The outfit-attribute lookup the owned ships' live attribute aggregate
+  // reads (ownedShipAttributes): name → the outfit's flat attributes, the way
+  // the reference's Ship::AddOutfit resolves the installed Outfit* against
+  // GameData (Ship.cpp:4107-4140 — the outfit object carries its own
+  // attributes). The app injects the catalog's lookup once it loads
+  // (src/app/Game.ts); null skips the outfit terms — the aggregate then reads
+  // the chassis alone, the same skip-and-warn the mass lookup does.
+  outfitAttributesOf: ((name: string) => Record<string, number> | undefined) | null = null;
   // Planetary storage (the reference's PlayerInfo::planetaryStorage,
   // PlayerInfo.h:516 — one CargoHold per planet, keyed by the planet pointer;
   // here by the planet name). Storage() hands out the current planet's hold
@@ -359,7 +389,15 @@ export class PlayerInfo {
     this.pilot = pilot;
 
     this.startData = start;
-    this.date = start.core.getDate();
+    // The reference copies the scenario's date into the player's own Date
+    // member (PlayerInfo.cpp:271 `date = start.GetDate()` — `Date date` is a
+    // value member, PlayerInfo.h:488, so the assignment copies; the scenario's
+    // StartConditions::date is a value member too, StartConditions.h:62). This
+    // build's Date is a mutable class, so the copy has to be explicit: binding
+    // the scenario's object would let advanceDate move it, and the derived
+    // "days since start" provider below would read 0 forever.
+    const scenarioDate = start.core.getDate();
+    this.date = new Date(scenarioDate.day, scenarioDate.month, scenarioDate.year);
     this.systemName = start.core.getSystem();
     this.planetName = start.core.getPlanet();
     this.account = start.core.getAccounts();
@@ -381,9 +419,12 @@ export class PlayerInfo {
       this.ships.filter(s => s.model.category === category).length);
     this.conditions.providePrefixed('ship model: ', (model) =>
       this.ships.filter(s => s.model.name === model).length);
-    // The reference's derived "days since start" (PlayerInfo.cpp:4016): the
-    // day count over the start date — the invalid-start guards read it
-    // ("days since start" == 0).
+    // The reference's derived "days since start" (PlayerInfo.cpp:4016):
+    // `date.DaysSinceEpoch() - StartData().GetDate().DaysSinceEpoch()` — the
+    // invalid-start guards read it ("days since start" == 0, the Intro [0
+    // Fighter/Drone/Jackal] lines of human/intro missions.txt). The reading is
+    // only honest because new() copies the scenario's date (PlayerInfo.cpp:271):
+    // advanceDate moves the player's copy, the scenario's date stays put.
     this.conditions.provideNamed('days since start', () => {
       if (!this.date) return 0;
       const startDay = this.startData?.core.getDate()?.daysSinceEpoch() ?? 0;
@@ -423,11 +464,9 @@ export class PlayerInfo {
   //   - "event: " / "language: " are plain conditions in the reference (no
   //     provider — verified): campaign events and conversations write them.
   //     The store's plain readings serve; nothing to register.
-  //   - "reputation: " reads/writes the government's reputation through the
-  //     provider (PlayerInfo.cpp:4724-4737 — global, shared across pilots).
-  //     This build has no government-reputation model: an unregistered name
-  //     keeps the plain-entry semantics (reads 0 until a mission writes it,
-  //     per-pilot) — the documented reduction.
+  //   - "reputation: " is registered below (the wave-4B write side): the
+  //     reference's provider (PlayerInfo.cpp:4724-4739) reads and writes the
+  //     government's reputation over the injected Politics.
   //   - the flagship/ship attribute families beyond "ship attribute: " (the
   //     reference's ~40 providers, :4092-4650) ride ship mechanics this build
   //     does not model (per-ship holds, bays, parked/destroyed states,
@@ -462,12 +501,59 @@ export class PlayerInfo {
     this.conditions.providePrefixed('salary: ',
       (name) => this.account.salaries.get(name) ?? 0,
       (name, value) => this.account.salaries.set(name, value));
+    // The read/write government-reputation conditions (PlayerInfo.cpp:
+    // 4724-4739): the reference's provider resolves the name against
+    // GameData::Governments() — an unknown government reads 0 and its writes
+    // are no-ops — and reads/writes the government's reputation through
+    // Government::Reputation()/SetReputation(), which delegate to the global
+    // politics (Government.cpp:948-980 → Politics::Reputation/SetReputation,
+    // Politics.cpp:409-429). The writes in the data are mission trigger
+    // blocks and conversation action nodes ("reputation: Avgi" += 10 — the
+    // avgi first contact's on-complete; "reputation: Bunrodea" = 0 — the
+    // bunrodea mission's on-accept), applied through the condition store's
+    // provider setter (ConditionAssignments::Apply, ConditionAssignments.
+    // cpp:96-127 → ConditionEntry::operator=, ConditionEntry.cpp:65-93).
+    // This build's model is the injected Politics, seeded from each
+    // government's `player reputation` (Politics::Reset, Politics.cpp:60-67 —
+    // the Politics constructor). Three measured differences from the
+    // reference's provider, documented:
+    //   - the reference truncates the double reputation to int64 on the read
+    //     (the lambda's `-> int64_t` return, PlayerInfo.cpp:4726) — mirrored
+    //     with Math.trunc;
+    //   - the reference gates on the government's existence (an unknown name
+    //     reads 0, writes no-op); Politics carries no existence accessor —
+    //     measured: every reputation write in the data tree names a
+    //     government governments.txt defines, and the cheats menu's
+    //     reputation action already writes arbitrary names to the live
+    //     Politics (Cheats.ts:63-75), so the gate has no observable reader
+    //     at this pin;
+    //   - the reference clamps writes to the government's [min, max]
+    //     (Politics::SetReputation, Politics.cpp:424-429); measured: no
+    //     government in governments.txt states a reputation max/min (the
+    //     defaults are ±the double limits, Government.cpp:213-214), so the
+    //     clamp never fires at this pin.
+    // The save round-trip ("reputation with" block, PlayerInfo.cpp:5098-5104,
+    // loaded into reputationChanges and applied by ApplyChanges, :385-392,
+    // :3817-3819) has no counterpart yet — the save blob does not carry the
+    // reputations (SaveLoad.ts header); a follow-up outside this wave's file
+    // set.
+    this.conditions.providePrefixed('reputation: ',
+      (name) => (this.politics ? Math.trunc(this.politics.reputation(name)) : 0),
+      (name, value) => this.politics?.setReputation(name, value));
     // The fleet-space readers (PlayerInfo.cpp:4294-4318). The reference sums
     // the in-system ships' attributes and holds; this build keeps every ship
     // with the player and pools the holds (docs/LIMITS.md), so the fleet sum
-    // is the whole fleet's and the free forms read the pooled hold.
+    // is the whole fleet's and the free forms read the pooled hold. The
+    // reference's "cargo space" reads each ship's LIVE aggregate
+    // (ship->Attributes().Get("cargo space") — :4295-4299), so an installed
+    // cargo-space outfit (a Cargo Expansion, +15) moves the reading; this
+    // build reads the same aggregate through ownedShipAttributes. The
+    // "passenger space" reduction stands: the reference reads the aggregate's
+    // "bunks" minus RequiredCrew() (the aggregated "required crew", Ship.cpp:
+    // 3688-3696); this build keeps the parsed chassis fields — the crew model
+    // the reference's reading rides is not this build's (docs/LIMITS.md).
     this.conditions.provideNamed('cargo space', () =>
-      this.ships.reduce((sum, ship) => sum + (ship.model.attributes['cargo space'] ?? 0), 0));
+      this.ships.reduce((sum, ship) => sum + this.ownedShipAttribute(ship, 'cargo space'), 0));
     this.conditions.provideNamed('passenger space', () =>
       this.ships.reduce((sum, ship) => sum + ship.model.bunks - ship.model.requiredCrew, 0));
     this.conditions.provideNamed('cargo space free', () => this.freeSpace());
@@ -488,14 +574,19 @@ export class PlayerInfo {
       return total;
     });
     // "ship attribute: " (PlayerInfo.cpp:4196-4207): the sum over owned ships
-    // of the ship attributes block. The reduction this build forces: the map
-    // is the model's parsed aggregate (base attributes + default outfits,
-    // Ship.ts:47-52) — an outfit bought at an outfitter does not recompute
-    // it (the reference recomputes on install), so a gate reading an
-    // attribute only a purchased outfit grants reads 0 (the "quantum
-    // keystone" / "jump drive" gates of the Hai jobs — documented partial).
+    // of the ship's LIVE attribute aggregate — the reference's
+    // shipAttributeHelper reads ship->Attributes() (the chassis plus every
+    // installed outfit, recomputed on every install/uninstall by Ship::
+    // AddOutfit, Ship.cpp:4131-4136), × 1000 and rounded for the int64
+    // condition (:4106-4116). This build reads the same aggregate through
+    // ownedShipAttributes at read time — an outfit bought, sold, uninstalled
+    // or installed moves the reading at once (the wave-4B recompute). The
+    // × 1000 scaling is the reference's int64 precision artifact; this store
+    // carries numbers, so the raw aggregate value is what reads (the data's
+    // gates compare signs and relative values — measured: no gate compares a
+    // raw attribute literal).
     this.conditions.providePrefixed('ship attribute: ', (attribute) =>
-      this.ships.reduce((sum, ship) => sum + (ship.model.attributes[attribute] ?? 0), 0));
+      this.ships.reduce((sum, ship) => sum + this.ownedShipAttribute(ship, attribute), 0));
     // "landing access: " (PlayerInfo.cpp:4669-4672): planet->CanLand(flagship).
     // This build gates no landability (every spec planet is landable,
     // docs/LIMITS.md), so the reading reduces to "the planet is known and the
@@ -1146,6 +1237,60 @@ export class PlayerInfo {
       .reduce((sum, e) => sum + e.count, 0);
   }
 
+  // The owned ship's live attribute aggregate — the reference's Ship::
+  // attributes: the chassis (baseAttributes) plus every installed outfit's
+  // attributes × count (the constructor seeds `attributes = baseAttributes`
+  // and runs `attributes.Add(*outfit, count)` over the outfit list, Ship.cpp:
+  // 1065-1074; Outfit::Add sums each numeric attribute, Outfit.cpp:687-692).
+  // The reference maintains the aggregate incrementally — Ship::AddOutfit
+  // runs `attributes.Add(*outfit, count)` on every install/uninstall and
+  // re-runs CacheAttributes (Ship.cpp:4131-4136); this build derives it from
+  // the ship's CURRENT outfit list wherever a reader asks, so an outfit change
+  // (the buy/sell/store flows below move owned.outfits) is visible at the next
+  // read with no stale aggregate to maintain. Two reference details ride
+  // along: the chassis base carries the hardpoint counts the reference seeds
+  // into baseAttributes (Ship.cpp:1053-1054 — "gun ports"/"turret mounts"
+  // come from the gun/turret lines, not the attributes block), and outfits
+  // the catalog does not define are skipped (the reference collects them in
+  // undefinedOutfits and warns, Ship.cpp:1076-1081 — this build's lookup
+  // simply has no entry for them). Without the injected lookup the aggregate
+  // reads the chassis alone.
+  ownedShipAttributes(owned: OwnedShip): Map<string, number> {
+    const model = owned.model;
+    const aggregated = new Map<string, number>(Object.entries(model.attributes ?? {}));
+    if (!aggregated.has('gun ports')) aggregated.set('gun ports', model.gunPorts);
+    if (!aggregated.has('turret mounts')) aggregated.set('turret mounts', model.turretMounts);
+    const resolve = this.outfitAttributesOf;
+    if (resolve) {
+      for (const entry of owned.outfits) {
+        const attributes = resolve(entry.name);
+        if (!attributes) continue;
+        for (const [key, value] of Object.entries(attributes))
+          aggregated.set(key, (aggregated.get(key) ?? 0) + value * entry.count);
+      }
+    }
+    return aggregated;
+  }
+
+  // One attribute of the owned ship's live aggregate (the condition providers
+  // and the hold resize read it; the reference reads Ship::Attributes().Get /
+  // BaseAttributes().Get through the same aggregated Outfit, Ship.cpp:4106-
+  // 4116).
+  ownedShipAttribute(owned: OwnedShip, key: string): number {
+    return this.ownedShipAttributes(owned).get(key) ?? 0;
+  }
+
+  // The reference's Ship::AddOutfit cargo-space arm (Ship.cpp:4144-4149): an
+  // outfit that carries "cargo space" resizes the ship's hold to the new
+  // aggregated value (cargo.SetSize(cache.cargoSpace) — the cache's aggregate,
+  // ShipAttributeCache.cpp:58). The hold's setter is the reference's plain
+  // assignment (CargoHold::SetSize, CargoHold.cpp:159-163) — contents are not
+  // clamped. The outfit-change flows call it after moving the outfit list.
+  private resizeHoldForCargoSpace(owned: OwnedShip, outfit: Outfit): void {
+    if (!outfit.attributes['cargo space']) return;
+    owned.hold.setSize(this.ownedShipAttribute(owned, 'cargo space'));
+  }
+
   // The sale value of one installed outfit — the reference's
   // FleetDepreciation().Value(outfit, day): the depreciated value of the
   // newest acquisition of the name (the reference's fleet record sells the
@@ -1185,6 +1330,7 @@ export class PlayerInfo {
     this.account.credits -= price;
     const day = this.takeStockDay(outfit.name) ?? this.today();
     owned.outfits.push({ name: outfit.name, count: 1, boughtDay: day });
+    this.resizeHoldForCargoSpace(owned, outfit);
     return true;
   }
 
@@ -1205,6 +1351,7 @@ export class PlayerInfo {
       const index = owned.outfits.indexOf(entry);
       if (index >= 0) owned.outfits.splice(index, 1);
     }
+    this.resizeHoldForCargoSpace(owned, outfit);
     this.addStock(outfit.name, 1, entry.boughtDay);
     this.account.credits += refund;
     return refund;
@@ -1300,6 +1447,7 @@ export class PlayerInfo {
       const index = owned.outfits.indexOf(entry);
       if (index >= 0) owned.outfits.splice(index, 1);
     }
+    this.resizeHoldForCargoSpace(owned, outfit);
     const mass = this.outfitMassOf?.(outfit.name) ?? 0;
     const room = this.freeSpacePrecise();
     const fitsAnyHold = mass <= 0 || mass <= this.largestCargoHold();
@@ -1320,6 +1468,7 @@ export class PlayerInfo {
     if (this.cargo.get(outfit.name) <= 0) return false;
     const [entry] = this.cargo.remove(outfit.name, 1);
     owned.outfits.push({ name: outfit.name, count: 1, boughtDay: entry.boughtDay });
+    this.resizeHoldForCargoSpace(owned, outfit);
     return true;
   }
 
@@ -1334,6 +1483,7 @@ export class PlayerInfo {
     if (hold.get(outfit.name) <= 0) return false;
     const [entry] = hold.remove(outfit.name, 1);
     owned.outfits.push({ name: outfit.name, count: 1, boughtDay: entry.boughtDay });
+    this.resizeHoldForCargoSpace(owned, outfit);
     return true;
   }
 

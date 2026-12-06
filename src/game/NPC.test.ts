@@ -29,6 +29,8 @@ import { REGISTRY_FILES } from '../data/MissionRegistry.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
 import { StartConditions } from './StartConditions.ts';
+import { Politics } from './Politics.ts';
+import type { GovernmentInfo } from '../data/GovernmentData.ts';
 
 const INTRO_FILE = 'endless-sky/data/human/intro missions.txt';
 
@@ -946,6 +948,24 @@ describe('The on-trigger actions in the reference\'s data (Heliarch Drills 3)', 
     const player = new PlayerInfo();
     player.new(defaultScenario(), new PilotProfile());
     player.setName('Elena', 'Voss');
+    // The "reputation: " condition reads and writes the politics model (the
+    // reference's provider, PlayerInfo.cpp:4724-4739 — Government::
+    // Reputation/SetReputation delegate to GameData::GetPolitics), so the
+    // writes below land there; the app wires the live politics the same way
+    // (Game.wirePolitics).
+    const gov = (name: string): GovernmentInfo => ({
+      name,
+      displayName: name,
+      initialPlayerReputation: 0,
+      defaultAttitude: 0,
+      attitudeToward: new Map(),
+      raidFleets: [],
+    });
+    const politics = new Politics(new Map([
+      ['Heliarch', gov('Heliarch')],
+      ['Coalition', gov('Coalition')],
+    ]));
+    player.politics = politics;
     const mission = heliarchMission();
     player.acceptMission(mission);
     expect(player.acceptedMissions).toContain(mission);
@@ -968,6 +988,10 @@ describe('The on-trigger actions in the reference\'s data (Heliarch Drills 3)', 
     expect(result.failedNow).toBe(true);
     expect(firedTriggers).toEqual(['destroy']);
     expect(player.acceptedMissions).not.toContain(mission);
+    // The two reputation writes landed in the model — and the condition
+    // reads them back through the provider.
+    expect(politics.reputation('Heliarch')).toBe(-1000);
+    expect(politics.reputation('Coalition')).toBe(-1000);
     expect(player.conditions.get('reputation: Heliarch')).toBe(-1000);
     expect(player.conditions.get('reputation: Coalition')).toBe(-1000);
     // One-shot + dedup: a repeat destroy runs nothing (the latch holds and
