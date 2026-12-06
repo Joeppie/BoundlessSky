@@ -17,6 +17,7 @@ import { StartConditions } from './StartConditions.ts';
 import { createFlightState, stepFlight, makeShipPhysics, NO_INPUT, type FlightInput } from './FlightSim.ts';
 import { isSpecialWeapon } from './Weapons.ts';
 import { applySaveBlob, decodeSave, encodeSave, serializePlayer } from './SaveLoad.ts';
+import { resolveTimerFireDisplay } from './MissionText.ts';
 import type { DataNode } from '../data/DataNode.ts';
 
 // Mission timers — the reference's MissionTimer (endless-sky/source/
@@ -228,9 +229,10 @@ describe('MissionTimer on the two real data missions', () => {
     // The on-timeup conversation parses through GameAction's `conversation`
     // key (MissionAction.cpp:94-97 — gap #8): the inline node is resident on
     // the action. The condition-assignment drift warning the old parser
-    // emitted for it is gone because the grammar is now modeled; the timer's
-    // display path still shows text only (the conversation aggregation is the
-    // app layer's, documented).
+    // emitted for it is gone because the grammar is now modeled; a fired
+    // timer's fire carries the action to the display path (TimerFire,
+    // MissionTimer.ts), and the headless resolver renders the conversation
+    // (resolveTimerFireDisplay — see the display-path tests below).
     expect(timer.onTimeup).not.toBeNull();
     expect(timer.onTimeup!.conversationNode).not.toBeNull();
     expect(warnings.some(w => w.includes('conversation'))).toBe(false);
@@ -625,3 +627,125 @@ const CALM_SPEC = {
   range: 500,
   isBeam: false,
 };
+
+// U12 — the fired timer's display path. The reference's MissionTimer::Step
+// fires the action's MissionAction::Do (MissionTimer.cpp:304-310), which
+// pushes the action's conversation panel or dialog text BEFORE the
+// GameAction half runs (MissionAction.cpp:319-356 — conversation first,
+// dialog second; a timer trigger is neither "offer" nor "visit", so the
+// dialog always pushes, :349-350). The fire carries the action (TimerFire);
+// resolveTimerFireDisplay renders its content headless through the same
+// phrase + substitution layer the mission text uses (MissionText.ts).
+describe('The fired timer\'s display path (U12 — MissionAction.cpp:319-356)', () => {
+  function loadRealMission(file: string, name: string, onWarn?: (m: string) => void): Mission {
+    const root = parseData(readFileSync(file, 'utf8'));
+    const node = root.children.find(n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === name);
+    if (!node) throw new Error(`mission "${name}" not found`);
+    return parseMission(node, new ConditionsStore(), onWarn);
+  }
+
+  const ARCHIE_FILE = 'endless-sky/data/sheragi/archaeology missions.txt';
+  const MERETI_FILE = 'endless-sky/data/wanderer/wanderers middle.txt';
+
+  it('both timer actions parse with their content — no condition-assignment drift', () => {
+    // Sad Archie: the inline conversation parses warning-free (the old
+    // parser's condition-assignment fallthrough for the MissionAction-level
+    // keys is gone — GameAction.ts models `conversation`/`dialog`).
+    const archWarnings: string[] = [];
+    const arch = loadRealMission(ARCHIE_FILE, 'Sad Archie', (m) => archWarnings.push(m));
+    expect(archWarnings).toEqual([]);
+    expect(arch.timers[0].onTimeup?.conversationNode).not.toBeNull();
+
+    // Mereti: the dialog key parses with its text resident. The only
+    // warnings are the documented custom-fleet gap (the two npc blocks'
+    // fleet definitions, NPC.ts:605-606) — none from the timer action.
+    const merWarnings: string[] = [];
+    const mer = loadRealMission(MERETI_FILE, 'Wanderers: Mereti Observation', (m) => merWarnings.push(m));
+    expect(merWarnings.length).toBe(2);
+    expect(merWarnings.every(w => w.includes('fleet'))).toBe(true);
+    expect(mer.timers[0].onTimeup?.dialog.isEmpty()).toBe(false);
+  });
+
+  it('Sad Archie\'s fired conversation reaches the display path', () => {
+    const player = makePlayer();
+    const mission = loadRealMission(ARCHIE_FILE, 'Sad Archie');
+    player.acceptMission(mission);
+    const timer = mission.timers[0];
+    // One step from firing: the random roll landed at accept (the reference
+    // rolls at Instantiate, Mission.cpp:1713-1715).
+    timer.elapsed = timer.waitTime - 1;
+    // CALM: Ildaria, adrift, no weapons fired — the timer's requirements
+    // (system/idle/uncloaked/peaceful, MissionTimer.cpp:321-362) all hold.
+    const fires = player.stepMissionTimers(ctx());
+    expect(fires).toHaveLength(1);
+    expect(fires[0].mission).toBe(mission);
+    expect(fires[0].trigger).toBe('timeup');
+    // The fire carries the action — its conversation IS the display content.
+    expect(fires[0].action).toBe(timer.onTimeup);
+    const display = resolveTimerFireDisplay(fires[0].action, mission, {
+      firstName: player.firstName,
+      lastName: player.lastName,
+    });
+    expect(display?.kind).toBe('conversation');
+    if (display?.kind !== 'conversation') throw new Error('unreachable');
+    expect(display.node).toBe(timer.onTimeup!.conversationNode);
+    expect(display.title).toBe('Sad Archie');
+  });
+
+  it('Mereti\'s fired dialog reaches the display path — <planet> filled', () => {
+    const player = makePlayer();
+    const mission = loadRealMission(MERETI_FILE, 'Wanderers: Mereti Observation');
+    // The mission carries no `destination` key: the reference resolves one
+    // at Instantiate to the player's planet (Mission.cpp:1570-1577 — "if no
+    // destination is specified, it is the same as the source planet"); the
+    // test sets the state that resolution produces.
+    mission.destination = 'Spera Anatrusk';
+    player.acceptMission(mission);
+    const timer = mission.timers[0];
+    timer.elapsed = timer.waitTime - 1;
+    // The timer's system requirement: Mesuket (MissionTimer.cpp:321-325).
+    const fires = player.stepMissionTimers(ctx({ systemName: 'Mesuket' }));
+    expect(fires).toHaveLength(1);
+    expect(fires[0].trigger).toBe('timeup');
+    const display = resolveTimerFireDisplay(fires[0].action, mission, {
+      firstName: player.firstName,
+      lastName: player.lastName,
+    });
+    expect(display?.kind).toBe('dialog');
+    if (display?.kind !== 'dialog') throw new Error('unreachable');
+    // The <planet> substitution filled with the mission destination.
+    expect(display.text).toContain('Time to return to Spera Anatrusk.');
+    expect(display.text).not.toContain('<planet>');
+  });
+
+  it('the on-timeup GameAction half runs beside the display', () => {
+    const player = makePlayer();
+    const mission = missionWith(`
+	destination "New Greenland"
+	timer 2
+		on timeup
+			payment 500
+			log "The device chimed."
+			dialog \`Time is up.\`
+`);
+    player.acceptMission(mission);
+    const timer = mission.timers[0];
+    timer.elapsed = timer.waitTime - 1;
+    const before = player.account.credits;
+    const fires = player.stepMissionTimers(ctx());
+    expect(fires).toHaveLength(1);
+    // The half ran through the player (the reference's action.Do,
+    // MissionAction.cpp:356): the payment landed, the log was written.
+    expect(player.account.credits).toBe(before + 500);
+    expect(player.logbook.some(e => e.paragraphs.includes('The device chimed.'))).toBe(true);
+    // And the fire still carries the display content (the reference pushes
+    // the dialog panel before the half runs, MissionAction.cpp:335-351).
+    const display = resolveTimerFireDisplay(fires[0].action, mission, {
+      firstName: player.firstName,
+      lastName: player.lastName,
+    });
+    expect(display?.kind).toBe('dialog');
+    if (display?.kind !== 'dialog') throw new Error('unreachable');
+    expect(display.text).toBe('Time is up.');
+  });
+});

@@ -38,8 +38,10 @@
 // hostile traffic turns, approaches and shoots, so the player's damage
 // pipeline is live.
 
-import { createScreen } from './Panel';
+import { createScreen, playEnter, type Panel } from './Panel';
 import { MapScreen } from './MapScreen';
+import { DialogScreen } from './DialogScreen';
+import { ConversationScreen } from './ConversationScreen';
 import { TouchControls } from './TouchControls';
 import { showTouchControls } from '../util/device';
 import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
@@ -96,6 +98,8 @@ import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/
 import { Politics } from '../game/Politics';
 import type { ShipInfo } from '../game/ShipInfo';
 import type { TimerActivationContext } from '../game/MissionTimer';
+import type { TimerMissionFire } from '../game/PlayerInfo';
+import type { TimerFireDisplay } from '../game/MissionText';
 import {
   createFlightState,
   stepFlight,
@@ -125,6 +129,7 @@ import {
   stepFlotsam,
   canPickUp,
   transferFlotsam,
+  flotsamPickupRadius,
   type MinableInstance,
   type FlotsamItem,
 } from '../game/Harvest';
@@ -180,6 +185,13 @@ export interface FlightScreenOptions {
   // The star map's mission markers (the reference's MapPanel::DrawMissions):
   // one per accepted mission's destination system.
   getMissionMarkers?: () => Promise<MapMissionMarker[]> | MapMissionMarker[];
+  // Resolve a fired timer action's display content (the reference's
+  // MissionAction::Do pushes the conversation panel or the dialog,
+  // MissionAction.cpp:319-351). Null/absent: the fire's GameAction half
+  // still ran (the player stepped it) — only the display is skipped. The
+  // returned descriptor is hosted as an overlay over the flight view, the
+  // way the star map is (the engine keeps simulating underneath).
+  resolveTimerFire?: (fire: TimerMissionFire) => TimerFireDisplay | null;
   onLand: (spec: Planet, system: System) => void;
   // The jump: (destination system, destination planet — null when the course
   // was plotted on the star map and no travel destination was picked, the
@@ -225,10 +237,10 @@ const SHIP_RADIUS = 16;
 const ASTEROID_RADIUS = 17.5;
 // The flotsam box's world radius — the 30px box sprite at the reference's
 // half-size draw (SPRITE_WORLD_SCALE). The pickup bound adds the reference's
-// radius-5 collection circle around the box (Engine.cpp:2689: the ship
-// collision masks swept against a circle of 5 at the flotsam's position).
+// radius-5 collection circle around the box (Engine.cpp:2689) — the bound
+// itself is Harvest's flotsamPickupRadius (the circular stand-in for the
+// reference's sprite-mask sweep).
 const FLOTSAM_BOX_RADIUS = 7.5;
-const FLOTSAM_PICKUP_MARGIN = 5;
 // Distant traffic fire is silent: a swarm would otherwise be a wall of noise
 // and audio buffers. The reference attenuates by distance; this gate is the
 // labeled stand-in (docs/LIMITS.md).
@@ -303,6 +315,15 @@ export class FlightScreen {
   // space view) — open with 'm'.
   private mapScreen: MapScreen | null = null;
   private mapOpen = false;
+  // The fired timer action's display overlay (the reference's
+  // ConversationPanel / DialogPanel::Info pushed over the space view,
+  // MissionAction.cpp:319-351) — the panel takes the keyboard and the timer
+  // step while it is open (the flight panel is no longer the top one,
+  // MainPanel.cpp:120, :129-130); the engine keeps simulating underneath.
+  // Fires from the same step queue up (the reference stacks the panels).
+  private resolveTimerFire: ((fire: TimerMissionFire) => TimerFireDisplay | null) | undefined;
+  private timerFireQueue: TimerMissionFire[] = [];
+  private timerOverlay: Panel | null = null;
   // The active autopilot mode (STOP / LAND / JUMP), or null.
   private autopilot: Autopilot = null;
   // The landing sequence (DoLandingLogic): the ship eases toward the planet
@@ -422,6 +443,7 @@ export class FlightScreen {
     this.plotRoute = options.plotRoute;
     this.checkDrive = options.checkDrive;
     this.getMissionMarkers = options.getMissionMarkers;
+    this.resolveTimerFire = options.resolveTimerFire;
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
     this.onAbort = options.onAbort;
@@ -1230,7 +1252,7 @@ export class FlightScreen {
   // partial (src/game/Harvest.ts header).
   private collectFlotsam(): void {
     if (!this.flotsamItems.length) return;
-    const pickupRadius = SHIP_RADIUS + FLOTSAM_BOX_RADIUS + FLOTSAM_PICKUP_MARGIN;
+    const pickupRadius = flotsamPickupRadius(SHIP_RADIUS, FLOTSAM_BOX_RADIUS);
     for (const item of this.flotsamItems) {
       if (item.dead) continue;
       const distance = Math.hypot(item.x - this.state.x, item.y - this.state.y);
@@ -1462,9 +1484,11 @@ export class FlightScreen {
           );
           continue;
         }
-        const home = npc.system || npc.homeSystem;
-        const escorts = npc.hasPersonality('escort') && !npc.hasPersonality('uninterested');
-        if (home && home !== this.systemName && !escorts) continue;
+        const escorts = npc.isEscort();
+        // The home-system filter, with the escort exception (NPC.spawnsInSystem
+        // — the reference routes escorts to the player across systems,
+        // AI.cpp:2277-2298; this build re-places them at the player instead).
+        if (!npc.spawnsInSystem(this.systemName)) continue;
         npc.ships.forEach((ship, index) => this.spawnNpcShip(mission, npc, ship, index, escorts));
       }
     }
@@ -2044,8 +2068,8 @@ export class FlightScreen {
         facing: stepsToDegrees(this.state.facing),
       },
       // The fire command: Tab held (keys.txt:7), blocked while the star map
-      // takes the keyboard.
-      firing: this.firingHeld && !this.mapOpen,
+      // or a fired action's panel takes the keyboard.
+      firing: this.firingHeld && !this.mapOpen && !this.timerOverlay,
       targets,
       asteroids,
       // The reference's government filter (CollisionSet.cpp:184-187): a
@@ -2477,6 +2501,12 @@ export class FlightScreen {
   //     engine.Step(false) keeps running) but the timers do not step.
   private stepMissionTimers(input: FlightInput): void {
     if (this.mapOpen || this.hyperspace || this.landing) return;
+    // The reference's timer step runs only while the flight panel is the top
+    // one (MainPanel.cpp:120, :129-130 — isActive): a fired action's panel
+    // pops over the flight view and takes the keyboard, so the timers wait
+    // for it to close. The engine keeps simulating underneath (the reference's
+    // space view keeps stepping) — only the timer step pauses.
+    if (this.timerOverlay) return;
     if (!this.player.flagship()) return;
     // The movement flags: the reference's isThrusting / isReversing /
     // isSteering (Ship.cpp:5563, 5584-5585 — raised from this step's
@@ -2496,7 +2526,64 @@ export class FlightScreen {
       velocitySquared: this.state.vx * this.state.vx + this.state.vy * this.state.vy,
       nonSpecialWeaponFired: this.nonSpecialWeaponFired,
     };
-    this.player.stepMissionTimers(ctx);
+    const fires = this.player.stepMissionTimers(ctx);
+    for (const fire of fires) this.queueTimerFire(fire);
+  }
+
+  // A fired timer action: queue it and show the next displayable one. The
+  // fire's GameAction half has already run (PlayerInfo.stepMissionTimers
+  // applied it through the player — the reference's action.Do,
+  // MissionAction.cpp:356); the display is the panel push that precedes it
+  // (:319-354), hosted here over the flight view.
+  private queueTimerFire(fire: TimerMissionFire): void {
+    this.timerFireQueue.push(fire);
+    this.showNextTimerFire();
+  }
+
+  private showNextTimerFire(): void {
+    if (this.timerOverlay || this.destroyed || !this.resolveTimerFire) return;
+    const fire = this.timerFireQueue.shift();
+    if (!fire) return;
+    const display = this.resolveTimerFire(fire);
+    if (this.destroyed) return;
+    if (!display) {
+      // The action carries no displayable content — the next fire's turn
+      // (the reference pushes no panel for it either).
+      this.showNextTimerFire();
+      return;
+    }
+    const dismiss = (): void => this.closeTimerOverlay();
+    this.audio.play('normal');
+    if (display.kind === 'conversation') {
+      this.timerOverlay = new ConversationScreen(this.audio, this.player, {
+        mode: 'mission',
+        mission: display.mission,
+        conversationNode: display.node,
+        substitutions: display.substitutions,
+        phrases: display.phrases,
+        title: display.title,
+        onDone: dismiss,
+      });
+    } else {
+      this.timerOverlay = new DialogScreen({
+        title: display.title,
+        text: display.text,
+        onOk: dismiss,
+      });
+    }
+    this.element.appendChild(this.timerOverlay.element);
+    this.timerOverlay.mount();
+    playEnter(this.timerOverlay.element);
+  }
+
+  private closeTimerOverlay(): void {
+    if (!this.timerOverlay) return;
+    this.timerOverlay.unmount();
+    this.timerOverlay.element.remove();
+    this.timerOverlay = null;
+    // The queued fires of the same step show next (the reference's panel
+    // stack pops one at a time).
+    this.showNextTimerFire();
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------
@@ -3224,6 +3311,12 @@ export class FlightScreen {
     if (this.mapOpen) {
       return this.mapScreen ? this.mapScreen.handleKey(event) : true;
     }
+    // The fired action's panel takes the keyboard while it is open (the
+    // reference's panel is the top one): the flight keys do not reach the
+    // ship underneath.
+    if (this.timerOverlay) {
+      return this.timerOverlay.handleKey(event);
+    }
     if (canonical === 'm') {
       this.openMap();
       return true;
@@ -3309,6 +3402,9 @@ export class FlightScreen {
     if (this.animationFrame !== null) cancelAnimationFrame(this.animationFrame);
     this.animationFrame = null;
     if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
+    this.timerOverlay?.unmount();
+    this.timerOverlay = null;
+    this.timerFireQueue = [];
     this.effects?.destroy();
     this.effects = null;
     this.element.classList.remove('is-visible');

@@ -50,6 +50,7 @@ import {
   parseMissionTimer,
   type TimerActivationContext,
   type TimerActionPlayer,
+  type TimerFire,
 } from './MissionTimer.ts';
 import { LocationFilter, parseLocationFilter, type LocationContext } from './LocationFilter.ts';
 import { polya, randomInt } from './Random.ts';
@@ -634,10 +635,15 @@ export class Mission {
   // frame while the flight panel is active and the engine unpaused
   // (MainPanel.cpp:129-130). The flight state the requirements read arrives
   // as ctx (built by FlightScreen.stepMissionTimers); the player applies
-  // fired actions.
-  stepTimers(ctx: TimerActivationContext, player: TimerActionPlayer): void {
-    for (const timer of this.timers)
-      timer.step(ctx, player);
+  // fired actions. Returns what the timers fired — the display path shows
+  // each fire's conversation/dialog (TimerFire, MissionTimer.ts).
+  stepTimers(ctx: TimerActivationContext, player: TimerActionPlayer): TimerFire[] {
+    const fires: TimerFire[] = [];
+    for (const timer of this.timers) {
+      const fire = timer.step(ctx, player);
+      if (fire) fires.push(fire);
+    }
+    return fires;
   }
 
   // Instantiate the mission's timers — the reference's Mission::Instantiate

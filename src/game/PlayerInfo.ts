@@ -12,7 +12,7 @@ import { ConditionsStore } from './ConditionsStore.ts';
 import type { StartConditions } from './StartConditions.ts';
 import type { PilotProfile } from './PilotProfile.ts';
 import type { BookEntry, GameAction } from './GameAction.ts';
-import type { TimerActivationContext } from './MissionTimer.ts';
+import type { TimerActivationContext, TimerFire } from './MissionTimer.ts';
 import { Account } from './Account.ts';
 import type { Date } from '../util/Date.ts';
 import type { Ship } from './Ship.ts';
@@ -44,15 +44,36 @@ export interface MissionCompletion {
 
 // What the landing's mission step produced, in the order the reference's
 // StepMissions produces it (PlayerInfo.cpp:4890-4968): a mission failed, one
-// completed (with its on-complete conversation), one merely visited at its
-// destination (its on-visit dialog text), or one whose stopover landing was
-// blocked by a left-behind escort (the reference's info dialog, Mission.cpp:
-// 1272-1277).
+// completed (with its on-complete conversation), one visited at its
+// destination, the aggregated visit dialog of the non-unique missions at
+// this destination, or one whose stopover landing was blocked by a
+// left-behind escort (the reference's info dialog, Mission.cpp:1272-1277).
 export type MissionLandingEvent =
   | { kind: 'failed'; mission: Mission }
   | (MissionCompletion & { kind: 'completed'; mission: Mission })
+  // A unique mission's own visit dialog (the reference pushes it inside
+  // Do(VISIT), MissionAction.cpp:342-351 — the isUnique branch).
   | { kind: 'visited'; mission: Mission; text: string }
+  // The aggregated visit dialog (PlayerInfo.cpp:4936-4954): the first
+  // non-empty dialog text among the NON-UNIQUE visible missions at this
+  // destination, with the count of every such mission — the anti-spam the
+  // reference appends the "(You have N other unfinished missions…)" note
+  // with. Emitted only when a text was collected (the reference pushes the
+  // panel only on a non-empty visitText, :4948); `mission` is the one whose
+  // text won (null never emitted).
+  | { kind: 'visit-summary'; mission: Mission; text: string; missions: number }
   | { kind: 'left-behind'; mission: Mission };
+
+// A fired timer action with its owning mission — the display path resolves
+// the action's conversation/dialog content against the mission (the
+// reference's timer fire pushes the panels with the mission as the caller,
+// MissionTimer.cpp:306-308 → MissionAction::Do's caller pointer; the
+// <planet> substitution reads the mission's destination, Mission.cpp:1665).
+export interface TimerMissionFire {
+  mission: Mission;
+  trigger: TimerFire['trigger'];
+  action: TimerFire['action'];
+}
 
 export interface OwnedOutfit {
   // The outfit name as it appears in the outfit files, e.g. "X1700 Ion
@@ -97,6 +118,19 @@ export class PlayerInfo {
   startData: StartConditions | null = null;
   ships: OwnedShip[] = [];
   acceptedMissions: Mission[] = [];
+  // The reference's freshlyLoaded (PlayerInfo.h:607 — true from construction
+  // until the first Land completes, PlayerInfo.cpp:1870): the landing's
+  // visit branch is skipped while it holds (:4930 — `!freshlyLoaded`), so a
+  // game resumed from a save does not re-fire the visit dialogs the save
+  // already showed. checkLanded clears it at its end, the way Land clears
+  // its own. The divergence from the reference's construction-time true: its
+  // Land doubles as the load-placement step (the guards at :1811/:1820/
+  // :1828 — fines, NPC updates, CreateMissions — all skip while it holds),
+  // so the flag is spent by the load itself; this build's resume path does
+  // not land (Game.loadGame opens the saved scene directly), so the flag is
+  // set by the save-load step (SaveLoad.applySaveBlob) and a new game starts
+  // unguarded.
+  freshlyLoaded = false;
   // The job list — the reference's PlayerInfo::availableJobs
   // (PlayerInfo.h:566): every JOB mission of the registry that passes
   // CanOffer at the planet the player stands on, rebuilt at every landing
@@ -485,6 +519,17 @@ export class PlayerInfo {
     // "entered system by: " condition reads it (:4592-4594).
     this.entry = 'takeoff';
     this.updateMissionNpcs();
+  }
+
+  // The warp arrival's entry record — the reference's EnterSystem reads the
+  // flagship's drive at system entry (Engine.cpp:1835-1837: wormhole →
+  // WORMHOLE, jump drive → JUMP, else HYPERDRIVE) and stores it
+  // (SetSystemEntry, :972-975). This build's warp path carries no per-ship
+  // drive model (a jump drive and a hyperdrive both warp here — the
+  // documented reduction, Game.onWarp), so every warp arrival records
+  // 'hyperdrive'. Headless so the reduction is testable.
+  recordWarpEntry(): void {
+    this.entry = 'hyperdrive';
   }
 
   // The reference's PlayerInfo::UpdateMissionNPCs (PlayerInfo.cpp:2522-
@@ -1411,10 +1456,11 @@ export class PlayerInfo {
   // The landing step — the reference's PlayerInfo::StepMissions mission loop
   // (PlayerInfo.cpp:4890-4968), reduced to this model's triggers: per accepted
   // mission, a failed mission fails (": failed"), a completable one completes
-  // (": done" + payment + conversation), and one that is merely visited at its
-  // destination shows its on-visit dialog. One mission's actions may affect
-  // another, so the fail/complete passes run twice (the reference's second
-  // pass, :4955-4968).
+  // (": done" + payment + conversation), and one that stands at its
+  // destination runs its on-visit action (the GameAction half — payment,
+  // logs, conditions; Do(VISIT), :4930-4932) and shows its dialog under the
+  // reference's two paths. One mission's actions may affect another, so the
+  // fail/complete passes run twice (the reference's second pass, :4955-4968).
   //
   // Before the loop, the reference's Land re-evaluates the NPC spawn
   // conditions (PlayerInfo.cpp:1819-1821) and StepMissions sweeps the NPCs
@@ -1424,6 +1470,14 @@ export class PlayerInfo {
     this.updateMissionNpcs();
     this.sweepUnregisteredDestroys();
     const events: MissionLandingEvent[] = [];
+    // The visit-dialog aggregation (PlayerInfo.cpp:4893-4954): the first
+    // non-empty dialog text among the NON-UNIQUE visible missions at this
+    // destination wins, and every such mission counts — the reference adds
+    // the "(You have N other unfinished missions…)" note when more than one
+    // stands here (:4950-4952). Unique and invisible missions never join
+    // (:4933-4934).
+    const visitCandidates: { mission: Mission; text: string }[] = [];
+    let missionVisits = 0;
     const pass = (collectVisits: boolean, firstPass: boolean): void => {
       for (const mission of [...this.acceptedMissions]) {
         // The reference's STOPOVER step runs first per mission, and only
@@ -1440,17 +1494,56 @@ export class PlayerInfo {
           if (collectVisits) events.push({ kind: 'completed', mission, ...completion });
           continue;
         }
-        if (collectVisits && mission.destination === planet && (mission.onVisitText || mission.onVisitPhrase)) {
-          // The reference's visit dialog (PlayerInfo.cpp:4936-4947): the
-          // mission's VISIT-action dialog text — inline text or a phrase
-          // (DialogSettings.cpp:132-136). The phrase form is carried by name
-          // and resolved by the app layer (Game.runLandingMissions).
-          events.push({ kind: 'visited', mission, text: mission.onVisitText ?? '' });
+        // The visit branch (PlayerInfo.cpp:4930-4946): the mission stands
+        // at its destination and the game was not just loaded. Do(VISIT)
+        // runs the action's GameAction half — VISIT writes no conditions
+        // (the ACCEPT/DECLINE/COMPLETE/FAIL/ABORT list, Mission.cpp:1317-
+        // 1336, is all of them), gated on CanBeDone (:1313-1315 — this
+        // build's actionCanRun, the gate the other endpoints ride). The
+        // reference's Do also pushes a conversation panel there
+        // (MissionAction.cpp:319-334); that half stays the documented
+        // partial (Mission.ts's on visit note), the dialog rides the events.
+        if (!collectVisits || mission.destination !== planet || this.freshlyLoaded) continue;
+        const canRun = mission.onVisit !== null
+          && this.actionCanRun(mission.onVisit, mission.isFailedNow(this));
+        if (mission.onVisit && canRun) this.applyMissionAction(mission, mission.onVisit);
+        if (mission.repeatCount === 1) {
+          // Unique (IsUnique, Mission.cpp:1252-1254 — repeat == 1): the
+          // mission's own dialog — the reference pushes it inside Do
+          // (MissionAction.cpp:342-351, the isUnique branch; the CanBeDone
+          // early return at Mission.cpp:1314-1315 is why the gate below
+          // holds). Visibility does not gate the push — it gates only the
+          // collection (:4933-4934). Never counted. The phrase form rides
+          // as the empty text — the app layer draws it (the app's landing
+          // step resolves it).
+          if (canRun && (mission.onVisitText || mission.onVisitPhrase))
+            events.push({ kind: 'visited', mission, text: mission.onVisitText ?? '' });
+        } else if (!mission.invisible) {
+          // Non-unique + visible: the anti-spam collection — the FIRST
+          // non-empty text wins whatever the CanBeDone gate did to the
+          // action (the reference reads DialogText ungated, PlayerInfo.cpp:
+          // 4939-4944), and every such mission counts (:4945). An
+          // invisible non-unique mission joins neither path: Do does not
+          // push it (the non-unique visit exception, MissionAction.cpp:
+          // 342-350) and the collection skips it (:4933-4934).
+          missionVisits += 1;
+          if (mission.onVisitText || mission.onVisitPhrase)
+            visitCandidates.push({ mission, text: mission.onVisitText ?? '' });
         }
       }
     };
     pass(true, true);
+    // The aggregated panel (PlayerInfo.cpp:4948-4954) — after the loop,
+    // before the second pass (:4958-4968); the count note is the app's
+    // display concern. The first candidate is the first mission with a
+    // dialog — the reference's first-non-empty-text-wins (:4939-4944).
+    const visitText: { mission: Mission; text: string } | null = visitCandidates[0] ?? null;
+    if (visitText)
+      events.push({ kind: 'visit-summary', mission: visitText.mission, text: visitText.text, missions: missionVisits });
     pass(false, false);
+    // The reference clears freshlyLoaded at the end of Land (PlayerInfo.cpp:
+    // 1870) — this landing has been processed.
+    this.freshlyLoaded = false;
     return events;
   }
 
@@ -1600,10 +1693,15 @@ export class PlayerInfo {
   // missions only (the accepted list), called once per UI frame while the
   // flight panel is active and the engine unpaused (MainPanel.cpp:129-130).
   // The flight-state context the activation requirements read is built by
-  // the caller (FlightScreen.stepMissionTimers).
-  stepMissionTimers(ctx: TimerActivationContext): void {
+  // the caller (FlightScreen.stepMissionTimers). Returns what fired, with
+  // the owning mission — the display path shows each fire's conversation/
+  // dialog (TimerFire, MissionTimer.ts).
+  stepMissionTimers(ctx: TimerActivationContext): TimerMissionFire[] {
+    const fires: TimerMissionFire[] = [];
     for (const mission of this.acceptedMissions)
-      mission.stepTimers(ctx, this);
+      for (const fire of mission.stepTimers(ctx, this))
+        fires.push({ mission, trigger: fire.trigger, action: fire.action });
+    return fires;
   }
 
   // --- cargo and passengers (the reference's CargoHold, reduced) -----------

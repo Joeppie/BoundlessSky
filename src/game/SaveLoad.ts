@@ -583,6 +583,14 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   // the derived conditions, like new().
   player.startData = resolved.start;
   player.registerDerivedConditions();
+
+  // The reference's freshlyLoaded (PlayerInfo.h:607): a resumed game's first
+  // landing skips the visit dialogs the save already showed (StepMissions'
+  // `!freshlyLoaded` guard, PlayerInfo.cpp:4930 — cleared at the end of the
+  // landing, :1870; the field's note on PlayerInfo carries the divergence:
+  // the reference spends the flag on its load-placement Land, this build's
+  // resume path does not land).
+  player.freshlyLoaded = true;
 }
 
 // Re-attach one restored mission's runtime state — the substance the

@@ -215,6 +215,21 @@ export function stepFlotsam(items: FlotsamItem[]): void {
   }
 }
 
+// The reference's collection circle (Engine.cpp:2689): a ship collects a box
+// when its collision mask is swept against a radius-5 circle at the flotsam's
+// position.
+export const FLOTSAM_PICKUP_MARGIN = 5;
+
+// The pickup bound — this build's circular stand-in for the reference's
+// sprite-mask sweep (Engine.cpp:2683-2758): the sum of the ship's radius, the
+// box's world radius and the reference's 5-unit collection circle. The view
+// supplies the two radii (the sprite dimensions — FlightScreen's collision
+// circles); the bound is the circular center-to-center distance within which a
+// collector picks the box up.
+export function flotsamPickupRadius(shipRadius: number, boxRadius: number): number {
+  return shipRadius + boxRadius + FLOTSAM_PICKUP_MARGIN;
+}
+
 // Whether a collector can take the box at all — Ship::CanPickUp's cargo half
 // (Ship.cpp:4430: cargo.Free() >= flotsam.UnitSize(); the source and
 // government halves have no counterpart here — the boxes spawn from the

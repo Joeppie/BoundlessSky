@@ -251,6 +251,28 @@ export class NPC {
     return this.personality.includes(trait);
   }
 
+  // Whether this block is an escort — the reference's Personality::IsEscort
+  // (the "timid escort" convoys). The "uninterested" trait (an escort that
+  // broke off) cancels it; the flight view's re-place filter reads this.
+  isEscort(): boolean {
+    return this.hasPersonality('escort') && !this.hasPersonality('uninterested');
+  }
+
+  // Whether this block places into the given system — the home-system filter
+  // the flight view runs (FlightScreen.spawnMissionNpcs): a block ships in its
+  // home system (the block's `system`, else the instantiate pick), and a block
+  // with no home roams. Escort-personality ships are the exception — the
+  // reference routes them to the player ACROSS systems (AI.cpp:2277-2298) with
+  // the flagship's jump gated on their readiness (EscortsReadyToJump,
+  // AI.cpp:126-143, :2200); this build has no cross-system escort jumping, so
+  // it re-places them at the player on system entry instead — they place in
+  // every system (the documented reduction, FlightScreen's escort comment).
+  spawnsInSystem(systemName: string): boolean {
+    const home = this.system || this.homeSystem;
+    if (!home || home === systemName) return true;
+    return this.isEscort();
+  }
+
   // The reference's IsDerelict (Personality.cpp:70, :300-310 area) — a
   // derelict ship is immobile until assisted (NPC.cpp:545-553). No intro
   // block carries it; the check is here for the gates' completeness.

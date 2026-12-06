@@ -69,9 +69,10 @@
 // applies them directly — the same path the mission's own on-accept /
 // on-complete actions take (Mission.ts:372-386) — so instantiate() carries
 // only the random variance. A timer action's `conversation` / `dialog`
-// content (what both data missions carry) is not displayable from a timer
-// yet: it lands in the GameAction's condition-assignment warnings, the
-// existing drift detector.
+// content (what both data missions carry) parses through the GameAction's
+// MissionAction-level keys (GameAction.ts — the grammar is modeled, no
+// condition-assignment warning), and a fired action carries its content to
+// the display path as a TimerFire below.
 
 import type { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
@@ -81,6 +82,24 @@ import { GameAction } from './GameAction.ts';
 // idleMaxSpeed default (MissionTimer.h:95), compared against the flagship's
 // squared velocity (MissionTimer.cpp:348).
 export const DEFAULT_IDLE_MAX_SPEED = 25;
+
+// The trigger a timer action fired on — the reference's TimerTrigger
+// (MissionTimer.h:44-47: TIMEUP and DEACTIVATION).
+export type TimerFireTrigger = 'timeup' | 'deactivation';
+
+// What a fired timer action carries to the display path — the reference's
+// MissionTimer::Step fires the action's MissionAction::Do
+// (MissionTimer.cpp:304-310), which pushes the action's conversation panel
+// or dialog text (MissionAction.cpp:319-354 — conversation first, dialog
+// second) before the GameAction half runs (action.Do, :356). The fire
+// carries the action: its conversation/dialog fields ARE the display
+// content, and the GameAction half has run through the player by the time
+// the fire returns. The reference fires ungated — no CanBeDone check at
+// :306-308 — and so does this model.
+export interface TimerFire {
+  trigger: TimerFireTrigger;
+  action: GameAction;
+}
 
 // The flight state the activation requirements read, built by the caller
 // (FlightScreen.stepMissionTimers) once per engine step.
@@ -221,21 +240,32 @@ export class MissionTimer {
   // reference reads off the ship — no flagship (:286-288), zoomed or
   // hyperspacing (:289-292) — are view states the caller gates before
   // stepping (FlightScreen.stepMissionTimers); the complete check stays
-  // here (:283-284).
-  step(ctx: TimerActivationContext, player: TimerActionPlayer): void {
-    if (this.complete) return;
-    if (!this.canActivate(ctx)) {
-      this.deactivate(player);
-      return;
-    }
+  // here (:283-284). Returns what fired, for the display path (TimerFire).
+  step(ctx: TimerActivationContext, player: TimerActionPlayer): TimerFire | null {
+    if (this.complete) return null;
+    if (!this.canActivate(ctx))
+      return this.deactivate(player);
     // This timer is now active and should advance its counter by 1 tick.
     // If the full wait time has elapsed, this timer is complete (:301-310).
     this.isActive = true;
     this.elapsed += 1;
     if (this.elapsed >= this.waitTime) {
-      if (this.onTimeup) player.applyGameAction(this.onTimeup);
       this.complete = true;
+      return this.fire('timeup', player);
     }
+    return null;
+  }
+
+  // Fire a trigger's action: the GameAction half runs through the player
+  // (the reference's action.Do, MissionAction.cpp:356), and the fire
+  // carries the action so the caller can display its conversation/dialog
+  // (the reference pushes the panels before the half runs —
+  // MissionAction.cpp:319-354; the queue order is the caller's).
+  private fire(trigger: TimerFireTrigger, player: TimerActionPlayer): TimerFire | null {
+    const action = trigger === 'timeup' ? this.onTimeup : this.onDeactivation;
+    if (!action) return null;
+    player.applyGameAction(action);
+    return { trigger, action };
   }
 
   // The reference's CanActivate (MissionTimer.cpp:315-370).
@@ -266,11 +296,12 @@ export class MissionTimer {
     return true;
   }
 
-  // The reference's Deactivate (MissionTimer.cpp:374-391).
-  deactivate(player: TimerActionPlayer): void {
+  // The reference's Deactivate (MissionTimer.cpp:374-391). Returns what
+  // fired, for the display path (TimerFire).
+  deactivate(player: TimerActionPlayer): TimerFire | null {
     // If the timer wasn't active the frame before, don't do anything
     // (:376-378).
-    if (!this.isActive) return;
+    if (!this.isActive) return null;
     this.isActive = false;
     // Reset the timer if it isn't set to pause when deactivated (:381-383).
     if (!this.pauses) this.elapsed = 0;
@@ -278,8 +309,9 @@ export class MissionTimer {
     // fired yet (:385-391 — the reference's triggeredActions.insert().second).
     if (!this.deactivationTriggered) {
       this.deactivationTriggered = true;
-      if (this.onDeactivation) player.applyGameAction(this.onDeactivation);
+      return this.fire('deactivation', player);
     }
+    return null;
   }
 }
 

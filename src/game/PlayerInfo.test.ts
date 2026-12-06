@@ -8,7 +8,8 @@ import { PilotProfile, DEFAULT_GAMERULES } from './PilotProfile.ts';
 import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
-import { parseMission } from './Mission.ts';
+import { parseMission, type Mission } from './Mission.ts';
+import { applySaveBlob, decodeSave, encodeSave, serializePlayer } from './SaveLoad.ts';
 import { CargoHold } from './CargoHold.ts';
 
 // Tests mirror the reference's PlayerInfo::New semantics for the start flow:
@@ -677,5 +678,239 @@ mission "Hidden Chart Job"
 `);
     player.acceptMission(parseMission(hiddenRoot.children[0], player.conditions));
     expect(player.knowsName('Gamma')).toBe(false);
+  });
+});
+
+// U13 — the on-visit action execution and the visit-dialog anti-spam
+// (PlayerInfo.cpp:4917-4954, Mission::Do's VISIT route Mission.cpp:1262-
+// 1358, MissionAction::Do's display rules MissionAction.cpp:316-357): the
+// landing's visit branch runs the action's GameAction half (VISIT writes no
+// conditions), then the dialog follows the reference's two paths — the
+// unique missions' own panels, the non-unique missions' aggregated panel
+// with the count note — and the freshlyLoaded guard skips the branch on a
+// save-resume landing.
+describe('The landing\'s on-visit step (U13 — PlayerInfo.cpp:4930-4954)', () => {
+  // One synthetic mission node over the game's parser (the knowledge-gating
+  // tests' pattern). The `to complete` gate keeps the mission from being
+  // completable at its destination, so the landing reaches the visit branch
+  // (the reference's else-if chain: failed → complete → visit).
+  function visitMission(text: string, player: PlayerInfo): Mission {
+    const root = parseData(text);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission');
+    if (!node) throw new Error('mission node not found');
+    return parseMission(node, player.conditions);
+  }
+
+  it('executes the on-visit GameAction half AND shows the text', () => {
+    const player = makePlayer();
+    const mission = visitMission(`
+mission "Visit Test"
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		payment 500
+		log "Visited."
+		dialog \`The view from orbit is stunning.\`
+`, player);
+    player.acceptMission(mission);
+    const before = player.account.credits;
+    const events = player.checkLanded('Gemstone');
+    // The action half ran: the payment landed, the log was written.
+    expect(player.account.credits).toBe(before + 500);
+    expect(player.logbook.some(e => e.paragraphs.includes('Visited.'))).toBe(true);
+    // The unique mission's own dialog event rides (the app draws the
+    // phrase form; this one carries the inline text).
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe('visited');
+    if (events[0].kind !== 'visited') throw new Error('unreachable');
+    expect(events[0].mission).toBe(mission);
+    expect(events[0].text).toBe('The view from orbit is stunning.');
+  });
+
+  it('an on-visit with NO text still executes its action half', () => {
+    const player = makePlayer();
+    const mission = visitMission(`
+mission "Visit Silent Test"
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		payment 700
+`, player);
+    player.acceptMission(mission);
+    const before = player.account.credits;
+    // A unique mission with no dialog: Do runs the action, pushes nothing;
+    // the collection never joins a unique mission (:4933-4934) — no event.
+    const events = player.checkLanded('Gemstone');
+    expect(events).toEqual([]);
+    expect(player.account.credits).toBe(before + 700);
+  });
+
+  it('the anti-spam guard: two non-unique missions at one destination', () => {
+    const player = makePlayer();
+    const first = visitMission(`
+mission "Stacked Job One"
+	repeat 2
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		payment 100
+		dialog \`First arrival.\`
+`, player);
+    const second = visitMission(`
+mission "Stacked Job Two"
+	repeat 2
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		payment 200
+		dialog \`Second arrival.\`
+`, player);
+    player.acceptMission(first);
+    player.acceptMission(second);
+    const before = player.account.credits;
+    const events = player.checkLanded('Gemstone');
+    // Both action halves ran (the reference's Do(VISIT) runs per mission,
+    // :4932) — the dialogs aggregate into ONE event: the first non-empty
+    // text wins (:4939-4944), the count carries every non-unique visible
+    // mission at the destination (:4945) — the app appends the count note.
+    expect(player.account.credits).toBe(before + 300);
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe('visit-summary');
+    if (events[0].kind !== 'visit-summary') throw new Error('unreachable');
+    expect(events[0].mission).toBe(first);
+    expect(events[0].text).toBe('First arrival.');
+    expect(events[0].missions).toBe(2);
+  });
+
+  it('the guard counts a textless non-unique mission and skips an invisible one', () => {
+    const player = makePlayer();
+    const withText = visitMission(`
+mission "Guard Count One"
+	repeat 2
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		dialog \`Counted.\`
+`, player);
+    const textless = visitMission(`
+mission "Guard Count Two"
+	repeat 2
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+`, player);
+    const invisible = visitMission(`
+mission "Guard Hidden"
+	repeat 2
+	invisible
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		dialog \`Never shown.\`
+`, player);
+    player.acceptMission(withText);
+    player.acceptMission(textless);
+    player.acceptMission(invisible);
+    const events = player.checkLanded('Gemstone');
+    // The textless mission counts (:4945 — every non-unique visible mission
+    // joins), the invisible one joins neither path (Do does not push a
+    // non-unique visit dialog, MissionAction.cpp:342-350; the collection
+    // skips invisibles, :4933-4934). One summary: the counted text, count 2.
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe('visit-summary');
+    if (events[0].kind !== 'visit-summary') throw new Error('unreachable');
+    expect(events[0].mission).toBe(withText);
+    expect(events[0].text).toBe('Counted.');
+    expect(events[0].missions).toBe(2);
+  });
+
+  it('a unique mission keeps its own dialog beside the aggregated one', () => {
+    const player = makePlayer();
+    const unique = visitMission(`
+mission "Visit Unique Beside"
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		dialog \`Unique arrival.\`
+`, player);
+    const stacked = visitMission(`
+mission "Visit Stacked Beside"
+	repeat 2
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		dialog \`Stacked arrival.\`
+`, player);
+    player.acceptMission(unique);
+    player.acceptMission(stacked);
+    const events = player.checkLanded('Gemstone');
+    // The unique mission's own event mid-loop, the aggregated one after —
+    // the reference's order (Do pushes inside the loop, :4932; the panel
+    // after it, :4948-4954). The unique mission never counts (:4933-4934).
+    expect(events.map(e => e.kind)).toEqual(['visited', 'visit-summary']);
+    if (events[0].kind !== 'visited' || events[1].kind !== 'visit-summary')
+      throw new Error('unreachable');
+    expect(events[0].mission).toBe(unique);
+    expect(events[1].mission).toBe(stacked);
+    expect(events[1].missions).toBe(1);
+  });
+
+  it('a save-resume landing does not fire the visit; the next one does', () => {
+    const player = makePlayer();
+    const text = `
+mission "Visit Resume Test"
+	source "A"
+	destination "Gemstone"
+	to complete
+		has "never"
+	on visit
+		payment 500
+		dialog \`Resume arrival.\`
+`;
+    player.acceptMission(visitMission(text, player));
+    // A new game is not guarded (the field's divergence note: the
+    // reference spends its flag on the load-placement Land, this build's
+    // resume path does not land) — the first landing fires.
+    expect(player.freshlyLoaded).toBe(false);
+    // The save-resume path: applySaveBlob sets the flag, the way the
+    // reference's Load leaves it true until the first Land (PlayerInfo.h:
+    // 607, :1870).
+    const decoded = decodeSave(encodeSave(serializePlayer(player, 'space')));
+    expect(decoded).not.toBeNull();
+    const restored = new PlayerInfo();
+    applySaveBlob(restored, decoded!, { ships: [], start: loadDefaultScenario() });
+    expect(restored.freshlyLoaded).toBe(true);
+    const mission = visitMission(text, restored);
+    restored.acceptedMissions.push(mission);
+    const before = restored.account.credits;
+    const events = restored.checkLanded('Gemstone');
+    // The visit branch skipped (:4930 — !freshlyLoaded): no action ran, no
+    // dialog event.
+    expect(events).toEqual([]);
+    expect(restored.account.credits).toBe(before);
+    // The landing processed: the flag cleared (:1870) — the next landing
+    // fires the visit like any other.
+    expect(restored.freshlyLoaded).toBe(false);
+    const again = restored.checkLanded('Gemstone');
+    expect(again).toHaveLength(1);
+    expect(again[0].kind).toBe('visited');
+    expect(restored.account.credits).toBe(before + 500);
   });
 });

@@ -43,7 +43,7 @@ import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { loadPhrases } from '../data/PhraseData';
-import { Phrase, type PhraseRegistry } from '../game/Phrase';
+import { type PhraseRegistry } from '../game/Phrase';
 import { pickMissionOffer, buildOfferList } from '../game/MissionPool';
 import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
@@ -54,7 +54,7 @@ import type { OutfitMassLookup } from '../game/CargoHold';
 import { TradingScreen } from '../ui/TradingScreen';
 import { planetHasOutfitter } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
-import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
+import { PlayerInfo, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
   writeSave, readSave, applySaveBlob, applyMissionState, loadShipModels,
@@ -68,7 +68,7 @@ import type { Ship } from '../game/Ship';
 import { playEnter, playExit } from '../ui/Panel';
 import { DialogScreen } from '../ui/DialogScreen';
 import { MissionScreen } from '../ui/MissionScreen';
-import { replace, CreditString, MassString } from '../util/Format';
+import { renderMissionText, resolveTimerFireDisplay, type TimerFireDisplay } from '../game/MissionText';
 
 interface Screen {
   element: HTMLElement;
@@ -522,6 +522,12 @@ export class Game {
       plotRoute: (name) => this.plotRoute(name),
       checkDrive: () => this.hasDrive(),
       getMissionMarkers: () => this.mapMissionMarkers(),
+      // A fired timer action's display — the reference's MissionAction::Do
+      // panel push (MissionAction.cpp:319-351): the conversation panel, else
+      // the dialog info panel. The resolver runs the same phrase +
+      // substitution layer the mission text uses (MissionText.ts), so the
+      // fire's <planet> and the other keys fill as they do at landing.
+      resolveTimerFire: (fire) => this.resolveTimerFireDisplay(fire),
       onLand: (spec, system) => {
         // The reference's Land records the planet move (previousPlanet,
         // PlayerInfo.cpp:2106) and Visit(planet) marks it visited
@@ -546,7 +552,7 @@ export class Game {
         // target, not a landing — the reference marks the planet visited only
         // at Land (onLand → landOn).
         this.player.setSystem(system.name);
-        this.player.entry = 'hyperdrive';
+        this.player.recordWarpEntry();
         this.player.planetName = planetName ?? '';
         // The reference's system-entry mission routing: the flagship's
         // JUMP event (Engine.cpp:491-495 → PlayerInfo.cpp:2903-2904 →
@@ -1287,60 +1293,41 @@ export class Game {
     }
   }
 
-  // Substitute a mission's title/description with the same substitutions the
-  // mission conversation uses (<planet>, <destination>, <origin>, <trade>,
-  // <while>, plus the player's reserved keys). The mission's own display
-  // substitutions (the reference's Instantiate, Mission.cpp:1652-1667) ride
-  // on top: cargo, passengers, payment and the resolved deadline. The
-  // reference expands ${...} phrases over the raw text first, then applies
-  // the substitutions (Mission.cpp:1783-1786: Format::Replace(ExpandPhrases
-  // (text), subs)) — this does the same, in the same order.
+  // The mission's display text — the substitutions + phrase expansion the
+  // reference bakes at Instantiate (Mission.cpp:1652-1690, :1783-1786);
+  // the layer lives in MissionText.ts so the headless tests resolve a
+  // fired timer action's content against it (U12).
   private missionText(mission: Mission, text: string): string {
-    const subs = new Map<string, string>();
-    subs.set('<first>', this.player.firstName);
-    subs.set('<last>', this.player.lastName);
-    subs.set('<planet>', mission.destination);
-    subs.set('<destination>', mission.destination);
-    subs.set('<origin>', mission.source);
-    for (const [key, value] of mission.substitutions) subs.set(key, value);
-    // The NPC substitutions (Mission.cpp:1697-1707 → NPC.cpp:704-708):
-    // "<npc>" — the last NPC block's first ship's given name — and
-    // "<npc model>", filled at instantiate (accept). They layer over the
-    // mission's own substitutions, the reference's shared-map order.
-    for (const [key, value] of mission.npcSubs) subs.set(key, value);
-    // The waypoint/stopover/mark list substitutions (Mission.cpp:1672-1690)
-    // — <waypoints>, <stopovers>, <planet stopovers>, <marks> — captured
-    // at accept (Mission.fillTextSubstitutions), like the reference's text
-    // baked at Instantiate.
-    for (const [key, value] of mission.textSubs) subs.set(key, value);
-    if (mission.cargoName) {
-      subs.set('<commodity>', mission.cargoName);
-      subs.set('<tons>', MassString(mission.cargoSize));
-      subs.set('<cargo>', `${MassString(mission.cargoSize)} of ${mission.cargoName}`);
-    }
-    subs.set('<bunks>', String(mission.passengers));
-    subs.set('<passengers>', mission.passengers === 1 ? 'passenger' : 'passengers');
-    subs.set('<fare>', mission.passengers === 1 ? 'a passenger' : `${mission.passengers} passengers`);
-    // The "<payment>" substitution, in the reference's Instantiate order:
-    // the apparent payment pre-fills it (Mission.cpp:1670-1671), and the
-    // on-complete action's instantiated payment overwrites it when the
-    // action computes one (GameAction.cpp:548-549 — the COMPLETE trigger
-    // instantiates first so its "<payment>" lands before the other actions'
-    // text read it).
-    if (mission.paymentApparent !== 0)
-      subs.set('<payment>', CreditString(Math.abs(mission.paymentApparent)));
-    if (mission.onComplete.paid() !== 0)
-      subs.set('<payment>', CreditString(Math.abs(mission.onComplete.paid())));
-    if (mission.deadline) {
-      subs.set('<date>', mission.deadline.toString());
-      subs.set('<day>', mission.deadline.longString());
-    }
     const flag = this.player.flagship();
-    if (flag) {
-      subs.set('<ship>', flag.givenName);
-      subs.set('<model>', flag.model.name);
+    return renderMissionText(text, mission, {
+      firstName: this.player.firstName,
+      lastName: this.player.lastName,
+      phrases: this.phrases,
+      flagship: flag ? { givenName: flag.givenName, modelName: flag.model.name } : null,
+    });
+  }
+
+  // Resolve a fired timer action's display content (the reference's
+  // MissionAction::Do panel push, MissionAction.cpp:319-351) — the
+  // headless resolver in MissionText.ts runs the same phrase +
+  // substitution layer the mission text uses. The conversation variant
+  // carries the pool's file-level substitutions and the loaded phrase
+  // registry for the ConversationScreen the flight view hosts.
+  private resolveTimerFireDisplay(fire: TimerMissionFire): TimerFireDisplay | null {
+    const flag = this.player.flagship();
+    const display = resolveTimerFireDisplay(fire.action, fire.mission, {
+      firstName: this.player.firstName,
+      lastName: this.player.lastName,
+      phrases: this.phrases,
+      flagship: flag ? { givenName: flag.givenName, modelName: flag.model.name } : null,
+      lookupConversation: (name) => this.missionPool?.conversationNodes.get(name) ?? null,
+      onWarn: (m) => console.warn(m),
+    });
+    if (display && display.kind === 'conversation') {
+      display.substitutions = this.missionPool?.substitutions;
+      display.phrases = this.phrases;
     }
-    return replace(Phrase.expandPhrases(text, this.phrases), subs);
+    return display;
   }
 
   // The mission panel (the reference's MissionPanel): the jobs available
@@ -1548,10 +1535,12 @@ export class Game {
   // The landing's mission step — the reference's StepMissions on Land
   // (PlayerInfo.cpp:4890-4968): failed missions fail, completable ones
   // complete (payment + the on-complete conversation), visited destinations
-  // show their on-visit dialog. The job-board step runs where the reference
-  // runs CreateMissions — after StepMissions, before the planet panel and
-  // its dialogs (PlayerInfo.cpp:1827-1829). The dialogs run in order, then
-  // the planet menu opens — which offers the next mission of the line.
+  // run their on-visit action and show their dialog — the unique missions'
+  // individually, the non-unique ones aggregated with the count note. The
+  // job-board step runs where the reference runs CreateMissions — after
+  // StepMissions, before the planet panel and its dialogs (PlayerInfo.cpp:
+  // 1827-1829). The dialogs run in order, then the planet menu opens —
+  // which offers the next mission of the line.
   private async runLandingMissions(): Promise<void> {
     this.offeredThisVisit.clear();
     this.blockedShown.clear();
@@ -1580,35 +1569,47 @@ export class Game {
     }
 
     const steps: LandingStep[] = [];
-    let visitTexts: string[] = [];
-    const flushVisits = (): void => {
-      if (visitTexts.length === 0) return;
-      // The reference aggregates the visit dialogs into one panel, with the
-      // count suffix (PlayerInfo.cpp:4936-4954).
-      if (visitTexts.length > 1) {
-        const others = visitTexts.length - 1;
-        visitTexts[0] += `\n\n(You have ${others} other unfinished mission${others > 1 ? 's' : ''} at this location.)`;
+    // Resolve a visit dialog's text the way the display path has: the
+    // inline text or the phrase drawn through the registry, then the
+    // mission's substitutions layered (missionText).
+    const visitDialog = (event: { mission: Mission; text: string }): string | null => {
+      let text = event.text;
+      if (!text && event.mission.onVisitPhrase) {
+        const phrase = this.phrases?.find(event.mission.onVisitPhrase);
+        if (phrase) text = phrase.get();
+        else console.warn(`mission "${event.mission.name}": on-visit dialog phrase "${event.mission.onVisitPhrase}" is not in the loaded phrase files — not shown`);
       }
-      steps.push({ kind: 'dialog', title: 'Missions', text: [...visitTexts] });
-      visitTexts = [];
+      return text ? this.missionText(event.mission, text) : null;
     };
     for (const event of events) {
       if (event.kind === 'visited') {
-        // The reference's visit dialog line (DialogSettings.cpp:132-136):
-        // the phrase draws its text, then ExpandPhrases and the
-        // substitutions run over it. The substitutions ride on missionText
-        // below; its ExpandPhrases pass is a no-op over a drawn phrase —
-        // Phrase.Get already interpolated the ${...} inside word text.
-        let text = event.text;
-        if (!text && event.mission.onVisitPhrase) {
-          const phrase = this.phrases?.find(event.mission.onVisitPhrase);
-          if (phrase) text = phrase.get();
-          else console.warn(`mission "${event.mission.name}": on-visit dialog phrase "${event.mission.onVisitPhrase}" is not in the loaded phrase files — not shown`);
-        }
-        if (text) visitTexts.push(this.missionText(event.mission, text));
+        // A unique mission's own visit dialog — the reference pushes it
+        // inside Do(VISIT) (MissionAction.cpp:342-351, the isUnique
+        // branch; the non-unique dialogs are the aggregated panel below,
+        // PlayerInfo.cpp:4936-4954). The substitutions ride on missionText;
+        // its ExpandPhrases pass is a no-op over a drawn phrase — Phrase.Get
+        // already interpolated the ${...} inside word text.
+        const text = visitDialog(event);
+        if (text) steps.push({ kind: 'dialog', title: 'Missions', text: [text] });
         continue;
       }
-      flushVisits();
+      if (event.kind === 'visit-summary') {
+        // The aggregated visit dialog (PlayerInfo.cpp:4948-4954): the
+        // winning text of the non-unique missions at this destination,
+        // with the count note when more than one stands here.
+        const text = visitDialog(event);
+        if (text) {
+          const others = event.missions - 1;
+          steps.push({
+            kind: 'dialog',
+            title: 'Missions',
+            text: [others > 0
+              ? `${text}\n\n(You have ${others} other unfinished mission${others > 1 ? 's' : ''} at this location.)`
+              : text],
+          });
+        }
+        continue;
+      }
       if (event.kind === 'left-behind') {
         // The reference pushes the stopover left-behind dialog during
         // StepMissions (Mission.cpp:1272-1277 — Do(STOPOVER)'s IsLeftBehind
@@ -1641,7 +1642,6 @@ export class Game {
         console.warn(`mission "${event.mission.name}": on-complete conversation "${event.conversationName}" not found`);
       }
     }
-    flushVisits();
     this.runDialogQueue(steps, pool);
   }
 
