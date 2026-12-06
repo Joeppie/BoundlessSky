@@ -285,6 +285,18 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   the deadline math (fixed date, or `base + multiplier × jumps` resolved at
   offer/accept from the charted star map) are the reference's, with the
   reference's line numbers at each site.
+- **Mission timers are the reference's** — frame-based countdowns,
+  independent of the date-based deadlines: waitTime + random variance at
+  accept (MissionTimer.cpp:239-242), activation gates (idle/peaceful/system;
+  uncloaked passes trivially and solo always satisfied — documented
+  reductions, no data mission uses either), on-timeup/on-deactivation
+  actions, non-optional timers gating IsSatisfied (Mission.cpp:1126-1129),
+  elapsed persisted and completed timers not serialized. The 60 Hz flight
+  loop steps them (frame order per MainPanel.cpp:127-130). The universe's
+  only two timer missions live in files the pool never loads, so the
+  mechanics are proven by synthetic tests until coverage
+  (docs/PARITY-INVENTORY.md #8) lands; a timer action's conversation/dialog
+  content is not yet displayable.
 - **The quest line is walked end to end** — Intro [0] → the tier the fleet
   opens (Transport / Freighter / Interceptor) → [1] → [2] → [3] → the finale
   conversation. Verified headless against the real data file
@@ -306,7 +318,7 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   behaves for a pilot who cannot mine; NPC escort objectives (the Interceptor
   tier's `npc` blocks are parsed as warnings, not modeled — that tier's [1]
   cannot complete on NPC success, and its completion conditions the reference
-  ties to NPCs are absent); mission timers; the in-flight offer locations
+  ties to NPCs are absent); the in-flight offer locations
   (boarding/assisting/entering/transition — the offer step routes
   spaceport/landing only, so the invalid-start guards at the shipyard never
   fire); the daily toast messages (a passed deadline is warned and surfaced at

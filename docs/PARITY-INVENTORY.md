@@ -303,6 +303,21 @@ small (system filter, idle — FlightSim has velocity, peaceful; uncloaked is
 trivially true). Caveat: player-visible only when sheragi/wanderer mission
 coverage (#8) lands.
 
+**Closed 2026-12-06.** `src/game/MissionTimer.ts` — the `timer` key and the
+six sub-keys the data uses parsed (MissionTimer.cpp:56-158), instantiate
+variance (waitTime += Random::Int(randomWaitTime), :239-242), Step /
+CanActivate / Deactivate (:281-311, :315-370, :374-391) with on-timeup /
+on-deactivation actions via the existing GameAction; the IsSatisfied
+non-optional gate (Mission.cpp:1126-1129) folded into isSatisfiedNow; the
+60 Hz step hook in the flight loop (frame order per MainPanel.cpp:127-130,
+activation context from the step's commands and post-movement velocity²);
+elapsed save/load, completed timers not serialized. Documented rather than
+faked: uncloaked passes trivially and solo always satisfied (no data mission
+uses either); a timer action's conversation/dialog content is not yet
+displayable. 29 new tests (MissionTimer.test.ts) including real-file parse
+oracles for both data missions ("Sad Archie", "Mereti Observation"); 503
+total green.
+
 ### #4 Waypoints, stopovers, marks, tracked systems — measured 2026-12-06
 
 **Reference (v0.11.4).** Parsing (Mission::Load, source/Mission.cpp):
@@ -840,8 +855,8 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10 and #2 closed (see their
-reports); the queue serializes by file conflict — #5 timers → #7 phrases →
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2 and #5 closed (see
+their reports); the queue serializes by file conflict — #7 phrases →
 #3 NPC → #4 waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
