@@ -307,7 +307,7 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   failure path, decline/defer semantics, sibling exclusion, the repeat cap)
   and through the UI (e2e `quest-line.spec.ts`).
 - **What is absent** (the reference's Mission machinery beyond the line's
-  reach): waypoints and stopovers (multi-system missions); the cargo's
+  reach): the cargo's
   pickup/delivery flows (boarding, docking at the pickup point — the intro
   line's cargo is abstracted into the reservation: it occupies space at accept
   and leaves at complete, the reference's CargoHold does the same for the
@@ -350,11 +350,15 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   its destination system, colored by satisfiability (the reference's
   "active mission" / "blocked mission" colors, interfaces.txt:94-96,
   MapPanel.cpp:1713-1760), angled 30° per mission on the same system and
-  labeled with the mission's name. The reference's waypoint/stopover/
-  mark pointers, the available-job pointers and the blinking
-  deadline-near indicator are absent (the colors are steady). A small legend
-  (bottom-left, shown only while markers are on the map) explains the two
-  colors — an addition of ours: the reference's DrawKey explains the
+  labeled with the mission's name. The waypoint-color kinds are present
+  (waypoint, stopover, marked, tracked — interfaces.txt:99, closed
+  2026-12-06), with the reference's per-system accounting (max 12 pointers
+  per system, MapPanel.cpp:195, :97-101) and the blinking deadline-near
+  indicator (:216-230). The available-job pointers are absent (gap #6) and
+  the special-mission color has no input path here (it needs a
+  conversation-opened map, ConversationPanel.cpp:277 — documented). A small
+  legend (bottom-left, shown only while markers are on the map) explains
+  the colors — an addition of ours: the reference's DrawKey explains the
   coloring modes (reputation by default, MapPanel.cpp:499), and its mission
   pointers carry no reference legend.
 - **The mission panel is a list, not the map** — the reference's MissionPanel

@@ -427,6 +427,40 @@ angle/MaximumActive accounting. The filter forms and tracked-systems ride on
 gaps #3 and the filter model; no intro-line mission's completion changes —
 the visible delta is the Delve [2.1] Procyon hint pointer.
 
+**Closed 2026-12-06.** `waypoint`/`stopover` (+ visited forms), `mark`/
+`unmarked`, `on enter`/`on land` (named + generic, once per action, spent-
+specific falls through to generic as the reference's else does), `on
+waypoint`/`on stopover` and the mark/unmark GameActions parsed (Mission.cpp:
+320-343, 350-373; GameAction.cpp:226-235, 476-499). The clears: waypoint on
+system entry (Engine.cpp:491-495 → Mission.cpp:1463-1476 — on waypoint
+fires when the set empties, then on enter), stopover on landing via
+Do(STOPOVER) on the first landing pass only (Mission.cpp:1264-1282,
+PlayerInfo.cpp:4924), with the left-behind gate (Mission.cpp:1272-1277)
+surfacing the reference's dialog. The IsSatisfied emptiness gate
+(Mission.cpp:1109-1110) folded into canCompleteAt — the more-lenient delta
+closed. Source-system waypoints pre-visited (:1536-1538); tracked systems
+derive from the NPC personality token (Personality.cpp:106, Mission.cpp:
+420, :848-866, recalculated on accept/destroy); `<waypoints>`/`<stopovers>`
+/`<planet stopovers>`/`<marks>` substitutions + Format::List
+(:1672-1690); remainingDeadlineDays (:2324-2328). MissionMap rewritten:
+five pointer kinds with the reference's per-system accounting (max 12,
+half-cap reservation shape, MapPanel.cpp:78-101, :195), the 30°
+post-increment angle (:74 — also fixes our first-pointer angle, which was
+0° where the reference draws 30°) and the deadline blink (:216-230,
+rgb(26,51,230) waypoint color, interfaces.txt:99). Filter forms (Location
+Filter language, Mission.cpp:327-337; MissionAction.cpp:112-125) are a
+filter language, not our condition model — parse-and-warn, documented; no
+loaded mission uses one. Waypoint/stopover/mark progress is not persisted
+(the reference's Mission::Save :559-571 writes it; a restored mission
+re-parses fresh — same reduction as #3's NPC bits, flagged). The Delve
+[2.1] delta proven end-to-end twice (mark → jump → unmark → pointer gone →
+completion unaffected). Pool warnings 54 → 52 (the task's "66 → 64"
+predated #3's 12 resolved npc warnings; the remainder are 49 conversation
+fall-throughs + 2 clearance). 36 new tests (Waypoint.test.ts, including
+the spaceport-less stopover on the real oracle planet Aera); Cargo.test.ts
+marker tests and the e2e legend count updated to the new marker shape;
+602 total green.
+
 ### #7 Phrase system, fleet phrase names, formations — measured 2026-12-06
 
 **Reference (v0.11.4).** `phrase "name"` nodes load from every data file via
@@ -905,9 +939,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7 and #3
-closed (see their reports); the queue serializes by file conflict — #4
-waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3 and #4
+closed (see their reports); the queue serializes by file conflict — #6 job
+mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions
