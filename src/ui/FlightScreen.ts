@@ -207,7 +207,7 @@ import {
   type FlotsamItem,
 } from '../game/Harvest';
 import type { MinableInfo, HarvestOutfit } from '../data/MinablesData';
-import { contentUrl } from '../util/content';
+import { asteroidSpriteFrame0, contentUrl, planetSpriteFrame0, shipSpriteFrame0, starSpriteFrame0 } from '../util/content';
 import { MassString } from '../util/Format';
 
 // A fired mission action awaiting its display panel — a timer fire (the
@@ -1525,7 +1525,7 @@ export class FlightScreen {
     // (a single-star system has one at the center; multi-star systems orbit).
     for (const placement of scene.stars) {
       const star = document.createElementNS(SVG_NS, 'image');
-      star.setAttribute('href', this.starSpriteUrl(placement.star.sprite));
+      this.setSpriteFrame0(star, this.starSpriteCandidates(placement.star.sprite));
       star.setAttribute('x', '-110');
       star.setAttribute('y', '-110');
       star.setAttribute('width', '220');
@@ -1599,7 +1599,7 @@ export class FlightScreen {
         labelIndex += 1;
       }
       const spriteEl = document.createElementNS(SVG_NS, 'image');
-      spriteEl.setAttribute('href', this.planetSpriteUrl(planet));
+      this.setSpriteFrame0(spriteEl, planetSpriteFrame0(planet.sprite));
       spriteEl.setAttribute('x', String(pos.x - 45));
       spriteEl.setAttribute('y', String(pos.y - 45));
       spriteEl.setAttribute('width', '90');
@@ -1636,7 +1636,7 @@ export class FlightScreen {
     // Moons — scenery on their planets, never landable.
     for (const placement of scene.moons) {
       const moon = document.createElementNS(SVG_NS, 'image');
-      moon.setAttribute('href', contentUrl(`images/${placement.moon.sprite}.png`));
+      this.setSpriteFrame0(moon, planetSpriteFrame0(placement.moon.sprite));
       moon.setAttribute('x', String(placement.x - 50));
       moon.setAttribute('y', String(placement.y - 50));
       moon.setAttribute('width', '100');
@@ -1658,7 +1658,8 @@ export class FlightScreen {
     this.shipsGroup = document.createElementNS(SVG_NS, 'g');
     this.shipsGroup.setAttribute('class', 'flight-ship');
     const shipImg = document.createElementNS(SVG_NS, 'image');
-    shipImg.setAttribute('href', this.shipSpriteUrl());
+    const flagshipSprite = this.player.flagship()?.model.sprite;
+    if (flagshipSprite) this.setSpriteFrame0(shipImg, shipSpriteFrame0(flagshipSprite));
     shipImg.setAttribute('x', '-12.5');
     shipImg.setAttribute('y', '-17.5');
     shipImg.setAttribute('width', '25');
@@ -1904,8 +1905,9 @@ export class FlightScreen {
   // step loop updates its transform.
   private asteroidImage(instance: AsteroidInstance): { el: SVGImageElement } {
     const img = document.createElementNS(SVG_NS, 'image');
-    // "asteroid/small rock/spin" → "asteroid/small rock/spin-00.png"
-    img.setAttribute('href', contentUrl(`images/${instance.sprite}-00.png`));
+    // "asteroid/small rock/spin" → its frame-0 spelling ("spin-00.png" for
+    // the spin fields, a still or '^00' for the minable flora).
+    this.setSpriteFrame0(img, asteroidSpriteFrame0(instance.sprite));
     img.setAttribute('x', '-17.5');
     img.setAttribute('y', '-17.5');
     img.setAttribute('width', '35');
@@ -2682,7 +2684,7 @@ export class FlightScreen {
   // The sprite element for one traffic ship.
   private createTrafficEl(ship: TrafficShip): SVGImageElement {
     const img = document.createElementNS(SVG_NS, 'image');
-    img.setAttribute('href', contentUrl(`images/ship/${ship.sprite}.png`));
+    this.setSpriteFrame0(img, shipSpriteFrame0(ship.sprite));
     img.setAttribute('data-ship', ship.name);
     img.setAttribute('x', '-12.5');
     img.setAttribute('y', '-17.5');
@@ -4179,23 +4181,27 @@ export class FlightScreen {
     this.lastCameraTransform = '';
   }
 
-  private starSpriteUrl(sprite?: string): string {
-    const value = sprite ?? this.system?.sprite ?? '';
-    // "star/g5" → content/images/star/g5.png (relative to the document)
-    return contentUrl(`images/${value}.png`);
+  // The frame-0 candidate chain for a star sprite ("star/g5" families); a
+  // placement without its own sprite falls back to the system's.
+  private starSpriteCandidates(sprite?: string): string[] {
+    return starSpriteFrame0(sprite ?? this.system?.sprite ?? '');
   }
 
-  private planetSpriteUrl(planet: SystemPlanet): string {
-    return contentUrl(`images/${planet.sprite}.png`);
-  }
-
-  private shipSpriteUrl(): string {
-    const flagship = this.player.flagship();
-    if (flagship?.model.sprite) {
-      // The ship sprite is a framed sprite — frame 0 is the canonical view.
-      return contentUrl(`images/${flagship.model.sprite}=0.png`);
-    }
-    return '';
+  // Point an <image> at the first existing frame-0 spelling of a sprite
+  // family. Each failed candidate 404s once and advances the chain; a family
+  // with no known spelling ends with no href — the element draws nothing,
+  // matching the reference's empty-sprite behavior (SpriteSet::Get).
+  private setSpriteFrame0(img: SVGImageElement, candidates: string[]): void {
+    const tryAt = (i: number): void => {
+      if (i >= candidates.length) {
+        img.removeAttribute('href');
+        return;
+      }
+      img.setAttribute('href', contentUrl(candidates[i]));
+      if (i + 1 < candidates.length)
+        img.addEventListener('error', () => tryAt(i + 1), { once: true });
+    };
+    tryAt(0);
   }
 
   private updateMaxSpeed(): void {
