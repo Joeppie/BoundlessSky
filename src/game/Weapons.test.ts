@@ -26,7 +26,9 @@ import {
   parseOutfitWeaponInfo,
   parseWeaponInfos,
   regenerateShields,
+  rendezvousTime,
   type Combatant,
+  type WeaponMount,
   type WeaponSpec,
 } from './Weapons.ts';
 
@@ -161,6 +163,52 @@ describe('weapon parsing (the real outfit files)', () => {
     // The Box is a storage container (top-level ammo line, :887-898).
     expect(infos.get('Meteor Missile Box')!.isContainer).toBe(true);
   });
+
+  it('parses the turret outfits — "turret mounts", "turret turn", no arc', () => {
+    // data/human/weapons.txt:75-101 — the Blaster Turret: category "Turrets",
+    // "turret mounts" -1, the weapon's "turret turn" 3.6.
+    const blaster = infos.get('Blaster Turret')!;
+    expect(blaster.category).toBe('Turrets');
+    expect(blaster.turretMounts).toBe(-1);
+    expect(blaster.spec!.turretTurn).toBe(3.6);
+    // No served weapon states an "arc" — every served turret is
+    // omnidirectional (Hardpoint.h:165's default).
+    expect(blaster.spec!.arc ?? 0).toBe(0);
+    // A gun carries no turret mounts (Ship.cpp:1124's test reads 0).
+    expect(infos.get('Energy Blaster')!.turretMounts).toBe(0);
+    // The Anti-Missile Turret is a turret too — and the legacy default of 4
+    // does not apply to anti-missiles (Outfit.cpp:463-471 excludes them).
+    const antiMissile = infos.get('Anti-Missile Turret')!;
+    expect(antiMissile.turretMounts).toBe(-1);
+    expect(antiMissile.spec!.turretTurn ?? 0).toBe(0);
+  });
+
+  it('gives a turret outfit without a stated turn rate the legacy default of 4', () => {
+    // Outfit.cpp:463-471: "Legacy support for turrets that don't specify a
+    // turn rate" — a turret outfit whose weapon has no "turret turn" (and is
+    // not an anti-missile or tractor beam) gets 4.
+    const root = parseData([
+      'outfit "Legacy Turret"',
+      '\tcategory "Turrets"',
+      '\t"turret mounts" -1',
+      '\tweapon',
+      '\t\tvelocity 10',
+      '\t\tlifetime 50',
+      '',
+      'outfit "Legacy Gun"',
+      '\tcategory "Guns"',
+      '\tweapon',
+      '\t\tvelocity 10',
+      '\t\tlifetime 50',
+    ].join('\n'));
+    const turret = parseOutfitWeaponInfo(root.children[0]);
+    expect(turret.turretMounts).toBe(-1);
+    expect(turret.spec!.turretTurn).toBe(4);
+    // A non-turret outfit keeps the plain default of 0.
+    const gun = parseOutfitWeaponInfo(root.children[1]);
+    expect(gun.turretMounts).toBe(0);
+    expect(gun.spec!.turretTurn ?? 0).toBe(0);
+  });
 });
 
 describe('aim inaccuracy (Distribution.cpp:64-81)', () => {
@@ -195,7 +243,7 @@ describe('the fire loop (Ship::Fire → Hardpoint::Fire)', () => {
     // + Random × randomVelocity). Facing 0 is up (0, -1) — the clock
     // orientation (FlightSim).
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, randomVelocity: 2, reload: 12 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, randomVelocity: 2, reload: 12 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({
       shooter: { x: 0, y: 0, vx: 2, vy: -1, facing: 0 },
@@ -217,7 +265,7 @@ describe('the fire loop (Ship::Fire → Hardpoint::Fire)', () => {
 
   it('enforces the reload cooldown (Hardpoint.cpp:499-503)', () => {
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ reload: 12 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ reload: 12 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     // Fires on the first step...
     let fired = system.step(world({})).events.filter(e => e.kind === 'fire');
@@ -234,7 +282,7 @@ describe('the fire loop (Ship::Fire → Hardpoint::Fire)', () => {
 
   it('does not fire while the command is not held', () => {
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({}), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({}), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({ firing: false }));
     expect(result.projectiles).toHaveLength(0);
@@ -243,7 +291,7 @@ describe('the fire loop (Ship::Fire → Hardpoint::Fire)', () => {
 
   it('fires one projectile per installed outfit (count)', () => {
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({}), count: 3, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({}), count: 3, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({}));
     expect(result.projectiles).toHaveLength(3);
@@ -254,7 +302,7 @@ describe('projectile travel, hits and range (Projectile::Move, Engine::FindColli
   it('travels, hits a ship in its path and applies the damage', () => {
     const target = combatant({ x: 0, y: -30, hull: 100, shields: 0 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5, shieldDamage: 0, hullDamage: 20 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5, shieldDamage: 0, hullDamage: 20 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     // Step 0: the shot spawns (fresh shots do not move this step — the
     // reference splices them after the Move loop) and the sweep runs from the
@@ -278,7 +326,7 @@ describe('projectile travel, hits and range (Projectile::Move, Engine::FindColli
 
   it('expires at its range when it hits nothing', () => {
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     let expired = false;
     for (let i = 0; i < 6; i += 1) {
@@ -292,7 +340,7 @@ describe('projectile travel, hits and range (Projectile::Move, Engine::FindColli
   it('misses when the target is off-path', () => {
     const target = combatant({ x: 50, y: 0 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 50 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 50 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     for (let i = 0; i < 50; i += 1) {
       const result = system.step(world({ targets: [target] }));
@@ -303,7 +351,7 @@ describe('projectile travel, hits and range (Projectile::Move, Engine::FindColli
 
   it('stops a projectile at an asteroid in its path', () => {
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 50 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 50 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     let hitRock = false;
     for (let i = 0; i < 10; i += 1) {
@@ -325,7 +373,7 @@ describe('projectile travel, hits and range (Projectile::Move, Engine::FindColli
     // target rule) — a filtered-out ship lets the shot through.
     const target = combatant({ x: 0, y: -30 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5 }), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: spec({ velocity: 10, lifetime: 5 }), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     let hits = 0;
     for (let i = 0; i < 5; i += 1) {
@@ -346,7 +394,7 @@ describe('the pinned reference\'s "beam" weapons', () => {
   it('resolves its hit on the firing step, within the range', () => {
     const inRange = combatant({ x: 0, y: -200, hull: 100, shields: 0 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({ targets: [inRange] }));
     const fire = result.events.find(e => e.kind === 'fire');
@@ -362,7 +410,7 @@ describe('the pinned reference\'s "beam" weapons', () => {
     const onPath = combatant({ id: 'on', x: 0, y: -200 });
     const offPath = combatant({ id: 'off', x: 200, y: 0 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     system.step(world({ targets: [onPath, offPath] }));
     expect(onPath.hull).toBe(90);
@@ -372,7 +420,7 @@ describe('the pinned reference\'s "beam" weapons', () => {
   it('stops at its range', () => {
     const beyond = combatant({ x: 0, y: -400 });
     const system = new WeaponSystem([
-      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false },
+      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({ targets: [beyond] }));
     expect(result.events.some(e => e.kind === 'hit')).toBe(false);
@@ -475,6 +523,145 @@ describe('the weapon mounts (installed outfits → firing mounts)', () => {
       { name: 'D14-RN Shield Generator', count: 1 },
     ]);
     expect(mounts).toHaveLength(0);
+  });
+
+  it('marks turret mounts and builds the arc from the weapon attributes', () => {
+    // The reference's turret test is the outfit's "turret mounts" attribute
+    // (Ship.cpp:1117-1131); the mount's arc comes from the weapon's "arc"
+    // attribute (none of the served weapons states one).
+    const mounts = createWeaponMounts(infos, [
+      { name: 'Energy Blaster', count: 1 },
+      { name: 'Blaster Turret', count: 2 },
+    ]);
+    const gun = mounts.find(m => m.outfitName === 'Energy Blaster')!;
+    const turret = mounts.find(m => m.outfitName === 'Blaster Turret')!;
+    expect(gun.turret).toBe(false);
+    expect(turret.turret).toBe(true);
+    expect(turret.turretTurn).toBe(3.6);
+    expect(turret.minArc).toBeNull();
+    expect(turret.maxArc).toBeNull();
+    const root = parseData([
+      'outfit "Arc Turret"',
+      '\t"turret mounts" -1',
+      '\tweapon',
+      '\t\t"turret turn" 3',
+      '\t\tarc 60',
+      '\t\tvelocity 10',
+      '\t\tlifetime 50',
+    ].join('\n'));
+    const arcInfo = parseOutfitWeaponInfo(root.children[0]);
+    const arcMounts = createWeaponMounts(
+      new Map([[arcInfo.name, arcInfo]]),
+      [{ name: arcInfo.name, count: 1 }],
+    );
+    expect(arcMounts[0].minArc).toBe(-30);
+    expect(arcMounts[0].maxArc).toBe(30);
+  });
+});
+
+describe('turret aim and fire (AI::AimTurrets, Hardpoint::Fire)', () => {
+  // A synthetic turret mount: omnidirectional, 3.6 degrees per step (the
+  // Blaster Turret's rate).
+  function turretMount(overrides: Partial<WeaponMount> = {}): WeaponMount {
+    return {
+      outfitName: 'Test Turret',
+      spec: spec({ velocity: 10, lifetime: 50, inaccuracy: 0 }),
+      count: 1,
+      cooldown: 0,
+      standIn: false,
+      turret: true,
+      turretTurn: 3.6,
+      aim: 0,
+      minArc: null,
+      maxArc: null,
+      ...overrides,
+    };
+  }
+
+  // Run the system's aim for `steps` steps without firing.
+  function aimSteps(system: WeaponSystem, w: Parameters<WeaponSystem['step']>[0], steps: number): void {
+    for (let i = 0; i < steps; i += 1) system.step({ ...w, firing: false });
+  }
+
+  it('swivels toward the target at the turret turn rate', () => {
+    const system = new WeaponSystem([turretMount()]);
+    // The target sits east of the ship: bearing 90° in the clock orientation.
+    const w = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 0 } });
+    system.step({ ...w, firing: false });
+    // One step of turn: exactly the turret turn rate toward the bearing
+    // (FireCommand::SetAim's clamp + Hardpoint::Aim).
+    expect(system.mounts[0].aim).toBeCloseTo(3.6, 9);
+    aimSteps(system, w, 60);
+    // Converged on the bearing — the static target's intercept is the target
+    // itself (no rendezvous root; the stand-in time keeps the aim on it).
+    expect(system.mounts[0].aim).toBeCloseTo(90, 6);
+  });
+
+  it('fires along the aim, not the facing', () => {
+    const system = new WeaponSystem([turretMount()]);
+    const w = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 0 } });
+    aimSteps(system, w, 60);
+    // The ship faces up (facing 0) but the turret tracks the target east:
+    // the shot flies east, not along the facing (Hardpoint.cpp:298-300:
+    // aim = ship.Facing() + angle).
+    const result = system.step(w);
+    const fire = result.events.find(e => e.kind === 'fire');
+    expect(fire).toBeDefined();
+    // The aim unit at 90° = (1, 0) — east.
+    expect(fire!.aimX).toBeCloseTo(1, 6);
+    expect(fire!.aimY).toBeCloseTo(0, 6);
+    // The projectile travels toward the target.
+    system.step({ ...w, firing: false });
+    const p = system.projectiles[0];
+    expect(p.x).toBeGreaterThan(0);
+    expect(Math.abs(p.y)).toBeLessThan(0.001);
+  });
+
+  it('leads a moving target — the rendezvous intercept', () => {
+    const system = new WeaponSystem([turretMount()]);
+    // The target sits east and moves down (+y): the intercept point is
+    // south-east of the ship, so the aim leads past the straight 90°
+    // bearing (AI.cpp:3940-3991 — the aim rides the rendezvous point).
+    const w = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 5 } });
+    aimSteps(system, w, 200);
+    expect(system.mounts[0].aim).toBeGreaterThan(90);
+  });
+
+  it('swings back to the idle angle with no target', () => {
+    const system = new WeaponSystem([turretMount()]);
+    const withTarget = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 0 } });
+    aimSteps(system, withTarget, 60);
+    expect(system.mounts[0].aim).toBeCloseTo(90, 6);
+    // The target is gone: the focused branch (AI.cpp:3892-3903) swings the
+    // turret back to facing forward.
+    aimSteps(system, world({}), 60);
+    expect(system.mounts[0].aim).toBeCloseTo(0, 6);
+  });
+
+  it('clamps the aim to a restricted arc — the nearer edge for an out-of-arc target', () => {
+    const system = new WeaponSystem([turretMount({ minArc: -30, maxArc: 30 })]);
+    // The target is at bearing 90° — outside the ±30° arc: the aim rides the
+    // nearer edge (30), not the bearing (AI.cpp:4010-4022).
+    const w = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 0 } });
+    aimSteps(system, w, 60);
+    expect(system.mounts[0].aim).toBeCloseTo(30, 6);
+  });
+
+  it('a zero turn rate cannot aim — the mount keeps its idle angle', () => {
+    // Hardpoint::CanAim is TurnRate(ship) (Hardpoint.cpp:198-201): an
+    // anti-missile turret with no stated rate keeps firing along its idle.
+    const system = new WeaponSystem([turretMount({ turretTurn: 0 })]);
+    const w = world({ turretTarget: { x: 100, y: 0, vx: 0, vy: 0 } });
+    aimSteps(system, w, 60);
+    expect(system.mounts[0].aim).toBe(0);
+  });
+
+  it('solves the rendezvous quadratic (AI::RendezvousTime, AI.cpp:4379-4407)', () => {
+    // Head-on: the target closes at 5 u/step, the projectile flies 10 —
+    // they meet after 100/15 steps.
+    expect(rendezvousTime(100, 0, -5, 0, 10)).toBeCloseTo(100 / 15, 9);
+    // Fleeing faster than the projectile flies: no intercept.
+    expect(rendezvousTime(10, 0, 20, 0, 10)).toBeNull();
   });
 });
 

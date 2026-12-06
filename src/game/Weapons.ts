@@ -38,14 +38,35 @@
 //   - Per-gun hardpoint offsets: the ships.txt "gun x y" lines are parsed as
 //     counts only (src/game/Ship.ts), so every weapon fires from the ship's
 //     position (Hardpoint.cpp:296-300 would rotate a per-gun offset).
-//   - Turret auto-aim: turrets fire along the ship's facing like every other
-//     weapon here (the reference's turrets swivel — AI.cpp AimTurrets).
 //   - Bursts: every weapon in the served files has the default burst count of
 //     1 (Weapon.cpp:285-286), so the cooldown is simply the reload time
 //     (Hardpoint.cpp:499-503 + Step at :236-252).
 //   - Damage dropoff ("distanceTraveled" scales damage — DamageProfile.cpp
 //     :33-36): no weapon in the served files has a dropoff; the distance is
 //     tracked but not applied.
+//
+// Turrets (the feature this build added — the owner: "we also want the
+// capacity to perhaps fire things that are turrets and omnidirectional"):
+// turrets aim at the ship's CURRENT TARGET and fire along the aim, not the
+// facing. The pieces mirrored from the reference: turret-ness is the outfit's
+// "turret mounts" attribute (the reference's own test, Ship.cpp:1124); the
+// swivel rate is the weapon's "turret turn" (Weapon.cpp:263-264) applied the
+// reference's way — FireCommand::SetAim clamps the turn amount to [-1, 1]
+// (FireCommand.cpp:152-158) and Hardpoint::Aim turns by TurnRate × amount
+// (Hardpoint.cpp:266-286), so the mount turns at most its turret-turn rate
+// per step and lands exactly on a delta smaller than one step; the aim point
+// is the reference's intercept — the target advanced one step by its relative
+// velocity, then by AI::RendezvousTime's solution (AI.cpp:3938-4035,
+// :4379-4407); a target outside a mount's arc is aimed at by the nearer arc
+// edge (AI.cpp:4010-4022); with no target the focused branch swings the
+// turret back to its idle angle (AI.cpp:3892-3903 — "Turrets focus fire"
+// defaults on, Preferences.cpp:240), which is facing forward in this flat
+// mount model. The reductions: one aim target per ship (the reference also
+// aims at its mining target asteroid, AI.cpp:3868-3869), the ship-file
+// hardpoint arcs (Ship.cpp:590-660) are not parsed — a weapon's own "arc"
+// attribute would restrict the mount, but no served weapon carries one, so
+// every served turret is omnidirectional (Hardpoint.h:165's default), and the
+// opportunistic sweep (AI.cpp:3905-3925) is not ported.
 
 import { parseData } from '../data/DataParser';
 import type { DataNode } from '../data/DataNode';
@@ -127,6 +148,18 @@ export interface WeaponSpec {
   // these as glowing beam quads instead of point bolts. Labeled heuristic —
   // the reference has no beam flag at this pin.
   isBeam: boolean;
+  // The turret swivel rate in degrees per step (Weapon.cpp:263-264, "turret
+  // turn"; 0 when the weapon block does not state one — the reference's
+  // default). A turret mount with a zero rate cannot aim (Hardpoint::CanAim
+  // is TurnRate(ship), Hardpoint.cpp:198-201) — it keeps its idle angle.
+  // The legacy default of 4 for turret outfits without a stated rate lives
+  // in parseOutfitWeaponInfo (Outfit.cpp:463-471).
+  turretTurn?: number;
+  // The weapon's firing arc in degrees (Weapon.cpp:265-266, "arc") — the
+  // width the mount may swivel across (Hardpoint::UpdateArc restricts the
+  // hardpoint's arc to it, Hardpoint.cpp:523-560). Absent/0 = 360: no
+  // served weapon states one, so every served turret is omnidirectional.
+  arc?: number;
 }
 
 // What one outfit node carries, weapon or not. The outfit catalog
@@ -144,6 +177,11 @@ export interface OutfitWeaponInfo {
   // Crate, ...) that carry a top-level `ammo` line: they store ammunition,
   // they are not itself fired.
   isContainer: boolean;
+  // The outfit's "turret mounts" attribute (0 when absent): the reference's
+  // turret test — a hardpoint is a turret exactly when the installed outfit's
+  // "turret mounts" is non-zero (Ship.cpp:1117-1131). Negative values mark
+  // the mount count the outfit consumes (e.g. "turret mounts" -1).
+  turretMounts: number;
 }
 
 function num(node: DataNode, key: string, fallback = 0): number {
@@ -203,6 +241,11 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     hitEffect: str(weaponNode, 'hit effect') ?? '',
     range: velocity * lifetime,
     isBeam: velocity >= 100 && lifetime <= 2,
+    // The turret swivel rate (Weapon.cpp:263-264) and the weapon's firing arc
+    // (Weapon.cpp:265-266); an absent attribute parses as 0 — the mount
+    // builder reads 0 as the defaults (0 rate / 360° arc).
+    turretTurn: num(weaponNode, 'turret turn'),
+    arc: num(weaponNode, 'arc'),
   };
 }
 
@@ -221,6 +264,7 @@ export function parseOutfitWeaponInfo(node: DataNode, onWarn?: (message: string)
   let spec: WeaponSpec | null = null;
   let ammo: string | null = null;
   let isContainer = false;
+  let turretMounts = 0;
   for (const child of node.children) {
     const key = child.tokenOr(0);
     if (key === 'category') category = child.tokenOr(1);
@@ -231,6 +275,9 @@ export function parseOutfitWeaponInfo(node: DataNode, onWarn?: (message: string)
       // stores it as a linked outfit); inside a weapon block it is the weapon's
       // ammunition — handled in parseWeaponBlock.
       isContainer = true;
+    } else if (key === 'turret mounts') {
+      const value = Number(child.tokenOr(1));
+      turretMounts = Number.isFinite(value) ? value : 0;
     }
   }
   if (spec) ammo = spec.ammo;
@@ -240,7 +287,16 @@ export function parseOutfitWeaponInfo(node: DataNode, onWarn?: (message: string)
     const ammoNode = node.children.find(c => c.tokenOr(0) === 'ammo');
     if (ammoNode) ammo = ammoNode.tokenOr(1);
   }
-  return { name, category, spec, ammo, isContainer };
+  // Legacy support for turrets that don't specify a turn rate (Outfit.cpp:
+  // 463-471): a turret outfit whose weapon has no "turret turn" (and is not
+  // an anti-missile or tractor beam) gets the reference's default of 4.
+  if (
+    spec && turretMounts !== 0 && !spec.turretTurn
+    && spec.antiMissile <= 0 && spec.tractorBeam <= 0
+  ) {
+    spec.turretTurn = 4;
+  }
+  return { name, category, spec, ammo, isContainer, turretMounts };
 }
 
 // Read every `outfit` node of one parsed file.
@@ -299,6 +355,55 @@ export function generateInaccuracy(value: number, distribution: WeaponSpec['inac
   if (!value) return 0;
   if (distribution === 'uniform') return 2 * (rand() - 0.5) * value;
   return (rand() - rand()) * value;
+}
+
+// --- turret aim (AI::AimTurrets, AI.cpp:3820-4079) ----------------------------
+
+// Normalize degrees into [-180, 180) — the reference's Angle wrap (Angle.cpp:
+// 107-112 keeps [0, 360); the aim arithmetic here works in degrees and only
+// the deltas need the wrap).
+function wrapDeg(deg: number): number {
+  let d = deg % 360;
+  if (d >= 180) d -= 360;
+  if (d < -180) d += 360;
+  return d;
+}
+
+// The reference's Angle(Point) in degrees (Angle.cpp:91-94): TO_DEG ×
+// atan2(x, -y) — the same clock orientation the flight view's facing uses
+// (0 = up, clockwise positive, y down).
+function angleDegOf(x: number, y: number): number {
+  return (180 / Math.PI) * Math.atan2(x, -y);
+}
+
+// AI::RendezvousTime (AI.cpp:4379-4407): how many steps it takes a
+// projectile at speed vp to intercept a body at relative position p moving
+// at relative velocity v — the quadratic
+//   (v·v − vp²) t² + 2 (p·v) t + (p·p) = 0
+// solved for the smallest non-negative root. Null when no root is non-
+// negative (the projectile can never catch the body) — the caller falls back
+// to the reference's stand-in time (AI.cpp:3985-3988). The degenerate
+// a ≈ 0 case (vp == |v|) reduces to the linear root; the reference divides
+// by 2a there (inf/NaN) and its root filters absorb it — labeled.
+export function rendezvousTime(
+  px: number, py: number, vx: number, vy: number, vp: number,
+): number | null {
+  const a = vx * vx + vy * vy - vp * vp;
+  const b = 2 * (px * vx + py * vy);
+  const c = px * px + py * py;
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) < 1e-12) return null;
+    const t = -c / b;
+    return t >= 0 ? t : null;
+  }
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) return null;
+  const root = Math.sqrt(discriminant);
+  const r1 = (-b + root) / (2 * a);
+  const r2 = (-b - root) / (2 * a);
+  if (r1 >= 0 && r2 >= 0) return Math.min(r1, r2);
+  if (r1 >= 0 || r2 >= 0) return Math.max(r1, r2);
+  return null;
 }
 
 // --- combatants and projectiles ------------------------------------------------
@@ -365,6 +470,27 @@ export interface WeaponMount {
   // True when this mount is an Ammunition outfit firing through its launcher's
   // spec (the labeled stand-in — see the header note).
   standIn: boolean;
+  // True for a turret mount — the outfit's "turret mounts" attribute is
+  // non-zero (the reference's test, Ship.cpp:1117-1131). Turrets swivel
+  // toward the aim target and fire along the aim (aimTurrets/fire); guns
+  // fire along the facing as before.
+  turret: boolean;
+  // The swivel rate in degrees per step (Hardpoint::TurnRate, Hardpoint.cpp:
+  // 139-145 — the weapon's "turret turn"; the ship's turret-turn multiplier
+  // is not folded in, labeled in the header). 0 = the mount cannot aim
+  // (Hardpoint::CanAim, Hardpoint.cpp:198-201) — it keeps its idle angle and
+  // fires along it.
+  turretTurn: number;
+  // The mount's current aim, in degrees RELATIVE to the ship's facing (the
+  // reference stores the hardpoint angle the same way — Hardpoint::Fire:
+  // aim = ship.Facing() + angle, Hardpoint.cpp:296-300). Guns keep 0.
+  aim: number;
+  // The firing arc relative to the facing (degrees), or null when the mount
+  // is omnidirectional (Hardpoint.h:165's default — no served weapon states
+  // an "arc", so every served turret lands here). The aim turns within the
+  // arc (Hardpoint::Aim's clamp, Hardpoint.cpp:266-286).
+  minArc: number | null;
+  maxArc: number | null;
 }
 
 // Build the firing mounts from the ship's installed outfit names. Rules:
@@ -376,6 +502,10 @@ export interface WeaponMount {
 //     launcher fires, and the reference would consume the ammo from cargo —
 //     no cargo model, docs/LIMITS.md);
 //   - storage containers (top-level `ammo` line) never fire.
+// A mount is a turret when the outfit's "turret mounts" attribute is
+// non-zero — the reference's test (Ship.cpp:1117-1131); its arc comes from
+// the weapon's "arc" attribute (none of the served weapons states one, so
+// every served turret is omnidirectional — Hardpoint.h:165's default).
 export function createWeaponMounts(
   infos: Map<string, OutfitWeaponInfo>,
   installed: readonly { name: string; count: number }[],
@@ -387,26 +517,47 @@ export function createWeaponMounts(
     const info = infos.get(entry.name);
     if (info?.spec?.ammo) launchedAmmo.add(info.spec.ammo);
   }
+  const build = (outfitName: string, spec: WeaponSpec, count: number, standIn: boolean, turret: boolean): WeaponMount => {
+    // The arc: a weapon's "arc" restricts the mount to that width around the
+    // idle angle (0 = forward); absent/0/360 leaves it omnidirectional.
+    const arc = spec.arc ?? 0;
+    const restricted = arc > 0 && arc < 360;
+    return {
+      outfitName,
+      spec,
+      count,
+      cooldown: 0,
+      standIn,
+      turret,
+      turretTurn: spec.turretTurn ?? 0,
+      aim: 0,
+      minArc: restricted ? -arc / 2 : null,
+      maxArc: restricted ? arc / 2 : null,
+    };
+  };
   for (const entry of installed) {
     if (entry.count <= 0) continue;
     const info = infos.get(entry.name);
     if (!info) continue;
+    const turret = info.turretMounts !== 0;
     if (info.spec) {
-      mounts.push({ outfitName: entry.name, spec: info.spec, count: entry.count, cooldown: 0, standIn: false });
+      mounts.push(build(entry.name, info.spec, entry.count, false, turret));
       continue;
     }
     if (info.isContainer || info.category !== 'Ammunition') continue;
     if (launchedAmmo.has(entry.name)) continue;
     // Find the launcher that consumes this ammo.
     let launcherSpec: WeaponSpec | null = null;
+    let launcherTurret = false;
     for (const candidate of infos.values()) {
       if (candidate.spec?.ammo === entry.name) {
         launcherSpec = candidate.spec;
+        launcherTurret = candidate.turretMounts !== 0;
         break;
       }
     }
     if (launcherSpec) {
-      mounts.push({ outfitName: entry.name, spec: launcherSpec, count: entry.count, cooldown: 0, standIn: true });
+      mounts.push(build(entry.name, launcherSpec, entry.count, true, launcherTurret));
     }
   }
   return mounts;
@@ -453,6 +604,12 @@ export interface WeaponWorld {
   // event reports); regular field rocks carry no id and take no damage
   // (they are scenery the projectile stops on — AsteroidField.cpp:127-155).
   asteroids: readonly { x: number; y: number; radius: number; id?: string }[];
+  // The body the ship's turrets aim at (the reference's AimTurrets target:
+  // the ship's current target — AI.cpp:3830-3864; the mining-target-asteroid
+  // arm, AI.cpp:3868-3869, is not ported — one aim target per ship, labeled
+  // in the header). Null/absent: no target — the turrets swing back to their
+  // idle angle (the focused branch, AI.cpp:3892-3903).
+  turretTarget?: { x: number; y: number; vx: number; vy: number } | null;
   // The government/target filter on what a projectile may hit
   // (CollisionSet.cpp:184-187). True = hittable.
   hittable: (target: Combatant) => boolean;
@@ -504,18 +661,96 @@ export class WeaponSystem {
   //      first but splices the new projectiles onto the list AFTER the Move
   //      loop, Engine.cpp:1855-1883, so this step's shots do not move this
   //      step);
-  //   2. the ships fire (Ship::Fire → Hardpoint::Fire), then the reload
+  //   2. the turrets swivel (Ship::Update "Move the turrets" —
+  //      armament.Aim, Ship.cpp:2113-2115, applied before the movement);
+  //   3. the ships fire (Ship::Fire → Hardpoint::Fire), then the reload
   //      counters step (armament.Step, Ship.cpp:2755);
-  //   3. every projectile is collision-checked along a segment of one velocity
+  //   4. every projectile is collision-checked along a segment of one velocity
   //      length (Engine::FindCollisions) and the closest hit resolves
   //      (DoCollisions) — including this step's fresh shots.
   step(world: WeaponWorld): WeaponStepResult {
     const events: WeaponEvent[] = [];
     this.move(world, events);
+    this.aimTurrets(world);
     this.fire(world, events);
     this.stepCooldowns();
     this.collide(world, events);
     return { events, projectiles: this.projectiles };
+  }
+
+  // The turret swivel — AI::AimTurrets (AI.cpp:3820-4079) reduced to one aim
+  // target per ship, applied the reference's way: the aim command is the
+  // delta to the intercept point over the turret turn rate, clamped to
+  // [-1, 1] (FireCommand::SetAim, FireCommand.cpp:152-158), and Hardpoint::
+  // Aim turns by TurnRate × amount within the arc (Hardpoint.cpp:266-286) —
+  // so each step the mount turns at most its turret-turn rate toward the
+  // aim point and lands exactly on it when the delta is smaller than one
+  // step. No target: the focused branch swings back to the idle angle (0 =
+  // forward in this flat mount model — AI.cpp:3892-3903). A mount whose
+  // turret turn rate is 0 cannot aim (Hardpoint::CanAim, Hardpoint.cpp:
+  // 198-201) — it keeps its angle (an anti-missile turret fires along its
+  // idle angle like the reference does).
+  private aimTurrets(world: WeaponWorld): void {
+    const { shooter } = world;
+    const target = world.turretTarget ?? null;
+    for (const mount of this.mounts) {
+      if (!mount.turret || mount.turretTurn <= 0) continue;
+      let desired: number;
+      if (!target) {
+        desired = 0;
+      } else {
+        // The aim point (AI.cpp:3940-3991): the target relative to the
+        // muzzle, advanced one step by its velocity relative to the ship
+        // (the subtraction applies only to weapons without their own
+        // acceleration), then by the rendezvous time — the intercept.
+        let px = target.x - shooter.x;
+        let py = target.y - shooter.y;
+        let vx = target.vx;
+        let vy = target.vy;
+        if (mount.spec.acceleration <= 0) {
+          vx -= shooter.vx;
+          vy -= shooter.vy;
+        }
+        px += vx;
+        py += vy;
+        // WeightedVelocity + .5 × RandomVelocity (AI.cpp:3946-3947).
+        const vp = mount.spec.velocity + 0.5 * mount.spec.randomVelocity;
+        const distance = Math.hypot(px, py);
+        // Beam weapons hit instantaneously when in range (AI.cpp:3955-3963).
+        const instantaneous = mount.spec.lifetime === 1 && mount.spec.randomLifetime === 0;
+        let t = instantaneous && distance < vp ? 0 : rendezvousTime(px, py, vx, vy, vp);
+        if (t === null) {
+          // No intersection — the reference's stand-in time keeps the turret
+          // pointed along the target's motion (AI.cpp:3983-3986).
+          t = Math.max(distance / (vp > 0 ? vp : 1), 2 * mount.spec.lifetime);
+        }
+        px += vx * t;
+        py += vy * t;
+        // The aim direction: the angle of that point (Angle(Point),
+        // Angle.cpp:91-94), made relative to the ship's facing.
+        desired = wrapDeg(angleDegOf(px, py) - shooter.facing);
+        // Arc gating (AI.cpp:4004-4022): a target outside the arc is aimed
+        // at by the nearer arc edge (the reference's strict < picks the max
+        // edge on a tie).
+        if (mount.minArc !== null && mount.maxArc !== null) {
+          if (desired < mount.minArc || desired > mount.maxArc) {
+            const toMin = Math.abs(wrapDeg(desired - mount.minArc));
+            const toMax = Math.abs(wrapDeg(desired - mount.maxArc));
+            desired = toMin < toMax ? mount.minArc : mount.maxArc;
+          }
+        }
+      }
+      // Turn toward the desired angle at the turret turn rate — the clamped
+      // SetAim amount: the full delta within one step's turn, the rate
+      // itself beyond it. Hardpoint::Aim's arc clamp keeps the angle inside
+      // [minArc, maxArc] (Hardpoint.cpp:272-284).
+      const delta = wrapDeg(desired - mount.aim);
+      const stepDeg = Math.max(-mount.turretTurn, Math.min(mount.turretTurn, delta));
+      mount.aim = wrapDeg(mount.aim + stepDeg);
+      if (mount.minArc !== null && mount.maxArc !== null) {
+        mount.aim = Math.max(mount.minArc, Math.min(mount.maxArc, mount.aim));
+      }
+    }
   }
 
   // Hardpoint::Step (Hardpoint.cpp:236-252) — one step of every reload
@@ -537,8 +772,11 @@ export class WeaponSystem {
       for (let i = 0; i < mount.count; i += 1) {
         // The aim: the ship's facing plus the weapon's inaccuracy
         // (Hardpoint.cpp:305-307 — the same scatter the firing effects get).
+        // A turret mount adds its swiveled angle (Hardpoint.cpp:298-300:
+        // aim = ship.Facing() + angle) — turrets fire along the aim, guns
+        // along the facing.
         const scatter = generateInaccuracy(mount.spec.inaccuracy, mount.spec.inaccuracyDistribution, rand);
-        const aimDeg = shooter.facing + scatter;
+        const aimDeg = shooter.facing + (mount.turret ? mount.aim : 0) + scatter;
         const aimRad = aimDeg * DEG_TO_RAD;
         const aimX = Math.sin(aimRad);
         const aimY = -Math.cos(aimRad);

@@ -2,9 +2,9 @@ import { test, expect } from '@playwright/test';
 
 // The phone control scheme. The controls are forced on with the localStorage
 // flag (src/util/device.ts) so a desktop browser can drive them; the suite
-// checks what a thumb needs: hold-to-fire, hold-to-thrust on the view, the
-// targeting row, the header Map button, and a shipyard whose Leave/Buy stay
-// reachable without hunting for the fold.
+// checks what a thumb needs: hold-to-fire, the one-finger-turn / two-finger-
+// thrust view gestures, the targeting row, the header Map button, and a
+// shipyard whose Leave/Buy stay reachable without hunting for the fold.
 
 async function reachShipyard(page): Promise<void> {
   await page.goto('/');
@@ -87,7 +87,7 @@ test.describe('mobile flight controls', () => {
     await expect(page.locator('.flight-touch')).toBeVisible();
   });
 
-  test('hold-to-thrust: pressing the view drives the ship, releasing coasts', async ({ page }) => {
+  test('one finger turns, two fingers thrust: the gesture scheme answers a thumb', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await reachShipyard(page);
     await buyAndFly(page);
@@ -100,31 +100,63 @@ test.describe('mobile flight controls', () => {
     const before = await speed();
     expect(before).toBeGreaterThan(0);
 
-    // The hold: press off a planet and the ship turns toward the held point
-    // and thrusts. Poll the speed instead of betting on one window — under a
-    // loaded machine the engine loop (rAF) can run few steps per wall second,
-    // and the climb is ~4 u/s per step (the keyboard thrust test's numbers).
     const view = page.locator('.flight-map');
     const box = (await view.boundingBox())!;
-    await view.dispatchEvent('pointerdown', {
-      pointerId: 1,
-      isPrimary: true,
-      pointerType: 'touch',
-      clientX: box.x + box.width * 0.75,
-      clientY: box.y + box.height * 0.5,
-    });
-    let rose = before;
-    for (let i = 0; i < 60 && rose <= before + 30; i += 1) {
-      await page.waitForTimeout(200);
-      rose = await speed();
-    }
-    // The release, then the readout — the speed at the moment of release is
-    // what the coast holds (reading before the release would catch the ship
-    // still climbing).
-    await view.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'touch' });
-    const held = await speed();
 
-    expect(held).toBeGreaterThan(before + 30);
+    // The gesture: finger 1 holds (turn only), finger 2 joins (thrust).
+    // The asteroid field scatters rocks evenly and a press on one never
+    // steers (defect 4 — rocks are click surfaces) — a press that lands
+    // on a rock does not answer; lift, shift the press point and try
+    // again (the field drifts too).
+    const pressAt = async (pointerId: number, fx: number, fy: number): Promise<void> => {
+      await view.dispatchEvent('pointerdown', {
+        pointerId,
+        isPrimary: pointerId === 1,
+        pointerType: 'touch',
+        clientX: box.x + box.width * fx,
+        clientY: box.y + box.height * fy,
+      });
+    };
+    const lift = async (): Promise<void> => {
+      await view.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'touch' });
+      await view.dispatchEvent('pointerup', { pointerId: 2, pointerType: 'touch' });
+    };
+
+    let turned = before;
+    let held = 0;
+    const spots: [number, number][] = [[0.75, 0.5], [0.7, 0.35], [0.8, 0.65], [0.65, 0.5]];
+    for (const [fx, fy] of spots) {
+      // The single-finger hold (defect 3 — the old scheme thrust on it):
+      // the press turns the ship toward the held point ONLY. Hold past
+      // the tap threshold so the press activates as a steer, then check
+      // the speed — coasting holds it (no drag while not thrusting).
+      await pressAt(1, fx, fy);
+      await page.waitForTimeout(400);
+      turned = await speed();
+      expect(Math.abs(turned - before)).toBeLessThanOrEqual(4);
+      // The second finger: thrust along the facing (the ship still turns
+      // toward the first finger — the owner's two-finger gesture). Poll
+      // the speed instead of betting on one window — under a loaded
+      // machine the engine loop (rAF) can run few steps per wall second,
+      // and the climb is ~4 u/s per step (the keyboard thrust test's
+      // numbers).
+      await pressAt(2, fx, fy + 0.05);
+      let rose = turned;
+      for (let i = 0; i < 15 && rose <= turned + 30; i += 1) {
+        await page.waitForTimeout(200);
+        rose = await speed();
+      }
+      // The release of both fingers, then the readout — the speed at the
+      // moment of release is what the coast holds (reading before the
+      // release would catch the ship still climbing).
+      await lift();
+      held = await speed();
+      if (held > turned + 30) break;
+      // The press did not answer (a rock under it, most likely) — the
+      // field drifted; try the next spot.
+      await page.waitForTimeout(600);
+    }
+    expect(held).toBeGreaterThan(turned + 30);
 
     // Momentum — no drag while coasting, so the speed holds.
     await page.waitForTimeout(500);

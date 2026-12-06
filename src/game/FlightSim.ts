@@ -600,6 +600,53 @@ export function stopCommand(
   };
 }
 
+// --- the reverse key (owner-reported defect: "down key won't make ship face
+// retrograde ... impossible to slow down") ------------------------------------
+// The reference's blind BACK command thrusts straight backwards along the
+// facing (DoMovement: thrustCommand = FORWARD − BACK, Ship.cpp:5573) — it
+// never orients the ship. The reference's DECELERATION ORIENTATION lives in
+// its AI: AI::Stop (AI.cpp:2678-2740, ported above as stopCommand) compares
+// the forward path (turn to retrograde + main-engine stop, forwardTime)
+// against the reverse path (turn toward the velocity + reverse-thruster
+// stop, reverseTime) and takes the faster — so a ship with reverse thrusters
+// uses them whenever they are the quicker stop, and a ship that ALREADY
+// faces retrograde stops with its forward engine (the reference's own
+// smartness). The reference runs AI::Stop as an ORDER (Shift+S); the owner
+// asked for the same behavior on the held reverse key.
+//
+// The reference's simpler cruise-reverse branch (AI.cpp:2669-2672, inside
+// MoveTo: turn toward the velocity + BACK) only covers the reverse path of
+// a target approach — StoppingPoint decides shouldReverse there. AI::Stop is
+// the target-less stop maneuver and the one this builds for the key.
+//
+// The latch: the reference's Stop ORDER removes itself once done. A held
+// key has no removal, so this build latches — once the orientation logic has
+// brought the ship to rest, the key reverses (pure BACK thrust, backing up
+// along the facing) until the key is released or a thrust key joins. Without
+// the latch the ship would oscillate around zero: reverse one step, stop
+// the next. The reference's Stop order (Shift+S) keeps its own behavior.
+export interface ReverseKeyResult {
+  input: FlightInput;
+  // The latch state for the next step: true once the stop completed (the
+  // key now reverses), false while the orientation logic runs. Reset by the
+  // caller when the key is released or a thrust key is held.
+  smartStopped: boolean;
+}
+
+export function reverseKeyCommand(
+  state: FlightState,
+  physics: ShipPhysics,
+  smartStopped: boolean,
+): ReverseKeyResult {
+  // Backing up: pure reverse thrust along the facing (DoMovement's BACK).
+  // A ship without a reverse thruster does not move (Ship.cpp:5583-5585 —
+  // the reference ignores the command; stepFlight does the same).
+  if (smartStopped) return { input: { ...NO_INPUT, reverse: true }, smartStopped: true };
+  const result = stopCommand(state, physics);
+  if (result.done) return { input: { ...NO_INPUT, reverse: true }, smartStopped: true };
+  return { input: result.input, smartStopped: false };
+}
+
 // --- landing ----------------------------------------------------------------
 
 // Is the ship over the planet and slow enough to land — the reference's

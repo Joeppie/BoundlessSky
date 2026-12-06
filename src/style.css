@@ -2740,6 +2740,16 @@ button { font-family: inherit; }
 .flight-ship { pointer-events: none; }
 .flight-ship image { opacity: 0.96; }
 
+/* The thruster flames (defect 5 — the reference's engine flares, reduced to
+   generic per-kind flames; FlightScreen's thrustHeld block records the
+   reduction). The flames are children of the ship group, so they rotate and
+   landing-scale with the hull; the per-frame transform places and scales
+   them (refreshFlames). */
+.flight-flame { pointer-events: none; }
+.flight-flame-forward { fill: #ff8a2a; opacity: 0.8; }
+.flight-flame-core { fill: #ffd76a; opacity: 0.95; }
+.flight-flame-steering { fill: #ffb35c; opacity: 0.7; }
+
 .flight-hud {
   grid-row: 3;
   display: flex;

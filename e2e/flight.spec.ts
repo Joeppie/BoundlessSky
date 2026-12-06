@@ -112,11 +112,41 @@ test('click a planet to target it; L flies there and lands', async ({ page }) =>
   await startPilotAndBuyShip(page);
   await departToFlight(page);
 
-  // Stop first so the planet sits still on screen for a reliable click.
+  // The takeoff grace (defect 1 — "ships taking off instantly land"): the
+  // ship spawns at a random offset INSIDE the departure planet's radius,
+  // moving radially outward, and the landing does not engage on the
+  // departure planet until the ship has left the radius. Read the grace
+  // state and issue the L command in one evaluate (no engine step between
+  // them) so the assertion never races the takeoff drift; a run that loads
+  // slowly enough to drift clear skips the check.
+  const graceRun = await page.evaluate(() => {
+    const stats = window.__boundlessSky.debugStats();
+    if (!stats || !stats.takeoffGrace) return false;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+    return true;
+  });
+  if (graceRun) {
+    await expect(page.locator('.flight-message')).toContainText('fly clear of New Boston', { timeout: 10_000 });
+  }
+
+  // Fly clear of the radius: thrust and poll the grace state instead of
+  // betting on one window — the takeoff heading is random, and the grace
+  // lifts the moment the ship is outside the planet's radius.
+  await page.keyboard.down('w');
+  for (let i = 0; i < 60; i += 1) {
+    const grace = await page.evaluate(() => window.__boundlessSky.debugStats()?.takeoffGrace ?? false);
+    if (!grace) break;
+    await page.waitForTimeout(100);
+  }
+  await page.keyboard.up('w');
+
+  // Stop so the planet sits still on screen for a reliable click. The ship
+  // stopped just outside the radius, so the planet is close by — on screen.
   await stopShip(page);
 
   // Click the planet — it becomes the target (the reference's orbit-view
-  // click sets the flagship's target stellar).
+  // click sets the flagship's target stellar). Double-clicking a planet
+  // lands the same way: the second click of the pair issues the command.
   const planetImg = page.locator('.flight-map image[data-planet-name="New Boston"]');
   await expect(planetImg).toBeVisible({ timeout: 15_000 });
   await planetImg.click({ force: true });

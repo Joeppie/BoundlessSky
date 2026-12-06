@@ -4,18 +4,43 @@
 // the system (SystemScene, animated asteroids), and the reference's command
 // model for the player:
 //   - click a planet → target it (the reference's orbit-view click:
-//     Engine.cpp sets the flagship's target stellar);
-//   - click the targeted planet again, or press L → the LAND autopilot:
-//     MoveToPlanet to the target + land once CanLand() (AI.cpp's autopilot
-//     LAND branch);
+//     Engine.cpp sets the flagship's target stellar); click it again, or
+//     double-click it, or press L → the LAND autopilot: MoveToPlanet to the
+//     target + land once CanLand() (AI.cpp's autopilot LAND branch). The
+//     click-again/double-click/L descent over the planet carries CanLand's
+//     speed gate (speed < 1 u/step, Ship.cpp:2947-2963) — the owner-reported
+//     "ships taking off instantly land" — plus the takeoff grace: the
+//     departure planet cannot be landed on until the ship has left its
+//     radius (a deliberate deviation from the reference's zoom-window takeoff
+//     gate, Ship.cpp:1758-1761/:2968-2975 — see takeoffGraceActive);
 //   - Shift+S → the STOP command: the reference's Stop order runs until the
 //     ship is stopped (AI.cpp's autopilot STOP branch);
+//   - the held S/Down reverse key runs the reference's AI::Stop orientation
+//     while the ship moves (stopCommand) — the fastest stopping path, the
+//     reverse thrusters included when they are quicker — and latches into
+//     pure reverse thrust (backing up) once stopped (reverseKeyCommand);
 //   - click a warp destination, or press J / Space → the JUMP command: the
 //     reference's PrepareForHyperspace maneuvers (out of the departure
 //     distance, slow below the jump speed, facing the target system) and the
 //     jump starts when IsReadyToJump() (Ship.cpp DoInitializeMovement);
 //   - any manual thrust/turn key cancels the autopilot (the reference's
 //     ShouldCancelAutopilot) — the target stays.
+// The pointer scheme (the owner-reported defects 3+4): a press on the map
+// (off a planet, ship or asteroid) is a pending tap until the hold threshold
+// (~220 ms) passes or the pointer drags — a tap is a click (target/select),
+// never steering judder; an activated hold turns the ship toward the held
+// point ONLY (never thrust — thrust stays W/Up; on touch a second finger adds
+// thrust, the owner's two-finger gesture). Planets, ships and asteroids are
+// click surfaces, never steering. Asteroid clicks select the rock (the
+// reference's NEAREST_ASTEROID command has no player-side consumer in this
+// build — no mining).
+// The thruster flames (defect 5 — the owner: "no thruster flame behind my
+// ship"): the reference's engine flares (DrawFlareSprites, Ship.cpp:174-195,
+// scaled by ScaledFlareCurve's ThrustHeldFraction) reduced to generic
+// per-kind flames — our hull sprites carry no engine points (the ship files'
+// "engine"/"leak" lines are not parsed): a stern flame on forward thrust, a
+// bow flame on reverse, side puffs on turn, scaled by the reference's
+// ThrustHeldFrames/FlareCurve math (see stepThrusterFlames/refreshFlames).
 // The hyperspace effects are the reference's (Engine.cpp:1165-1176 +
 // shader/StarField.cpp:186-231): while the ship is in hyperspace the starfield
 // stretches into streaks along the direction of travel, intensity ramping with
@@ -40,8 +65,10 @@
 // mining-personality ships mine minables with their weapons, harvests-
 // personality ships chase the flotsam into their own holds. The effects are
 // shader-drawn on a WebGL layer over the map (src/render/EffectsLayer.ts).
-// Recorded gaps: no ammunition consumption (no cargo model), no turret
-// auto-aim, and no game-over flow beyond the reference's destroyed message.
+// Recorded gaps: no ammunition consumption (no cargo model), and no
+// game-over flow beyond the reference's destroyed message. Turrets aim at
+// the current target and fire along the aim (src/game/Weapons.ts's aimTurrets
+// — the reference's AI::AimTurrets, reduced as its header records).
 // Traffic return fire is implemented (src/game/TrafficCombat.ts — the
 // reference's attack AI): hostile traffic turns, approaches and shoots, so
 // the player's damage pipeline is live.
@@ -119,6 +146,7 @@ import {
   canLand,
   flyTo,
   stopCommand,
+  reverseKeyCommand,
   isReadyToJump,
   prepareForHyperspace,
   facingUnit,
@@ -262,6 +290,16 @@ const TRAFFIC_FIRE_SOUND_RADIUS = 900;
 // Fleet::Enter entry point, Fleet.cpp:459-462: a random point within 1000
 // of the system center).
 const NPC_ENTRY_RADIUS = 1000;
+// The pointer gesture thresholds (defects 3+4): a press on the map is a tap
+// until it is held this long or drags this far — the tap-vs-hold window the
+// owner's scheme asks for ("a tap = a click (target/select), no steering
+// judder; a hold = steer").
+const TAP_HOLD_MS = 220;
+const TAP_DRAG_PX = 8;
+// The reference's MAX_THRUST_HELD_FRAMES (Ship.cpp:99) — the thruster-held
+// frame cap the flame scale reads (ThrustHeldFraction = held / 12, Ship.cpp:
+// 3812-3816).
+const MAX_THRUST_HELD = 12;
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
@@ -303,6 +341,11 @@ export class FlightScreen {
   private scramThreshold = 0;
   private state: FlightState = createFlightState(0, 0, 0);
   private input: FlightInput = { ...NO_INPUT };
+  // The reverse key's smart-deceleration latch (FlightSim.reverseKeyCommand):
+  // true once the held S/Down has brought the ship to rest — the key then
+  // reverses (pure BACK thrust, backing up along the facing) until it is
+  // released or a thrust key joins.
+  private reverseSmartStopped = false;
   private keyupHandler: (event: KeyboardEvent) => void;
   private animationFrame: number | null = null;
   private lastTimestamp = 0;
@@ -330,6 +373,10 @@ export class FlightScreen {
   private timerOverlay: Panel | null = null;
   // The active autopilot mode (STOP / LAND / JUMP), or null.
   private autopilot: Autopilot = null;
+  // The takeoff grace (the owner-reported "ships taking off instantly land",
+  // part ii): false until the ship has left the departure planet's radius —
+  // the departure planet cannot be landed on before that (takeoffGraceActive).
+  private clearedSpawnRadius = false;
   // The landing sequence (DoLandingLogic): the ship eases toward the planet
   // center while the view "zooms" (the ship sprite scales down).
   private landing: { target: LandableTarget; x: number; y: number; count: number; total: number } | null = null;
@@ -438,6 +485,32 @@ export class FlightScreen {
   private lastIntegrityText = '';
   private blurHandler = (): void => { this.firingHeld = false; };
 
+  // --- the thruster flames (defect 5 — the owner: "no thruster flame behind
+  // my ship") ----------------------------------------------------------------
+  // The reference draws engine flares at the ship's ENGINE POINTS (the ship
+  // files' "engine"/"leak" lines), scaled by ScaledFlareCurve(ThrustHeld-
+  // Fraction(kind)) (DrawFlareSprites, Ship.cpp:159-195). Our hull sprites
+  // carry no engine points (those lines are not parsed), so the reduction is
+  // a generic flame per thrust kind: a stern flame on forward thrust, a bow
+  // flame on reverse, side puffs on turn. The scale follows the reference's
+  // held-frame math: +2 per commanded step up to MAX_THRUST_HELD_FRAMES = 12
+  // (Ship.cpp:99, :5882-5886), -1 per step of decay (:2094-2096), fraction =
+  // held / 12 (ThrustHeldFraction, Ship.cpp:3812-3816), and FlareCurve's
+  // (x², x³) pair as (length, width) (Ship.cpp:159-163).
+  private thrustHeld = { forward: 0, reverse: 0, left: 0, right: 0 };
+  // The turn command of the step that last fed the flames — the gimbal's
+  // input (DrawFlareSprites: gimbalDirection = (FORWARD || BACK) × -Turn,
+  // Ship.cpp:180-181).
+  private flameGimbalTurn = 0;
+  private flameEls: {
+    forwardOuter: SVGPathElement; forwardCore: SVGPathElement;
+    reverseOuter: SVGPathElement; reverseCore: SVGPathElement;
+    left: SVGPathElement; right: SVGPathElement;
+  } | null = null;
+  // The ship sprite's drawn half-height in world units — the flame attachment
+  // points ride the loaded sprite size (buildView's load listener).
+  private shipHalfH = 17.5;
+
   constructor(options: FlightScreenOptions) {
     this.audio = options.audio;
     this.player = options.player;
@@ -495,14 +568,17 @@ export class FlightScreen {
     this.mapSvg = document.createElementNS(SVG_NS, 'svg');
     this.mapSvg.setAttribute('class', 'flight-map');
     this.mapSvg.setAttribute('tabindex', '0');
-    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again or press L to land, Shift+S to stop, Space to jump');
+    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again, double-click it or press L to land, hold off a planet to turn toward the pointer, Shift+S to stop, Space to jump');
     this.mapSvg.addEventListener('click', (event) => this.handleClick(event));
-    // Touch steering (phone): press-and-hold the map (off a planet) turns the
-    // ship toward the held point — the touch substitute for the A/D turn keys.
+    // The pointer gestures (the owner-reported defects 3+4): a press off a
+    // planet/ship/asteroid is a pending tap until the hold threshold passes
+    // or the pointer drags; an activated hold turns the ship toward the held
+    // point (turn only — thrust stays W/Up; on touch a second finger adds
+    // thrust). A tap is a click, never steering judder.
     this.mapSvg.addEventListener('pointerdown', (event) => this.handleSteerDown(event));
     this.mapSvg.addEventListener('pointermove', (event) => this.handleSteerMove(event));
-    this.mapSvg.addEventListener('pointerup', () => this.endSteer());
-    this.mapSvg.addEventListener('pointercancel', () => this.endSteer());
+    this.mapSvg.addEventListener('pointerup', (event) => this.endSteerPointer(event));
+    this.mapSvg.addEventListener('pointercancel', (event) => this.endSteerPointer(event));
 
     const mapWrap = document.createElement('div');
     mapWrap.className = 'flight-map-wrap';
@@ -600,7 +676,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold anywhere off a planet to thrust toward your finger (the ship turns to face it); the Fire button, the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
+    hint.textContent = 'Click a planet to target it. Click it again, double-click it, or press L to fly there and land — landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first. Hold off a planet to turn toward the cursor (thrust stays W/Up). W/Up thrust, S/Down reverse (the ship stops the fastest way, then backs up), A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons; turrets track your target. T targets a ship, H hails it; click an asteroid to select it. On touch: hold the map to turn toward your finger, add a second finger to thrust; the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -948,13 +1024,19 @@ export class FlightScreen {
 
     // Regular asteroids and minables — the system's real counts and energies,
     // placed with the reference's math and animated every step (stepScene).
+    // A click on a rock selects it (selectAsteroid) — the reference's
+    // NEAREST_ASTEROID command has no player-side consumer in this build (no
+    // mining); at minimum the click is the rock's surface instead of a
+    // steering press (handleSteerDown excludes data-asteroid).
     const asteroids = document.createElementNS(SVG_NS, 'g');
     asteroids.setAttribute('class', 'flight-asteroids');
-    for (const instance of scene.asteroids) {
+    scene.asteroids.forEach((instance, index) => {
       const img = this.asteroidImage(instance);
+      img.el.setAttribute('data-asteroid', String(index));
+      img.el.addEventListener('click', () => this.selectAsteroid(instance));
       asteroids.appendChild(img.el);
       this.asteroidEls.push({ el: img.el, instance, last: '' });
-    }
+    });
     this.worldGroup.appendChild(asteroids);
 
     // The flotsam layer — the drifting harvest boxes (src/game/Harvest.ts),
@@ -1064,9 +1146,36 @@ export class FlightScreen {
         shipImg.setAttribute('y', String(-sh / 2));
         shipImg.setAttribute('width', String(sw));
         shipImg.setAttribute('height', String(sh));
+        // The flame attachment points ride the loaded hull size.
+        this.shipHalfH = sh / 2;
       }
     });
     this.shipsGroup.appendChild(shipImg);
+    // The thruster flames (defect 5) — children of the ship group, so they
+    // rotate and landing-scale with the hull. The generic reduction of the
+    // reference's engine flares (see the thrustHeld field block): stern flame
+    // on forward thrust, bow flame on reverse, side puffs on turn. The unit
+    // path is a teardrop with its base at y=0 (width 2) and tip at y=1; the
+    // per-frame transform places, rotates and scales it (refreshFlames).
+    const flame = (className: string): SVGPathElement => {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', 'M -1 0 Q -0.55 0.5 0 1 Q 0.55 0.5 1 0 Z');
+      path.setAttribute('class', className);
+      path.style.display = 'none';
+      return path;
+    };
+    const forwardOuter = flame('flight-flame flight-flame-forward');
+    const forwardCore = flame('flight-flame flight-flame-core');
+    const reverseOuter = flame('flight-flame flight-flame-forward');
+    const reverseCore = flame('flight-flame flight-flame-core');
+    const leftPuff = flame('flight-flame flight-flame-steering');
+    const rightPuff = flame('flight-flame flight-flame-steering');
+    this.shipsGroup.append(forwardOuter, forwardCore, reverseOuter, reverseCore, leftPuff, rightPuff);
+    this.flameEls = {
+      forwardOuter, forwardCore,
+      reverseOuter, reverseCore,
+      left: leftPuff, right: rightPuff,
+    };
     this.worldGroup.appendChild(this.shipsGroup);
 
     svg.appendChild(this.worldGroup);
@@ -1350,6 +1459,11 @@ export class FlightScreen {
   // The ship targeted with T / by clicking it, and its ring marker.
   private targetShip: TrafficShip | null = null;
   private shipTargetMarker: SVGCircleElement | null = null;
+  // The selected asteroid (an asteroid click — the reference's
+  // NEAREST_ASTEROID command has no player-side consumer in this build: no
+  // mining, so the selection is visual only; see selectAsteroid).
+  private targetAsteroid: AsteroidInstance | null = null;
+  private asteroidTargetMarker: SVGCircleElement | null = null;
   // The mission NPCs this view spawned: the flight-view ship back to the
   // mission's NPC block and ship entry (src/game/NPC.ts), so a destroy event
   // routes into the mission (the reference's ShipEvent path, Mission.cpp:
@@ -1826,6 +1940,43 @@ export class FlightScreen {
     this.shipTargetMarker.setAttribute('r', '40');
   }
 
+  // Click an asteroid — select it. The reference's asteroid target
+  // ("Select nearest asteroid", NEAREST_ASTEROID, keys.txt 'v') feeds the
+  // mining AI (PlayerTargetMinable, AI.cpp:4944-4945); this build has no
+  // player-side mining, so there is no asteroid-target surface to feed —
+  // the click selects the rock (a ring marker), and at minimum a press on
+  // it never steers or thrusts (handleSteerDown excludes data-asteroid).
+  private selectAsteroid(instance: AsteroidInstance): void {
+    if (this.targetAsteroid === instance) return;
+    this.targetAsteroid = instance;
+    this.audio.play('soft');
+    this.refreshAsteroidMarker();
+  }
+
+  // The selection ring follows the rock (the field animates every step —
+  // updateAsteroidTransforms calls this). A depleted minable leaves the
+  // field and the selection clears with it.
+  private refreshAsteroidMarker(): void {
+    if (!this.worldGroup) return;
+    const instance = this.targetAsteroid;
+    if (!instance || (instance.minable && this.minableStates.get(instance)?.depleted)) {
+      this.targetAsteroid = null;
+      if (this.asteroidTargetMarker) {
+        this.asteroidTargetMarker.remove();
+        this.asteroidTargetMarker = null;
+      }
+      return;
+    }
+    if (!this.asteroidTargetMarker) {
+      this.asteroidTargetMarker = document.createElementNS(SVG_NS, 'circle');
+      this.asteroidTargetMarker.setAttribute('class', 'flight-target-ring');
+      this.worldGroup.appendChild(this.asteroidTargetMarker);
+    }
+    this.asteroidTargetMarker.setAttribute('cx', String(instance.x));
+    this.asteroidTargetMarker.setAttribute('cy', String(instance.y));
+    this.asteroidTargetMarker.setAttribute('r', String(ASTEROID_RADIUS + 4));
+  }
+
   // The traffic group. Ships arrive over time (the fleet rolls seed and
   // per-second entries), so their sprites are created as they arrive.
   private trafficGroup: SVGGElement | null = null;
@@ -2011,6 +2162,17 @@ export class FlightScreen {
         ? pair.state.aimOk
         : this.miningAimOk(ship, pair.state.maxRange))
         && pair.system.mounts.some((m) => m.cooldown <= 0);
+      // The turret aim target: the combat target, or — a ship mining with no
+      // combat target — its asteroid (the reference's AimTurrets aims at the
+      // ship's target asteroid while mining, AI.cpp:3868-3869; the scene's
+      // rocks carry no velocity vector, so the aim rides their live
+      // position). No target: the turrets swing back to facing forward.
+      const mineInstance = mining && this.scene ? this.scene.asteroids[ship.mineId] : null;
+      const turretTarget = target
+        ? { x: target.x, y: target.y, vx: target.vx, vy: target.vy }
+        : mineInstance && mineInstance.minable
+          ? { x: mineInstance.x, y: mineInstance.y, vx: 0, vy: 0 }
+          : null;
       const result = pair.system.step({
         shooter: {
           x: ship.state.x,
@@ -2021,6 +2183,7 @@ export class FlightScreen {
           facing: stepsToDegrees(ship.state.facing),
         },
         firing,
+        turretTarget,
         targets: combatants.filter((c) => c.id !== selfEntry.combat.id),
         // The minables as hittable bodies — the reference's CanCollideMinables
         // default (Weapon.cpp:55-61/:75-76: no served weapon turns minable
@@ -2113,6 +2276,11 @@ export class FlightScreen {
     playerHull: number;
     playerShields: number;
     gameOver: boolean;
+    // The takeoff grace state (defect 1): true while the ship must still
+    // clear the departure planet's radius before landing there. The e2e
+    // reads it to assert the grace without racing the takeoff drift (the
+    // spawn offset is random within the radius).
+    takeoffGrace: boolean;
     steps: number;
     simMsAvg: number;
     weaponMsAvg: number;
@@ -2128,6 +2296,7 @@ export class FlightScreen {
       playerHull: this.playerCombat?.hull ?? 0,
       playerShields: this.playerCombat?.shields ?? 0,
       gameOver: this.gameOver,
+      takeoffGrace: this.launchedFromPlanet && !this.clearedSpawnRadius,
       steps: this.perfSteps,
       simMsAvg: this.perfSimMs / steps,
       weaponMsAvg: this.perfWeaponMs / steps,
@@ -2212,6 +2381,18 @@ export class FlightScreen {
       // The fire command: Tab held (keys.txt:7), blocked while the star map
       // or a fired action's panel takes the keyboard.
       firing: this.firingHeld && !this.mapOpen && !this.timerOverlay,
+      // The turret aim target: the current target ship (T / the click / the
+      // targeting row) — the reference's AimTurrets target (AI.cpp:3830-
+      // 3864). Null when no ship is targeted: the turrets swing back to
+      // facing forward (the focused branch, AI.cpp:3892-3903).
+      turretTarget: this.targetShip && !this.targetShip.dead
+        ? {
+          x: this.targetShip.state.x,
+          y: this.targetShip.state.y,
+          vx: this.targetShip.state.vx,
+          vy: this.targetShip.state.vy,
+        }
+        : null,
       targets,
       asteroids,
       // The reference's government filter (CollisionSet.cpp:184-187): a
@@ -2400,8 +2581,13 @@ export class FlightScreen {
     } else if (this.weaponSystem.mounts.length === 0) {
       text = 'no weapons installed';
     } else {
+      // A turret mount's state reads its aim: tracking the current target,
+      // idle (facing forward) with none.
+      const hasTarget = !!(this.targetShip && !this.targetShip.dead);
       const parts = this.weaponSystem.mounts.map(
-        m => `${m.outfitName} ×${m.count} ${m.cooldown > 0 ? 'reloading' : 'ready'}`,
+        m => `${m.outfitName} ×${m.count} ${m.cooldown > 0
+          ? 'reloading'
+          : m.turret ? (hasTarget ? 'tracking' : 'idle') : 'ready'}`,
       );
       text = `Tab fire — ${parts.join(' · ')}`;
     }
@@ -2507,6 +2693,8 @@ export class FlightScreen {
       entry.el.setAttribute('transform', transform);
       entry.last = transform;
     }
+    // The selected rock's ring rides its live position.
+    this.refreshAsteroidMarker();
   }
 
   private cacheMapRect(): void {
@@ -2584,14 +2772,20 @@ export class FlightScreen {
   private advanceOneStep(): void {
     if (this.hyperspace) {
       this.stepHyperspace();
+      // The thrusters are not commanded in hyperspace or during the landing
+      // ease — the held frames decay (Ship.cpp:2094-2096) so the flames fade.
+      this.decayThrusterFlames();
       return;
     }
     if (this.landing) {
       this.stepLanding();
+      this.decayThrusterFlames();
       return;
     }
     const input = this.commandInput();
     stepFlight(this.state, input, this.physics!);
+    this.stepThrusterFlames(input);
+    this.trackTakeoffGrace();
     if (this.scene) stepScene(this.scene);
     // Traffic flies on the same physics every step (the reference advances
     // every ship in Engine::Advance) — and the fleet rolls even with an empty
@@ -2878,25 +3072,48 @@ export class FlightScreen {
   // manual maneuver key cancels the autopilot (the reference's
   // ShouldCancelAutopilot) — the target stays selected.
   private commandInput(): FlightInput {
-    // Touch steering folds into the turn axis: holding the map turns the ship
-    // toward the held point (a held keyboard turn key wins when both are set).
+    // The pointer gestures fold into the axes: an activated hold turns the
+    // ship toward the held point (a held keyboard turn key wins when both are
+    // set), and — touch only — a second finger drives the ship along its
+    // facing (the owner's two-finger gesture). A hold never thrusts on its
+    // own (defect 3): thrust stays W/Up.
     let turn = this.input.turn;
-    if (this.touchSteer && turn === 0) turn = this.touchTurnValue();
-    // The hold thrusts too — the phone's thrust: press anywhere off a planet
-    // and the ship drives toward the held point until the thumb lifts.
-    let thrust = this.input.thrust;
-    if (this.touchSteer) thrust = true;
-    const keyboard: FlightInput = {
-      thrust,
-      reverse: this.input.reverse,
-      stop: this.input.stop,
-      turn,
-    };
-    const manual = keyboard.thrust || keyboard.reverse || keyboard.turn !== 0;
+    const steer = this.steerPoint();
+    if (steer && turn === 0) turn = this.touchTurnValue();
+    let thrust = this.input.thrust || this.touchThrust;
+    let reverse = this.input.reverse;
+    let stop = this.input.stop;
+    // The held reverse key's smart deceleration (defect 2 — FlightSim.
+    // reverseKeyCommand): while S/Down is held and the ship moves, the
+    // reference's AI::Stop orientation runs instead of blind reverse thrust —
+    // the fastest stopping path, the reverse thrusters included when they are
+    // quicker. Once stopped the key latches into pure reverse thrust (backing
+    // up) until it is released or a thrust key joins. Shift+S (the STOP
+    // order) keeps its own behavior below.
+    if (!reverse || this.input.thrust) this.reverseSmartStopped = false;
+    if (reverse && !this.input.thrust) {
+      const result = reverseKeyCommand(this.state, this.physics!, this.reverseSmartStopped);
+      this.reverseSmartStopped = result.smartStopped;
+      if (result.smartStopped) {
+        // Backing up: the key's reverse rides the player's turn/thrust axes.
+        reverse = true;
+      } else {
+        // The AI::Stop orientation owns the step's axes.
+        thrust = result.input.thrust;
+        reverse = result.input.reverse;
+        stop = result.input.stop;
+        turn = result.input.turn;
+      }
+    }
+    const keyboard: FlightInput = { thrust, reverse, stop, turn };
+    // Any manual maneuver key or gesture cancels the autopilot (the
+    // reference's ShouldCancelAutopilot). The target stays selected — only
+    // the autopilot disengages. Read from the RAW inputs, not the substituted
+    // command: an AI::Stop step mid-turn can command nothing on some axes
+    // while the reverse key is still held.
+    const manual = this.input.thrust || this.input.reverse || this.input.turn !== 0
+      || steer !== null || this.touchThrust;
     if (manual) {
-      // Manual maneuver keys cancel the autopilot (the reference's
-      // ShouldCancelAutopilot). The target stays selected — only the
-      // autopilot disengages.
       this.autopilot = null;
       return keyboard;
     }
@@ -2918,6 +3135,14 @@ export class FlightScreen {
       // The reference's LAND autopilot: MoveToPlanet to the target, and the
       // landing engages the moment CanLand() is true.
       if (canLand(this.state, this.physics!, pos.x, pos.y, radius)) {
+        // The takeoff grace gates the autopilot too (engageLand's gate): over
+        // the departure planet before clearing its radius, the landing does
+        // not engage.
+        if (this.takeoffGraceActive(target)) {
+          this.autopilot = null;
+          this.takeoffGraceMessage(target);
+          return { ...NO_INPUT };
+        }
         this.beginLanding();
         return { ...NO_INPUT };
       }
@@ -2967,6 +3192,11 @@ export class FlightScreen {
   }
 
   // The LAND command: engage the landing autopilot on the targeted planet.
+  // Over the planet the descent carries CanLand's semantics (the owner-
+  // reported "ships taking off instantly land", defect 1): the takeoff grace
+  // and the speed < 1 u/step gate (Ship.cpp:2947-2963) — the click-again /
+  // double-click / L flows all run through here, and the old flow landed at
+  // any speed while over the radius.
   private engageLand(): void {
     if (!this.physics || this.landing || this.hyperspace) return;
     if (!this.targetPlanet) {
@@ -2981,17 +3211,61 @@ export class FlightScreen {
       this.refreshTargetMarker();
       this.refreshControls();
     }
-    this.audio.play('soft');
-    const pos = this.planetSystemPosition(this.targetPlanet.planet);
-    const radius = this.planetRadius(this.targetPlanet.planet);
+    const target = this.targetPlanet;
+    const pos = this.planetSystemPosition(target.planet);
+    const radius = this.planetRadius(target.planet);
     const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
+    if (dist <= radius && this.takeoffGraceActive(target)) {
+      // Over the departure planet before clearing its radius: the takeoff
+      // grace blocks the landing (the reference gates it on the takeoff zoom
+      // window — see takeoffGraceActive).
+      this.takeoffGraceMessage(target);
+      return;
+    }
+    this.audio.play('soft');
     if (dist <= radius) {
-      // Over the planet: the descent brakes and eases in — landing does not
-      // require arriving already slow.
-      this.beginLanding();
+      if (this.state.speed < 1) {
+        // Slow enough (CanLand): the descent brakes and eases in.
+        this.beginLanding();
+        return;
+      }
+      // Over the planet but too fast: the landing autopilot bleeds the speed
+      // (flyTo) and lands the moment CanLand holds.
+      this.setStatusMessage('Too fast to land — slowing over the planet.');
+      this.autopilot = 'land';
       return;
     }
     this.autopilot = 'land';
+  }
+
+  // The takeoff grace — a deliberate deviation from the reference, per the
+  // owner's report ("ships taking off instantly land"). The reference gates
+  // every action during takeoff on the ship's zoom: Place sets zoom = 0 for a
+  // departing ship (Ship.cpp:1758-1761) and CannotAct refuses actions while
+  // zoom != 1 (Ship.cpp:2968-2975), so a just-launched ship cannot order
+  // itself landed. This build has no takeoff zoom phase; the owner's
+  // expectation is the stand-in: the departure planet cannot be landed on
+  // until the ship has left its radius.
+  private takeoffGraceActive(planet: LandableTarget): boolean {
+    if (!this.launchedFromPlanet || !this.spawnPlanet) return false;
+    if (planet.planet !== this.spawnPlanet.planet) return false;
+    return !this.clearedSpawnRadius;
+  }
+
+  private takeoffGraceMessage(planet: LandableTarget): void {
+    const name = planet.planet.name ?? 'the planet';
+    this.setStatusMessage(`Takeoff: fly clear of ${name} before landing there.`);
+    this.audio.play('failure');
+  }
+
+  // The grace lifts the moment the ship is outside the departure planet's
+  // radius — and stays lifted for the visit.
+  private trackTakeoffGrace(): void {
+    if (this.clearedSpawnRadius || !this.launchedFromPlanet || !this.spawnPlanet) return;
+    const pos = this.planetSystemPosition(this.spawnPlanet.planet);
+    const radius = this.planetRadius(this.spawnPlanet.planet);
+    const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
+    if (dist > radius) this.clearedSpawnRadius = true;
   }
 
   // The JUMP command: with a target, engage the jump autopilot (the
@@ -3040,6 +3314,92 @@ export class FlightScreen {
     if (transform === this.lastShipTransform) return;
     this.shipsGroup.setAttribute('transform', transform);
     this.lastShipTransform = transform;
+  }
+
+  // --- the thruster flames (defect 5) ----------------------------------------
+  // One engine step of the held-frame math (see the thrustHeld field block):
+  // +2 per commanded step up to MAX_THRUST_HELD, -1 per step of decay. The
+  // reference increments a kind when its command is applied (DoMovement,
+  // Ship.cpp:5563-5587 — FORWARD/BACK for thrust, LEFT/RIGHT for turn) and
+  // decays every kind every step (:2094-2096). A reverse command without a
+  // reverse thruster is ignored (:5583-5585 — isReversing checks the
+  // capability), so it draws no REVERSE flame; the reference's FORWARD-held
+  // quirk for that ignored command (:5585's else arm) is not mirrored — a
+  // flame on a command that moves nothing would read as a defect.
+  private stepThrusterFlames(input: FlightInput): void {
+    const held = this.thrustHeld;
+    const thrustCommand = (input.thrust ? 1 : 0) - (input.reverse ? 1 : 0);
+    const forwardOn = thrustCommand > 0 && (this.physics?.thrust ?? 0) > 0;
+    const reverseOn = thrustCommand < 0 && (this.physics?.reverseThrust ?? 0) > 0;
+    held.forward = forwardOn ? Math.min(MAX_THRUST_HELD, held.forward + 2) : Math.max(0, held.forward - 1);
+    held.reverse = reverseOn ? Math.min(MAX_THRUST_HELD, held.reverse + 2) : Math.max(0, held.reverse - 1);
+    const leftOn = input.turn < 0;
+    const rightOn = input.turn > 0;
+    held.left = leftOn ? Math.min(MAX_THRUST_HELD, held.left + 2) : Math.max(0, held.left - 1);
+    held.right = rightOn ? Math.min(MAX_THRUST_HELD, held.right + 2) : Math.max(0, held.right - 1);
+    this.flameGimbalTurn = input.turn;
+  }
+
+  // The decay for the steps that command no thrusters (hyperspace, the
+  // landing ease) — the reference's per-step decay runs there too (the
+  // held-frame loop precedes the hyperspace/landing early-outs in
+  // Ship::Update, Ship.cpp:2094-2112).
+  private decayThrusterFlames(): void {
+    const held = this.thrustHeld;
+    held.forward = Math.max(0, held.forward - 1);
+    held.reverse = Math.max(0, held.reverse - 1);
+    held.left = Math.max(0, held.left - 1);
+    held.right = Math.max(0, held.right - 1);
+    this.flameGimbalTurn = 0;
+  }
+
+  private lastFlameKey = '';
+
+  // The per-frame flame transforms: the held fraction scales each flame the
+  // way FlareCurve scales the reference's flare sprites — (x², x³) as
+  // (length, width) (Ship.cpp:159-163) — and the gimbal swings the thrust
+  // flames opposite the turn while thrusting (DrawFlareSprites, Ship.cpp:
+  // 180-184: gimbalDirection = (FORWARD || BACK) × -Turn; the per-engine
+  // gimbal degrees are not parsed, so a generic 14° stands in).
+  private refreshFlames(): void {
+    const els = this.flameEls;
+    if (!els) return;
+    const held = this.thrustHeld;
+    const key = `${held.forward},${held.reverse},${held.left},${held.right},${this.flameGimbalTurn}`;
+    if (key === this.lastFlameKey) return;
+    this.lastFlameKey = key;
+    const curve = (frames: number): { len: number; wid: number } | null => {
+      if (frames <= 0) return null;
+      const x = frames / MAX_THRUST_HELD;
+      return { len: x * x, wid: x * x * x };
+    };
+    const thrusting = held.forward > 0 || held.reverse > 0;
+    const gimbal = thrusting ? -this.flameGimbalTurn * 14 : 0;
+    const halfH = this.shipHalfH;
+    const place = (
+      el: SVGPathElement, scale: { len: number; wid: number } | null,
+      tx: number, ty: number, rot: number, maxLen: number, maxHalfWid: number,
+    ): void => {
+      if (!scale) {
+        el.style.display = 'none';
+        return;
+      }
+      el.style.display = '';
+      const len = (maxLen * scale.len).toFixed(2);
+      const wid = (maxHalfWid * scale.wid).toFixed(2);
+      el.setAttribute(
+        'transform',
+        `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) rotate(${rot.toFixed(1)}) scale(${wid}, ${len})`,
+      );
+    };
+    // The stern flame (forward) and the bow flame (reverse) attach at the
+    // hull ends; the turn puffs at the stern sides.
+    place(els.forwardOuter, curve(held.forward), 0, halfH - 2, gimbal, 14, 3.5);
+    place(els.forwardCore, curve(held.forward), 0, halfH - 2, gimbal, 9, 2);
+    place(els.reverseOuter, curve(held.reverse), 0, -(halfH - 2), 180 - gimbal, 10, 3);
+    place(els.reverseCore, curve(held.reverse), 0, -(halfH - 2), 180 - gimbal, 6.5, 1.7);
+    place(els.left, curve(held.left), -8, halfH * 0.4, 90, 5, 2);
+    place(els.right, curve(held.right), 8, halfH * 0.4, -90, 5, 2);
   }
 
   // The marker shown where the ship is targeted.
@@ -3096,6 +3456,7 @@ export class FlightScreen {
 
   private updateHud(): void {
     this.refreshShipTransform();
+    this.refreshFlames();
     this.updateCamera();
     this.updateAsteroidTransforms();
     this.syncFlotsamElements();
@@ -3230,6 +3591,11 @@ export class FlightScreen {
           if (dist > radius) hint = 'Not over the planet';
           else hint = 'Too fast — slow to land';
         }
+        // The takeoff grace (defect 1): over the departure planet before
+        // clearing its radius, the landing does not engage.
+        if (this.takeoffGraceActive(this.targetPlanet)) {
+          hint = 'Fly clear of the departure planet first';
+        }
       } else {
         hint = 'Click a planet to target it';
       }
@@ -3257,6 +3623,9 @@ export class FlightScreen {
   private openMap(): void {
     if (this.mapOpen || !this.system) return;
     this.mapOpen = true;
+    // The map covers the view — a gesture left mid-air must not keep
+    // steering underneath it (the release may never reach the map).
+    this.cancelGesturePointers();
     this.touchControls?.setMapOpen(true);
     this.audio.play('normal');
     loadUniverse((m) => console.warn(m)).then((universe) => {
@@ -3371,50 +3740,130 @@ export class FlightScreen {
 
   // --- input + lifecycle ───────────────────────────────────────────────────
 
-  // --- touch steering (phone) ------------------------------------------------
-  // Press-and-hold the map (off a planet) to drive toward the held point:
-  // the ship turns to face it and thrusts until the thumb lifts. The phone's
-  // substitute for the W/A/D keys, which have no touch equivalent.
-  private touchSteer: { x: number; y: number } | null = null;
+  // --- pointer gestures (defects 3+4 — the owner's pointer scheme) ----------
+  // A press on the map (off a planet, ship or asteroid) is a pending tap
+  // until the hold threshold passes or the pointer drags: a tap is a click
+  // (the planet/ship/asteroid handlers), never steering judder; an activated
+  // hold turns the ship toward the held point — turn ONLY, never thrust
+  // (thrust stays W/Up; the old "hold thrusts" scheme is defect 3). On touch
+  // a second finger adds thrust along the facing (the owner's two-finger
+  // gesture: "perhaps a two finger press thrusts"); the ship still turns
+  // toward the first finger. The keyboard scheme is untouched.
+  private steerPointers = new Map<number, {
+    x: number; y: number; startX: number; startY: number;
+    activated: boolean; timer: number | null;
+  }>();
   private steerRect: { left: number; top: number; width: number; height: number } | null = null;
+  // The two-finger thrust state (touch): a second pointer down while the
+  // first steers. commandInput reads it.
+  private touchThrust = false;
 
   private handleSteerDown(event: PointerEvent): void {
     if (!this.system || !this.physics || !this.mapSvg) return;
     if (this.hyperspace || this.landing || this.mapOpen) return;
     const target = event.target as Element;
-    // A tap on a planet targets it (the click handler) — don't steer on it.
-    if (target.getAttribute && target.getAttribute('data-planet-name')) return;
-    // A tap on a ship targets it — don't steer on it.
-    if (target.getAttribute && target.getAttribute('data-ship')) return;
+    // Planets, ships and asteroids are click surfaces — a press on them
+    // never steers (their click handlers own it).
+    if (target.getAttribute
+      && (target.getAttribute('data-planet-name') || target.getAttribute('data-ship')
+        || target.getAttribute('data-asteroid'))) return;
     const rect = this.mapSvg.getBoundingClientRect();
     this.steerRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-    this.touchSteer = { x: event.clientX, y: event.clientY };
+    const entry = {
+      x: event.clientX, y: event.clientY,
+      startX: event.clientX, startY: event.clientY,
+      activated: false, timer: null as number | null,
+    };
+    // The hold threshold: a press released within the window and never
+    // dragged was a tap — no steering, no judder.
+    entry.timer = window.setTimeout(() => this.activateSteerPointer(event.pointerId), TAP_HOLD_MS);
+    this.steerPointers.set(event.pointerId, entry);
     try {
       this.mapSvg.setPointerCapture(event.pointerId);
     } catch {
       // Pointer capture is best-effort.
     }
+    this.updateGestureThrust();
+  }
+
+  // The hold threshold passed (or the pointer dragged): the press steers.
+  private activateSteerPointer(pointerId: number): void {
+    const entry = this.steerPointers.get(pointerId);
+    if (!entry || entry.activated) return;
+    entry.activated = true;
+    if (entry.timer !== null) {
+      window.clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    this.updateGestureThrust();
   }
 
   private handleSteerMove(event: PointerEvent): void {
-    if (!this.touchSteer) return;
-    this.touchSteer = { x: event.clientX, y: event.clientY };
+    const entry = this.steerPointers.get(event.pointerId);
+    if (!entry) return;
+    entry.x = event.clientX;
+    entry.y = event.clientY;
+    // A drag past the threshold is a deliberate hold — activate it now.
+    if (!entry.activated) {
+      const dx = entry.x - entry.startX;
+      const dy = entry.y - entry.startY;
+      if (Math.hypot(dx, dy) > TAP_DRAG_PX) this.activateSteerPointer(event.pointerId);
+    }
   }
 
-  private endSteer(): void {
-    this.touchSteer = null;
-    this.steerRect = null;
+  private endSteerPointer(event: PointerEvent): void {
+    const entry = this.steerPointers.get(event.pointerId);
+    if (!entry) return;
+    if (entry.timer !== null) window.clearTimeout(entry.timer);
+    this.steerPointers.delete(event.pointerId);
+    this.updateGestureThrust();
   }
 
-  // The turn axis toward the held point: the angle from the ship to the held
-  // world point, eased to zero as the ship aligns, so a hold settles at the
-  // target heading instead of spinning past it.
+  // Drop every tracked pointer (the star map opens over the view, the screen
+  // unmounts) — a press left mid-air must not keep steering.
+  private cancelGesturePointers(): void {
+    for (const entry of this.steerPointers.values()) {
+      if (entry.timer !== null) window.clearTimeout(entry.timer);
+    }
+    this.steerPointers.clear();
+    this.touchThrust = false;
+  }
+
+  // The steering point: the first activated pointer — "the ship still turns
+  // toward the first finger" (the owner's two-finger gesture). Null while
+  // every pointer is a pending tap.
+  private steerPoint(): { x: number; y: number } | null {
+    for (const entry of this.steerPointers.values()) {
+      if (entry.activated) return { x: entry.x, y: entry.y };
+    }
+    return null;
+  }
+
+  // The two-finger thrust: a second pointer down while the first steers.
+  // A mouse never thrusts from a gesture — a mouse is one pointerId, so it
+  // can never reach two (extra buttons re-fire the same pointerId); and a
+  // quick two-finger tap does not blip thrust — the first finger must have
+  // activated (past the tap threshold) for the pair to count.
+  private updateGestureThrust(): void {
+    let steering = false;
+    let count = 0;
+    for (const entry of this.steerPointers.values()) {
+      if (entry.activated) steering = true;
+      count += 1;
+    }
+    this.touchThrust = steering && count >= 2;
+  }
+
+  // The turn axis toward the steering point: the angle from the ship to the
+  // held world point, eased to zero as the ship aligns, so a hold settles at
+  // the target heading instead of spinning past it.
   private touchTurnValue(): number {
-    if (!this.touchSteer || !this.steerRect || !this.physics) return 0;
+    const steer = this.steerPoint();
+    if (!steer || !this.steerRect || !this.physics) return 0;
     const { left, top, width, height } = this.steerRect;
     const zoom = this.zoom();
-    const wx = (this.touchSteer.x - left - width / 2) / zoom + this.state.x;
-    const wy = (this.touchSteer.y - top - height / 2) / zoom + this.state.y;
+    const wx = (steer.x - left - width / 2) / zoom + this.state.x;
+    const wy = (steer.y - top - height / 2) / zoom + this.state.y;
     const dx = wx - this.state.x;
     const dy = wy - this.state.y;
     if (Math.hypot(dx, dy) < 1) return 0;
@@ -3437,7 +3886,11 @@ export class FlightScreen {
     if (this.targetPlanet && this.targetPlanet.planet.name === planetName) {
       // Clicking the already-targeted planet — the reference issues the LAND
       // command (Engine.cpp: the click on the current target stellar), which
-      // engages the landing autopilot.
+      // engages the landing autopilot. This is also the second click of a
+      // double-click: the first click of the pair targeted the planet, so
+      // "double-click a planet to land" is this flow plus the pair's timing
+      // (the owner's gesture — the descent carries engageLand's takeoff grace
+      // and CanLand's speed gate).
       this.engageLand();
       return;
     }
@@ -3496,7 +3949,8 @@ export class FlightScreen {
     // The reference's fire key is Tab (keys.txt:7 — "Fire primary weapon" 9 =
     // SDLK_TAB). Holding it holds the fire command; the weapons step gates on
     // it (stepWeapons). Right-click firing (the mouse-steering alternate,
-    // Engine.cpp:2414-2439) is not modeled — no mouse steering here.
+    // Engine.cpp:2414-2439) is not modeled — the mouse-hold gesture turns the
+    // ship (defect 3); firing stays Tab / the touch Fire button.
     if (event.key === 'Tab') {
       event.preventDefault();
       this.firingHeld = true;
@@ -3567,6 +4021,7 @@ export class FlightScreen {
     this.destroyed = true;
     this.heldControlKeys.clear();
     this.firingHeld = false;
+    this.cancelGesturePointers();
     window.removeEventListener('keyup', this.keyupHandler);
     window.removeEventListener('resize', this.resizeHandler);
     window.removeEventListener('blur', this.blurHandler);

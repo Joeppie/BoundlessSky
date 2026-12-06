@@ -7,6 +7,7 @@ import {
   canLand,
   flyTo,
   stopCommand,
+  reverseKeyCommand,
   isReadyToJump,
   prepareForHyperspace,
   angleOf,
@@ -524,5 +525,87 @@ describe('hyperspace (the reference DoHyperspaceLogic constants)', () => {
     expect(pos.x).toBeCloseTo(100, 6);
     expect(pos.y).toBeCloseTo(200 + HYPERSPACE_EXIT_DISTANCE, 6);
     expect(HYPERSPACE_EXIT_DISTANCE).toBe(11000);
+  });
+});
+
+describe('reverseKeyCommand (the held reverse key — AI::Stop orientation + the backup latch)', () => {
+  // The same Shuttle physics as the suite, plus a ship with a reverse
+  // thruster (the "if your ship has a reverse thruster, it should INSTEAD
+  // use that" case — reverseThrust 12 → reverseAcceleration 0.0625).
+  const physicsRev = makeShipPhysics({ ...baseInputs, reverseThrust: 12 });
+
+  function moving(vx: number, vy: number, facingDeg = 0) {
+    const state = createFlightState(0, 0, facingDeg);
+    state.vx = vx;
+    state.vy = vy;
+    state.speed = speedOf(state);
+    return state;
+  }
+
+  it('runs the AI::Stop orientation while the ship moves — not blind reverse thrust', () => {
+    // Moving east, facing north: the stop takes the forward path (turn to
+    // retrograde + main engine), so the first step commands a turn, not BACK.
+    const state = moving(5, 0);
+    const result = reverseKeyCommand(state, physics, false);
+    expect(result.smartStopped).toBe(false);
+    expect(result.input.reverse).toBe(false);
+    expect(result.input.thrust).toBe(false);
+    // TurnToward(-velocity): west of north is a left turn (-1).
+    expect(result.input.turn).toBeLessThan(0);
+    // The STOP flag rides the orientation (AI::Stop's full stop).
+    expect(result.input.stop).toBe(true);
+    // Run it to the stop: the ship ends at rest and the key latches.
+    let latched = result.smartStopped;
+    for (let i = 0; i < 600 && !latched; i += 1) {
+      const step = reverseKeyCommand(state, physics, latched);
+      latched = step.smartStopped;
+      if (!latched) stepFlight(state, step.input, physics);
+    }
+    expect(latched).toBe(true);
+    expect(state.speed).toBeLessThan(0.01);
+  });
+
+  it('latches into pure reverse thrust at rest — backing up along the facing', () => {
+    // At rest the stop is already done: the key reverses immediately.
+    const state = moving(0, 0);
+    const result = reverseKeyCommand(state, physicsRev, false);
+    expect(result.smartStopped).toBe(true);
+    expect(result.input.reverse).toBe(true);
+    expect(result.input.thrust).toBe(false);
+    expect(result.input.turn).toBe(0);
+    // The latch holds while the key is held — even with speed on the clock,
+    // the command stays pure BACK (no oscillation between stop and reverse).
+    const coasting = moving(0, -3);
+    const held = reverseKeyCommand(coasting, physicsRev, true);
+    expect(held.smartStopped).toBe(true);
+    expect(held.input.reverse).toBe(true);
+    expect(held.input.thrust).toBe(false);
+    // Facing up, the reverse thrust pushes down: the ship backs up.
+    for (let i = 0; i < 200; i += 1) stepFlight(coasting, held.input, physicsRev);
+    expect(coasting.vy).toBeGreaterThan(0);
+  });
+
+  it('uses the reverse thrusters when they are the quicker stop (AI::Stop\'s timing comparison)', () => {
+    // Facing along the velocity (prograde): the reverse path needs no turn
+    // at all — reverseTime (speed / reverseAcceleration) beats forwardTime
+    // (the 180° turn + the stop), so AI::Stop commands BACK right away.
+    const state = moving(0, -5);
+    const result = reverseKeyCommand(state, physicsRev, false);
+    expect(result.smartStopped).toBe(false);
+    expect(result.input.reverse).toBe(true);
+    expect(result.input.thrust).toBe(false);
+    expect(result.input.turn).toBeCloseTo(0, 6);
+  });
+
+  it('stops with the forward engine when the ship already faces retrograde', () => {
+    // Moving up but facing down: the forward path needs no turn either
+    // (degreesToTurn = 0) and beats the reverse path's 180° turn — the
+    // reference's own smartness, kept.
+    const state = moving(0, -5, 180);
+    const result = reverseKeyCommand(state, physicsRev, false);
+    expect(result.smartStopped).toBe(false);
+    expect(result.input.thrust).toBe(true);
+    expect(result.input.reverse).toBe(false);
+    expect(result.input.turn).toBeCloseTo(0, 6);
   });
 });
