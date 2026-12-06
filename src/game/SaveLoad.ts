@@ -78,6 +78,12 @@ export interface SaveBlob {
   // The accepted missions, by name — re-parsed against the restored
   // conditions at load.
   missions: string[];
+  // The resolved deadlines of the accepted missions (day/month/year of the
+  // Date) — a relative deadline is resolved once, when the mission is offered
+  // or accepted (Mission.cpp:1639-1640), and the reference writes it back with
+  // the mission (Mission::Save). Optional: a blob without it loads the
+  // missions deadline-free (as before this field).
+  missionDeadlines?: Record<string, { day: number; month: number; year: number }>;
   visitedSystems: string[];
   seenSystems: string[];
   travelPlan: string[];
@@ -202,6 +208,15 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
       [...entries].map(([heading, entry]): [string, string[]] => [heading, [...entry.paragraphs]]),
     ]),
     missions: player.acceptedMissions.map(m => m.name),
+    missionDeadlines: (() => {
+      const deadlines: Record<string, { day: number; month: number; year: number }> = {};
+      for (const mission of player.acceptedMissions) {
+        if (mission.deadline?.valid()) {
+          deadlines[mission.name] = { day: mission.deadline.day, month: mission.deadline.month, year: mission.deadline.year };
+        }
+      }
+      return Object.keys(deadlines).length ? deadlines : undefined;
+    })(),
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
     travelPlan: [...player.travelPlan],

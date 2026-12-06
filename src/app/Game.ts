@@ -40,7 +40,10 @@ import { loadShipCatalog } from '../data/FleetData';
 import { loadGovernments } from '../data/GovernmentData';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
-import { loadIntroMission, INTRO_MISSION_NAME } from '../data/MissionData';
+import { loadMissionPool, type MissionPool } from '../data/MissionData';
+import { pickMissionOffer } from '../game/MissionPool';
+import { loadPlanetSystemIndex } from '../data/UniverseData';
+import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
@@ -49,8 +52,11 @@ import {
 } from '../game/SaveLoad';
 import type { StartConditions } from '../game/StartConditions';
 import type { Mission } from '../game/Mission';
+import type { DataNode } from '../data/DataNode';
+import { Date as GameDate } from '../util/Date';
 import type { Ship } from '../game/Ship';
 import { playEnter, playExit } from '../ui/Panel';
+import { DialogScreen } from '../ui/DialogScreen';
 import { replace } from '../util/Format';
 
 interface Screen {
@@ -61,6 +67,32 @@ interface Screen {
   // Set by screens that render their own full-screen view (the flight map):
   // the WebGL backdrop pauses during those so it does not render underneath.
   pausesBackground?: boolean;
+}
+
+// One step of the landing's mission dialogs (runLandingMissions): an info
+// dialog or a mission's on-complete conversation.
+type LandingStep =
+  | { kind: 'dialog'; title: string; text: string | string[] }
+  | { kind: 'conversation'; mission: Mission; conversationNode: DataNode };
+
+// The quest-state debug hook's shapes (Game.questState): one entry per
+// mission of the pool, its lifecycle state read from the conditions.
+export interface QuestMissionState {
+  name: string;
+  title: string;
+  state: 'done' | 'failed' | 'active' | 'declined' | 'offered' | 'offerable' | 'blocked' | 'unofferable';
+  source: string | null;
+  destination: string;
+  payment: number;
+  deadline: string | null;
+  invisible: boolean;
+}
+
+export interface QuestState {
+  planet: string;
+  credits: number;
+  date: string | null;
+  missions: QuestMissionState[];
 }
 
 export class Game {
@@ -142,7 +174,7 @@ export class Game {
     // The reference advances the date when the game places the player
     // (Engine::Place → EnterSystem → AdvanceDate) — the first day of the
     // pilot's life.
-    this.player.advanceDate();
+    this.advanceDateWithDeadlineCheck();
     const data = this.data!;
     const conversation = start.conversationNode
       ?? data.conversationsByName.get(start.getConversationByName() ?? '');
@@ -193,7 +225,7 @@ export class Game {
   private enterPlanetMenu(): void {
     this.resumeScene = 'planet';
     this.showScreen(this.planetMenuScreen());
-    this.maybeOfferIntroMission();
+    this.offerMissionStep();
   }
 
   private planetMenuScreen(): PlanetMenuScreen {
@@ -313,13 +345,16 @@ export class Game {
       onLand: (spec, system) => {
         this.player.systemName = system.name;
         this.player.planetName = spec.name;
-        this.enterPlanetMenu();
+        // The reference's landing step: StepMissions runs the mission
+        // fail/complete/visit dialogs, then the PlanetPanel opens and its
+        // step offers the next mission (PlayerInfo.cpp:1823-1829).
+        void this.runLandingMissions();
       },
       onWarp: (system, planetName, facingDeg, speed) => {
         // The reference advances the date on every system entry
         // (Engine::EnterSystem → AdvanceDate) — the arrival re-places the
         // planets on the new date.
-        this.player.advanceDate();
+        this.advanceDateWithDeadlineCheck();
         this.player.systemName = system.name;
         this.player.planetName = planetName ?? '';
         // The reference's Engine.cpp:594-596: entering the system that is the
@@ -356,6 +391,74 @@ export class Game {
 
   debugStats(): ReturnType<import('../ui/FlightScreen').FlightScreen['debugStats']> | null {
     return this.flightView?.debugStats() ?? null;
+  }
+
+  // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
+  // scripts/perf harness read these — the quest line is testable beyond the
+  // UI without adding game-facing features) ---
+
+  // The quest state: every mission of the pool with its lifecycle state, read
+  // from the conditions (the reference's mission panel reads the same flags),
+  // plus the planet, credits and date the states were read at.
+  async questState(): Promise<QuestState> {
+    const pool = await this.ensureMissionPool();
+    const missions = pool.missions.map((mission): QuestMissionState => {
+      const c = this.player.conditions;
+      const done = c.get(`${mission.name}: done`) > 0;
+      const failed = c.get(`${mission.name}: failed`) > 0;
+      const active = c.get(`${mission.name}: active`) > 0;
+      const declined = c.get(`${mission.name}: declined`) > 0;
+      const offered = c.get(`${mission.name}: offered`) > 0;
+      let state: QuestMissionState['state'];
+      if (done) state = 'done';
+      else if (failed) state = 'failed';
+      else if (active) state = 'active';
+      else if (declined) state = 'declined';
+      else if (offered) state = 'offered';
+      else if (mission.canOfferAt(this.player.planetName, this.player)) {
+        state = mission.canAccept(this.player) ? 'offerable' : 'blocked';
+      } else {
+        state = 'unofferable';
+      }
+      return {
+        name: mission.name,
+        title: mission.title,
+        state,
+        source: mission.source || null,
+        destination: mission.destination,
+        payment: mission.onComplete.payment !== 0 ? mission.onComplete.payment : mission.paymentApparent,
+        deadline: mission.deadline?.toString() ?? null,
+        invisible: mission.invisible,
+      };
+    });
+    return {
+      planet: this.player.planetName,
+      credits: this.player.account.credits,
+      date: this.player.date?.toString() ?? null,
+      missions,
+    };
+  }
+
+  // Land at a planet without flying there — the landing's mission step runs
+  // (the e2e walks the quest line's completion path through this).
+  landAt(planetName: string): boolean {
+    if (!this.player.isLoaded()) return false;
+    this.player.planetName = planetName;
+    this.resumeScene = 'planet';
+    void this.runLandingMissions();
+    return true;
+  }
+
+  // Run the offer step now — the planet menu runs it on entry; this forces it
+  // (the e2e checks what the planet would offer without waiting for a menu).
+  offerMissionsNow(): void {
+    this.offerMissionStep();
+  }
+
+  // Advance the day and check deadlines — the debug surface for the deadline
+  // path (advanceDateWithDeadlineCheck).
+  advanceDay(): void {
+    this.advanceDateWithDeadlineCheck();
   }
 
   setPerfTiming(on: boolean): void {
@@ -559,33 +662,144 @@ export class Game {
   // onFleetChanged.
   private afterBuy(_model: Ship, _givenName: string): void {}
 
-  // Missions offered once per pilot — the reference's offered-condition
-  // tracking, kept here so the planet menu's step offers each mission a single
-  // time.
-  private offeredIntroMissions = new Set<string>();
+  // Advance the day and check the mission deadlines — the reference's
+  // AdvanceDate → CheckDeadline (PlayerInfo.cpp:940-949, Mission.cpp:956).
+  // The reference toasts each expired mission as the date crosses it; this
+  // model has no toast layer, so the expiry is warned here and surfaced at
+  // the next landing (checkLanded fails the mission there) and in questState
+  // (docs/LIMITS.md).
+  private advanceDateWithDeadlineCheck(): void {
+    this.player.advanceDate();
+    for (const mission of this.player.checkDeadlines()) {
+      console.warn(`You failed to meet the deadline for the mission "${mission.title}".`);
+    }
+  }
 
-  // The reference's planet-panel step: offer any offerable mission's
-  // conversation from the planet menu (PlanetPanel.cpp:186-198).
-  private maybeOfferIntroMission(): void {
-    const missionPromise = loadIntroMission(this.player.conditions, (m) => console.warn(m));
-    missionPromise.then(({ conversationNode, mission }) => {
-      if (this.offeredIntroMissions.has(mission.name)) return;
-      if (!mission.isOfferable()) return;
-      this.offeredIntroMissions.add(mission.name);
-      this.showScreen(new ConversationScreen(
-        this.audio,
-        this.player,
-        {
-          mode: 'mission',
-          mission,
-          conversationNode: conversationNode ?? null,
-          title: this.missionText(mission, mission.title),
-          onDone: (endpoint) => this.finishMission(mission, endpoint),
-        },
-      ));
-    }).catch(err => {
-      console.warn('intro mission failed to load', err);
-    });
+  // The mission pool for the running pilot — loaded once per conditions
+  // store: a new pilot or a loaded save gets a fresh pool, because the
+  // missions' condition sets bind to the player's live store.
+  private missionPool: MissionPool | null = null;
+  private missionPoolConditions: ConditionsStore | null = null;
+
+  private async ensureMissionPool(): Promise<MissionPool> {
+    if (this.missionPool && this.missionPoolConditions === this.player.conditions) return this.missionPool;
+    const pool = await loadMissionPool(this.player.conditions, (m) => console.warn(m));
+    this.missionPool = pool;
+    this.missionPoolConditions = this.player.conditions;
+    return pool;
+  }
+
+  // Missions offered during the current planet visit, and missions whose
+  // blocked message was shown during it. The reference rebuilds its offer list
+  // on every landing (CreateMissions in Land, PlayerInfo.cpp:1827) — these two
+  // sets stand in for the within-visit half: a deferred mission (which writes
+  // no condition, PlayerInfo.cpp:2835-2839) is not re-offered until the next
+  // landing, and a blocked mission's message shows once per visit.
+  private offeredThisVisit = new Set<string>();
+  private blockedShown = new Set<string>();
+
+  // The reference's planet-panel step: offer the mission the planet offers
+  // (PlanetPanel.cpp:186-198 → MissionToOffer, falling back to
+  // HandleBlockedMissions, PlayerInfo.cpp:2718).
+  private offerMissionStep(): void {
+    void this.runOfferStep();
+  }
+
+  private async runOfferStep(): Promise<void> {
+    if (!this.player.isLoaded()) return;
+    let pool: MissionPool;
+    try {
+      pool = await this.ensureMissionPool();
+    } catch (err) {
+      console.warn('mission pool failed to load', err);
+      return;
+    }
+    if (!this.player.isLoaded()) return;
+    const pick = pickMissionOffer(pool, this.player.planetName, this.player);
+    if (!pick) return;
+
+    if (pick.blocked) {
+      // Can be offered but not accepted: the reference shows the mission's
+      // blocked message (HandleBlockedMissions). A mission without one stays
+      // silent — the reference's BlockedMessage is empty for those
+      // (Mission.cpp:1187-1189), the intro mission among them.
+      if (this.blockedShown.has(pick.mission.name)) return;
+      const text = this.missionText(pick.mission, pick.mission.blockedText(this.player));
+      if (!text) return;
+      this.blockedShown.add(pick.mission.name);
+      this.showScreen(new DialogScreen({
+        title: 'Missions',
+        text,
+        onOk: () => this.enterPlanetMenu(),
+      }));
+      return;
+    }
+
+    if (this.offeredThisVisit.has(pick.mission.name)) return;
+    this.offeredThisVisit.add(pick.mission.name);
+    await this.offerMission(pool, pick.mission);
+  }
+
+  // Show one mission's offer: its on-offer conversation, or — when the mission
+  // carries none — the reference's automatic accept (Mission.cpp:1352-1356).
+  private async offerMission(pool: MissionPool, mission: Mission): Promise<void> {
+    if (!this.player.isLoaded()) return;
+    // A relative deadline resolves before the offer shows: the offer text
+    // fills <day>/<date> from it (the reference resolves at Instantiate,
+    // Mission.cpp:1639-1640).
+    await this.resolveMissionDeadline(mission);
+    if (!this.player.isLoaded()) return;
+
+    const conversationNode = mission.onOfferConversationNode
+      ?? (mission.onOfferConversation
+        ? pool.conversationNodes.get(mission.onOfferConversation) ?? null
+        : null);
+    if (!conversationNode) {
+      // No on-offer conversation: the reference auto-accepts the offer.
+      await this.acceptOfferedMission(mission);
+      this.enterPlanetMenu();
+      return;
+    }
+    this.showScreen(new ConversationScreen(
+      this.audio,
+      this.player,
+      {
+        mode: 'mission',
+        mission,
+        conversationNode,
+        substitutions: pool.substitutions,
+        title: this.missionText(mission, mission.title),
+        onDone: (endpoint) => this.finishMission(mission, endpoint),
+      },
+    ));
+  }
+
+  // Resolve a mission's relative deadline from the star map (the reference's
+  // CacheMissionInformation, Mission.cpp:1323, 1639-1640): the jump count from
+  // the source planet's system to the destination planet's system, under the
+  // player's charted space. When the route is unknown the mission carries no
+  // deadline (docs/LIMITS.md).
+  private async resolveMissionDeadline(mission: Mission): Promise<void> {
+    if (!mission.needsDeadlineResolution()) return;
+    try {
+      const [index, universe] = await Promise.all([
+        loadPlanetSystemIndex((m) => console.warn(m)),
+        loadUniverse((m) => console.warn(m)),
+      ]);
+      const from = index.get(mission.source);
+      const to = index.get(mission.destination);
+      let jumps: number | null = null;
+      if (from && to) {
+        const route = planRoute(universe, this.player.visitedSystems, this.player.seenSystems, from, to);
+        if (route) jumps = route.length - 1;
+      }
+      if (jumps === null) {
+        console.warn(`mission "${mission.name}": deadline unresolved — no charted route from ${mission.source} to ${mission.destination}`);
+      }
+      mission.resolveRelativeDeadline(this.player.date, jumps);
+    } catch (err) {
+      console.warn(`mission "${mission.name}": deadline resolution failed`, err);
+    }
   }
 
   // Substitute a mission's title/description with the same substitutions the
@@ -607,17 +821,121 @@ export class Game {
     return replace(text, subs);
   }
 
-  private finishMission(mission: Mission, endpoint: number): void {
+  // The conversation's endpoint, mapped the way the reference maps it
+  // (PlayerInfo::MissionCallback, PlayerInfo.cpp:2784-2841): accept/launch
+  // accept, decline/flee decline, defer/depart write nothing (the mission
+  // stays offerable — the visit set keeps it from re-popping now). The audit's
+  // item 5: defer used to fall into the decline branch.
+  private async finishMission(mission: Mission, endpoint: number): Promise<void> {
     if (endpoint === -1 || endpoint === -4) {
-      // Accept / launch: the reference applies the on-accept conditions + logs.
-      this.player.acceptMission(mission);
-    } else {
-      // Decline / defer: the reference applies the decline conditions.
+      await this.acceptOfferedMission(mission);
+    } else if (endpoint === -2 || endpoint === -5) {
       this.player.declineMission(mission);
+    } else if (endpoint === -3 || endpoint === -6) {
+      this.offeredThisVisit.add(mission.name);
     }
     // The conversation pops and the player is back on the planet either way —
     // the planet menu, here. No splash: the player never left the planet.
     this.enterPlanetMenu();
+  }
+
+  private async acceptOfferedMission(mission: Mission): Promise<void> {
+    await this.resolveMissionDeadline(mission);
+    this.player.acceptMission(mission);
+  }
+
+  // The landing's mission step — the reference's StepMissions on Land
+  // (PlayerInfo.cpp:4890-4968): failed missions fail, completable ones
+  // complete (payment + the on-complete conversation), visited destinations
+  // show their on-visit dialog. The dialogs run in order, then the planet menu
+  // opens — which offers the next mission of the line.
+  private async runLandingMissions(): Promise<void> {
+    this.offeredThisVisit.clear();
+    this.blockedShown.clear();
+    const events = this.player.checkLanded(this.player.planetName);
+    if (events.length === 0) {
+      this.enterPlanetMenu();
+      return;
+    }
+    let pool: MissionPool | null = null;
+    try {
+      pool = await this.ensureMissionPool();
+    } catch (err) {
+      console.warn('mission pool failed to load', err);
+    }
+
+    const steps: LandingStep[] = [];
+    let visitTexts: string[] = [];
+    const flushVisits = (): void => {
+      if (visitTexts.length === 0) return;
+      // The reference aggregates the visit dialogs into one panel, with the
+      // count suffix (PlayerInfo.cpp:4936-4954).
+      if (visitTexts.length > 1) {
+        const others = visitTexts.length - 1;
+        visitTexts[0] += `\n\n(You have ${others} other unfinished mission${others > 1 ? 's' : ''} at this location.)`;
+      }
+      steps.push({ kind: 'dialog', title: 'Missions', text: [...visitTexts] });
+      visitTexts = [];
+    };
+    for (const event of events) {
+      if (event.kind === 'visited') {
+        visitTexts.push(this.missionText(event.mission, event.text));
+        continue;
+      }
+      flushVisits();
+      if (event.kind === 'failed') {
+        steps.push({
+          kind: 'dialog',
+          title: 'Missions',
+          text: event.mission.deadline
+            ? `You failed to meet the deadline for the mission "${event.mission.title}".`
+            : `The mission "${event.mission.title}" failed.`,
+        });
+        continue;
+      }
+      // Completed: the on-complete conversation, by name or inline.
+      const node = event.conversationNode
+        ?? (event.conversationName && pool
+          ? pool.conversationNodes.get(event.conversationName) ?? null
+          : null);
+      if (node) {
+        steps.push({ kind: 'conversation', mission: event.mission, conversationNode: node });
+      } else if (event.conversationName) {
+        console.warn(`mission "${event.mission.name}": on-complete conversation "${event.conversationName}" not found`);
+      }
+    }
+    flushVisits();
+    this.runDialogQueue(steps, pool);
+  }
+
+  // Walk the landing's dialogs one at a time; the planet menu opens after the
+  // last one (the reference's dialog panels pop over the PlanetPanel, and the
+  // mission offer step runs from the panel).
+  private runDialogQueue(steps: LandingStep[], pool: MissionPool | null): void {
+    const next = (): void => {
+      const step = steps.shift();
+      if (!step) {
+        this.enterPlanetMenu();
+        return;
+      }
+      if (step.kind === 'dialog') {
+        this.showScreen(new DialogScreen({ title: step.title, text: step.text, onOk: next }));
+        return;
+      }
+      this.showScreen(new ConversationScreen(
+        this.audio,
+        this.player,
+        {
+          mode: 'mission',
+          mission: step.mission,
+          conversationNode: step.conversationNode,
+          substitutions: pool?.substitutions,
+          title: this.missionText(step.mission, step.mission.title),
+          onDone: next,
+        },
+      ));
+    };
+    next();
   }
 
   private menuScreen(): MenuScreen {
@@ -683,22 +1001,30 @@ export class Game {
     applySaveBlob(this.player, blob, { ships, start });
 
     // The accepted missions re-parse against the restored conditions (the
-    // reference's Load reads mission nodes the same way). A mission the data
-    // no longer defines drops — its conditions still restored.
+    // reference's Load reads mission nodes the same way): the pool resolves
+    // them by name. A mission the data no longer defines drops — its
+    // conditions still restored.
+    let pool: MissionPool | null = null;
+    try {
+      pool = await this.ensureMissionPool();
+    } catch (err) {
+      console.warn('mission pool failed to load', err);
+    }
     for (const name of blob.missions) {
-      if (name !== INTRO_MISSION_NAME) {
+      const mission = pool?.missions.find(m => m.name === name) ?? null;
+      if (!mission) {
         console.warn(`save load: accepted mission "${name}" is not in the data — dropped`);
         continue;
       }
-      try {
-        const { mission } = await loadIntroMission(this.player.conditions, (m) => console.warn(m));
-        if (!this.player.acceptedMissions.some(m => m.name === mission.name)) {
-          this.player.acceptedMissions.push(mission);
-        }
-        // An accepted mission is not offered again when the planet menu opens.
-        this.offeredIntroMissions.add(mission.name);
-      } catch (err) {
-        console.warn(`save load: mission "${name}" failed to load`, err);
+      if (!this.player.acceptedMissions.some(m => m.name === mission.name)) {
+        this.player.acceptedMissions.push(mission);
+      }
+      // The resolved deadline comes back with the mission (the reference
+      // writes it into the save file, Mission::Save). An accepted mission is
+      // not offered again — its ": offered" condition already says so.
+      const saved = blob.missionDeadlines?.[name];
+      if (saved && !mission.deadline) {
+        mission.deadline = new GameDate(saved.day, saved.month, saved.year);
       }
     }
 

@@ -59,6 +59,35 @@ export function loadUniverse(onWarn?: (message: string) => void): Promise<Map<st
   return universePromise;
 }
 
+// The planet → system index: every named planet of every system node in map
+// systems.txt. The missions' deadlines need it — a relative deadline resolves
+// from the jump count between the source and destination planets' systems
+// (Mission.cpp:1639-1640, CalculateJumps). Memoized over the same fetch.
+let planetSystemPromise: Promise<Map<string, string>> | null = null;
+
+export function loadPlanetSystemIndex(onWarn?: (message: string) => void): Promise<Map<string, string>> {
+  if (!planetSystemPromise) {
+    planetSystemPromise = (async () => {
+      const root = await loadSystemsRoot(onWarn);
+      const index = new Map<string, string>();
+      for (const node of root.children) {
+        if (node.tokenOr(0) !== 'system') continue;
+        const systemName = node.tokenOr(1);
+        if (!systemName) continue;
+        for (const child of node.children) {
+          if (child.tokenOr(0) !== 'planet') continue;
+          const planetName = child.tokenOr(1);
+          // A named planet only — scenery objects carry no landable name.
+          if (planetName && !index.has(planetName)) index.set(planetName, systemName);
+        }
+      }
+      return index;
+    })();
+    planetSystemPromise.catch(() => { planetSystemPromise = null; });
+  }
+  return planetSystemPromise;
+}
+
 // Plot a course from `from` to `to` over hyperlane links, under the
 // reference's knowledge gate (DistanceMap::CheckLink, reduced to hyperdrives):
 // a hop a→b is takeable when b is SEEN and at least one end is VISITED. So a

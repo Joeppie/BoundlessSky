@@ -250,6 +250,67 @@ orbital positions, animated asteroids.
   Crew, Rename, Logbook, Missions, and the rest of the reference's planet panel
   are not implemented and are omitted rather than faked.
 
+## Missions and the quest line
+
+The mission lifecycle runs on the reference's mechanics, reduced to the intro
+quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
+`PlayerInfo.checkLanded/completeMission/failMission/checkDeadlines`,
+`src/data/MissionData.ts` pool, `src/app/Game.ts` offer/landing steps):
+
+- **The pool is the data, not a list** — every mission of
+  `data/human/intro missions.txt` is parsed; offers come from the conditions
+  (`to offer`/`to accept`/`to fail`, the `": offered"` repeat cap, source
+  planet), nothing is hardcoded to a mission name or a start. The pool carries
+  the file's top-level `substitutions` (the finale's `<intro end suit>` among
+  them) as the base text-replacement layer.
+- **The lifecycle is the reference's** — accept (`++offered ++active`), decline
+  (`++offered ++declined`), complete (`--active ++done` + the on-complete
+  action's payment/logs/conversation), fail (`--active ++failed`), visit
+  (on-visit dialog when landed at the destination without completing), defer
+  (no condition — offered again at the next visit), the landing step's two
+  passes (PlayerInfo.cpp:4890-4968), the blocked message
+  (HandleBlockedMissions), and SortMissions' priority filter over the
+  offerable list. The condition strings, the endpoint mapping
+  (accept/launch → accept, decline/flee → decline, defer/depart → defer) and
+  the deadline math (fixed date, or `base + multiplier × jumps` resolved at
+  offer/accept from the charted star map) are the reference's, with the
+  reference's line numbers at each site.
+- **The quest line is walked end to end** — Intro [0] → the tier the fleet
+  opens (Transport / Freighter / Interceptor) → [1] → [2] → [3] → the finale
+  conversation. Verified headless against the real data file
+  (`src/game/MissionLine.test.ts` — the whole chain, both tiers, the deadline
+  failure path, decline/defer semantics, sibling exclusion, the repeat cap)
+  and through the UI (e2e `quest-line.spec.ts`).
+- **What is absent** (the reference's Mission machinery beyond the line's
+  reach): waypoints and stopovers (multi-system missions), cargo and passenger
+  mechanics — the space check (HasSpace), pickup/delivery, the on-complete
+  `require` gates (Intro [2.1 Interceptor]'s silicon completes on landing
+  here, mining not required), the mission cargo/passenger removal on failure;
+  NPC escort objectives (the Interceptor tier's `npc` blocks are parsed as
+  warnings, not modeled — that tier's [1] cannot complete on NPC success, and
+  its completion conditions the reference ties to NPCs are absent); mission
+  timers; the in-flight offer locations (boarding/assisting/entering/
+  transition — the offer step routes spaceport/landing only, so the
+  invalid-start guards at the shipyard never fire); the mission panel UI
+  (list/abort/history — the questState debug hook reports the same conditions
+  the panel reads); the daily toast messages (a passed deadline is warned and
+  surfaced at the next landing, not toasted mid-flight); job-board missions.
+- **One offer at a time, from the planet menu** — the reference offers from
+  each sub-panel (spaceport, landing, shipyard, outfitter, job board) as its
+  panels step; this app's planet menu stands in for the spaceport/landing
+  panels, and the shipyard screen has no offer step yet. Within a visit, a
+  deferred mission is not re-offered until the next landing (the reference's
+  CreateMissions-on-Land); a declined or accepted mission never is again (the
+  repeat cap — every unique mission, including every intro mission, is
+  `repeat 1` by default, Mission.cpp:265, 1029).
+- **`<capacity>` in blocked messages stays unresolved** — the substitution
+  needs the cargo/bunks model (BlockedMessage, Mission.cpp:1186-1236);
+  `<conditions>` ("meet"/"do not meet") is filled faithfully.
+- **Save/load** — accepted missions are stored by name and re-resolved from
+  the pool; resolved deadlines are stored as day/month/year triples and come
+  back with the mission. A mission the data no longer defines drops (its
+  conditions still restore).
+
 ## Purchase and service gating
 
 - **License gating is the reference's** — a ship or outfit whose licenses cannot be
@@ -311,8 +372,10 @@ orbital positions, animated asteroids.
   loading beyond the default; no other start conditions. There is no landing or
   quest splash: the reference opens no screen of its own at those points, and
   neither do we.
-- **A single mission (Intro [0]) is offered** — the intro mission accept/decline
-  path is the only mission; no other missions, no mission history.
+- **The start flow offers the quest line's first mission** — after the purchase,
+  the planet menu's offer step offers whatever the pilot's conditions open
+  (Intro [0] for the default start); the whole chain lives in "Missions and the
+  quest line" below.
 
 ## Content coverage — human faction, and what that means
 

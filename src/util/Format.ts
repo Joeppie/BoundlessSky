@@ -7,6 +7,13 @@ export function Number(value: number): string {
   return Math.round(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+// Format a mass in tons, the reference's Format::MassString
+// (endless-sky/source/text/Format.cpp:426): "1 ton" or "N tons".
+export function MassString(value: number): string {
+  if (value === 1) return '1 ton';
+  return `${Number(value)} tons`;
+}
+
 // Abbreviated number, a faithful port of the reference's Format::AbbreviatedNumber
 // (endless-sky/source/text/Format.cpp): values under 1M show with thousands
 // separators, millions/billions/trillions show as "1.500M" style suffixes, and

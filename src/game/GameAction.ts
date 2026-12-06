@@ -36,6 +36,11 @@ export class BookEntry {
 export class GameAction {
   logEntries: BookEntry[] = [];
   specialLogEntries = new Map<string, Map<string, BookEntry>>();
+  // The payment the action makes (a mission's `on complete: payment <n>`).
+  // The reference's full form (`payment [base] [multiplier]`, the payload-scaled
+  // math of GameAction.cpp:546) reduces to the fixed amount here — every intro
+  // mission pays a fixed sum (docs/LIMITS.md).
+  payment = 0;
   conditions: ConditionAssignments;
 
   constructor(conditions: ConditionsStore) {
@@ -85,12 +90,21 @@ export class GameAction {
       return;
     }
 
+    if (key === 'payment') {
+      // `payment <n>` — the fixed amount. A base+multiplier form (3 tokens)
+      // would scale with the mission's payload and jump count
+      // (GameAction.cpp:182-190, :546); the intro file only pays fixed sums,
+      // so the extra tokens are not modeled (docs/LIMITS.md).
+      if (child.getSize() >= 2) this.payment = child.value(1);
+      return;
+    }
+
     // Everything else is a condition assignment (per the reference's else branch).
     this.conditions.add(child, onWarn);
   }
 
   isEmpty(): boolean {
-    return this.logEntries.length === 0 && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0;
+    return this.payment === 0 && this.logEntries.length === 0 && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0;
   }
 
   // Apply the action's effects to the player, mirroring the reference's Do().

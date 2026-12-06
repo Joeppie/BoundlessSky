@@ -16,7 +16,7 @@
 
 import { createScreen } from './Panel';
 import { Conversation } from '../game/Conversation';
-import { replace } from '../util/Format';
+import { replace, MassString } from '../util/Format';
 import { creditString } from '../game/OutfitShop';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Audio } from '../audio/Audio';
@@ -33,6 +33,10 @@ export interface ConversationOptions {
   mode: 'start' | 'mission';
   mission?: Mission;
   conversationNode: DataNode | null;
+  // The file-level text replacements the mission pool carries (the reference's
+  // GameData text replacements for the file — the base layer under the
+  // mission's and the player's substitutions).
+  substitutions?: Map<string, string>;
   // The header text (kicker + title).
   kicker?: string;
   title?: string;
@@ -54,6 +58,7 @@ export class ConversationScreen {
   private audio: Audio;
   private player: PlayerInfo;
   private mission: Mission | null = null;
+  private fileSubstitutions: Map<string, string>;
   private mode: 'start' | 'mission';
   private conversation: Conversation | null = null;
   private node = 0;
@@ -98,6 +103,7 @@ export class ConversationScreen {
     this.player = player;
     this.mode = options.mode;
     this.mission = options.mode === 'mission' ? (options.mission ?? null) : null;
+    this.fileSubstitutions = options.substitutions ?? new Map();
     this.onDone = options.onDone;
 
     this.element = createScreen('conversation-screen');
@@ -292,10 +298,27 @@ export class ConversationScreen {
     s.set('<bunks>', String(this.mission.passengers));
     s.set('<passengers>', this.mission.passengers === 1 ? 'passenger' : 'passengers');
     s.set('<fare>', this.mission.passengers === 1 ? 'a passenger' : `${this.mission.passengers} passengers`);
-    // The reference fills "<payment>" from the mission's apparent payment
-    // (Mission.cpp:1670-1671: Format::CreditString(abs(paymentApparent))).
-    if (this.mission.paymentApparent !== 0) {
-      s.set('<payment>', creditString(Math.abs(this.mission.paymentApparent)));
+    // The cargo substitutions (Mission::Instantiate, Mission.cpp:1652-1655):
+    // <commodity>, <tons> (MassString) and <cargo> ("N tons of <commodity>").
+    if (this.mission.cargoName) {
+      s.set('<commodity>', this.mission.cargoName);
+      s.set('<tons>', MassString(this.mission.cargoSize));
+      s.set('<cargo>', `${MassString(this.mission.cargoSize)} of ${this.mission.cargoName}`);
+    }
+    // The reference fills "<payment>" from the apparent payment when one is
+    // set (Mission.cpp:1670-1671); otherwise the on-complete action's payment
+    // fills it (MissionAction.cpp:374-389) — that is the intro line's case.
+    const payment = this.mission.onComplete.payment !== 0
+      ? this.mission.onComplete.payment
+      : this.mission.paymentApparent;
+    if (payment !== 0) {
+      s.set('<payment>', creditString(Math.abs(payment)));
+    }
+    // A resolved deadline fills <date>/<day> (Mission.cpp:1666-1667); the
+    // precedence below keeps the mission's values over the player's date.
+    if (this.mission.deadline) {
+      s.set('<date>', this.mission.deadline.toString());
+      s.set('<day>', this.mission.deadline.longString());
     }
     for (const [key, value] of this.mission.substitutions) {
       s.set(key, value);
@@ -304,11 +327,13 @@ export class ConversationScreen {
   }
 
   private substitutions(): Map<string, string> {
-    // The reference's precedence (ConversationPanel.cpp:68-82): the player's
-    // reserved substitutions apply on top of the mission's — except
-    // <system>, <date> and <day>, which the mission's own values keep
+    // The reference's precedence (ConversationPanel.cpp:68-82): the file's
+    // text replacements are the base, the mission's substitutions layer over
+    // them, and the player's reserved substitutions apply on top of both —
+    // except <system>, <date> and <day>, which the mission's own values keep
     // (saved, applied over, then restored).
-    const s = this.missionSubstitutions();
+    const s = new Map<string, string>(this.fileSubstitutions);
+    for (const [key, value] of this.missionSubstitutions()) s.set(key, value);
     const saved = new Map<string, string>();
     for (const key of ['<system>', '<date>', '<day>']) {
       const value = s.get(key);

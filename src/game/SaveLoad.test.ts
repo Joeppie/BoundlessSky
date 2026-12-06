@@ -8,6 +8,7 @@ import { PilotProfile } from './PilotProfile.ts';
 import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
 import { parseMission } from './Mission.ts';
+import { Date as GameDate } from '../util/Date.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
 import { Mortgage } from './Account.ts';
 import {
@@ -162,7 +163,12 @@ function restore(player: PlayerInfo, blob: SaveBlob): void {
   applySaveBlob(player, blob, { ships, start });
   for (const name of blob.missions) {
     if (name === 'Intro [0]') {
-      player.acceptedMissions.push(parseMission(findIntroMissionNode(), player.conditions));
+      const mission = parseMission(findIntroMissionNode(), player.conditions);
+      // The resolved deadline comes back with the mission (the app's loadGame
+      // does the same against the pool).
+      const saved = blob.missionDeadlines?.[name];
+      if (saved) mission.deadline = new GameDate(saved.day, saved.month, saved.year);
+      player.acceptedMissions.push(mission);
     }
   }
 }
@@ -250,6 +256,31 @@ describe('SaveLoad', () => {
     expect(restored.canView('Rutilicus')).toBe(true);
     expect(restored.travelPlan).toEqual(['New Greenland', 'Genserra']);
     expect(restored.travelPlanNext()).toBe('Genserra');
+  });
+
+  it('round-trips a resolved mission deadline', () => {
+    // A relative deadline is resolved once — at offer/accept (the app) — and
+    // the reference writes it back with the mission (Mission::Save). The blob
+    // carries it as a day/month/year triple; the restore rebuilds the Date.
+    const player = buildPlayer();
+    const mission = player.acceptedMissions.find(m => m.name === 'Intro [0]');
+    expect(mission).toBeDefined();
+    mission!.deadline = new GameDate(5, 8, 3013);
+
+    const blob = serializePlayer(player, 'planet');
+    expect(blob.missionDeadlines?.['Intro [0]']).toEqual({ day: 5, month: 8, year: 3013 });
+
+    const decoded = decodeSave(encodeSave(blob));
+    expect(decoded).not.toBeNull();
+    const restored = new PlayerInfo();
+    restore(restored, decoded!);
+    const restoredMission = restored.acceptedMissions.find(m => m.name === 'Intro [0]');
+    expect(restoredMission?.deadline?.day).toBe(5);
+    expect(restoredMission?.deadline?.month).toBe(8);
+    expect(restoredMission?.deadline?.year).toBe(3013);
+    // And the deadline drives the lifecycle on the restored mission.
+    const after = new GameDate(6, 8, 3013);
+    expect(restoredMission!.checkDeadlinePassed(after)).toBe(true);
   });
 
   it('writes, reads, reports and clears the single slot', () => {

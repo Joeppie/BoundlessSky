@@ -1,53 +1,201 @@
-// A mission — the milestone-scoped subset of the reference's Mission
-// (endless-sky/source/Mission.h/.cpp): identity, the offer/accept conditions,
-// the substitutions the mission's text uses, and the two actions the start
-// flow runs — the on-offer conversation and the on-accept log entries.
+// A mission — a port of the reference's Mission (endless-sky/source/Mission.h/.cpp)
+// limited to the lifecycle the intro quest line exercises: identity, the
+// offer/accept/complete/fail condition sets, the deadline, and the actions
+// each trigger runs (the on-offer conversation, the on-accept/on-complete
+// game actions).
 //
-// The "Intro [0]" mission (New Boston start, "intro mission" conversation) is
-// the only mission this milestone parses; the model itself is the shape the
-// reference uses for every mission, so Milestone 2+ can grow it.
+// The lifecycle predicates here are the reference's, in miniature:
+//   - CanOffer  (Mission.cpp:999): source == the player's planet, toOffer,
+//     toFail not tested, the repeat cap (": offered" < repeat, default 1 —
+//     every unique mission can only ever be taken once), not failed.
+//   - CanAccept (Mission.cpp:1055): toAccept. The reference also checks
+//     HasSpace (cargo bunks); cargo and bunks are not modeled
+//     (docs/LIMITS.md), so space is always available here.
+//   - CanComplete (Mission.cpp:1093): landed on the destination and
+//     IsSatisfied — here: toComplete tests and the mission is not failed.
+//     Waypoints, stopovers and NPC objectives do not exist in this model.
+//   - IsFailed  (Mission.cpp:1153): toFail tests or the failed flag (a
+//     passed deadline sets it — CheckDeadline, Mission.cpp:956).
+//
+// The condition assignments each trigger makes are the reference's exact
+// strings (Mission::Do, Mission.cpp:1289-1336), applied by PlayerInfo:
+//   ACCEPT: ++"<name>: offered", ++"<name>: active"
+//   DECLINE: ++"<name>: offered", ++"<name>: declined"
+//   COMPLETE: --"<name>: active", ++"<name>: done"
+//   FAIL: --"<name>: active", ++"<name>: failed"
 
 import type { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import { GameAction } from './GameAction.ts';
+import { Date as GameDate } from '../util/Date.ts';
 
 export class Mission {
   // The mission's trueName (e.g. "Intro [0]") — also used as the condition
-  // prefix for "offered"/"active"/"declined"/"done" tracking.
+  // prefix for "offered"/"active"/"declined"/"done"/"failed" tracking.
   name = '';
   displayName = '';
   description = '';
+  // Where the mission is offered. The reference's full location enum
+  // (spaceport, landing, shipyard, outfitter, job board, boarding, assisting,
+  // entering, transition — Mission.cpp:240-264); this model offers every
+  // location from the planet menu, so the key is carried but not routed on.
+  location = 'spaceport';
   landing = false;
   passengers = 0;
+  // The mission cargo (`cargo <name> <size>`): what the "<commodity>"/"<cargo>"
+  // substitutions fill from. The cargo itself is not modeled (docs/LIMITS.md).
+  cargoName = '';
+  cargoSize = 0;
   source = '';
   destination = '';
-  // The payment the mission shows up front (the reference's paymentApparent,
-  // Mission.cpp:1670-1671 fills "<payment>" from it).
+  // The displayed payment (`apparent payment`); the real payment is the
+  // on-complete action's `payment` (Mission.cpp:932-935, MissionAction.cpp:374).
   paymentApparent = 0;
+  // Offer contention (Mission.cpp:230-237): priority missions squeeze out
+  // non-priority ones; offer precedence orders the rest.
+  priority = false;
+  nonBlocking = false;
+  minor = false;
+  offerPrecedence = 0;
+  // Hidden from the mission list (Mission.cpp:228-229).
+  invisible = false;
+  autosave = false;
+  // The "you'll need <capacity>" message shown when the mission can be
+  // offered but not accepted (Mission.cpp:178-179, BlockedMessage :1186).
+  blocked = '';
+  // How many times the mission may be offered: 1 (the default — unique),
+  // n, or 0 for unlimited (`repeat` bare, Mission.cpp:265-266).
+  repeatCount = 1;
   toOffer: ConditionSet;
   toAccept: ConditionSet;
+  toComplete: ConditionSet;
+  toFail: ConditionSet;
+  hasToFail = false;
+  hasToComplete = false;
   // Unconditional substitutions (e.g. "<trade>" → "stock up on medical goods").
   substitutions = new Map<string, string>();
-  // The conversation the mission offers (by name) — e.g. "intro mission".
+  // The conversation the mission offers — by name (a stock conversation) or
+  // inline in the mission node (MissionAction.cpp:94-97).
   onOfferConversation: string | null = null;
-  // The on-accept action (log entries + condition assignments), applied when
-  // the player accepts.
+  onOfferConversationNode: DataNode | null = null;
+  // The on-complete conversation, same two forms.
+  onCompleteConversation: string | null = null;
+  onCompleteConversationNode: DataNode | null = null;
+  // The on-visit dialog: inline text, or a phrase name the game has no phrase
+  // loader for (docs/LIMITS.md) — the phrase form is carried, never shown.
+  onVisitText: string | null = null;
+  onVisitPhrase: string | null = null;
+  // The actions each trigger runs.
   onAccept: GameAction;
+  onComplete: GameAction;
+  onDecline: GameAction | null = null;
+  onFail: GameAction | null = null;
+  // The deadline: a fixed date (`deadline <day> <month> <year>`, resolved at
+  // parse) or a relative one (`deadline [base] [multiplier]`, resolved when
+  // the mission is instantiated — the reference resolves it at Instantiate
+  // from the player's date plus multiplier × jumps, Mission.cpp:1639-1640).
+  deadline: GameDate | null = null;
+  deadlineBase = 0;
+  deadlineMultiplier = 0;
+  // The failed flag (Mission.h:253): set by a passed deadline (CheckDeadline)
+  // or a fail action; the ": failed" condition is written when the mission is
+  // next processed (PlayerInfo.failMission).
+  failed = false;
+  // The completed flag — set by PlayerInfo.completeMission.
+  completed = false;
 
   constructor(conditions: ConditionsStore) {
     this.toOffer = emptyConditionSet(conditions);
     this.toAccept = emptyConditionSet(conditions);
+    this.toComplete = emptyConditionSet(conditions);
+    this.toFail = emptyConditionSet(conditions);
     this.onAccept = new GameAction(conditions);
+    this.onComplete = new GameAction(conditions);
   }
 
   get title(): string {
     return this.displayName || this.name;
   }
 
-  // Whether the mission may be offered right now (the reference: IsAtLocation +
-  // CanOffer + CanAccept). For this milestone the player is always "landed" at
-  // the source, so only the conditions are checked.
+  // Whether the mission may be offered at the given planet right now — the
+  // reference's CanOffer (Mission.cpp:999), minus the in-flight locations.
+  canOfferAt(planet: string, player: { conditions: ConditionsStore }): boolean {
+    if (this.failed) return false;
+    if (this.source && this.source !== planet) return false;
+    if (!this.toOffer.test()) return false;
+    if (this.hasToFail && this.toFail.test()) return false;
+    // The repeat cap: ": offered" counts the offers that ended in accept or
+    // decline (Mission.cpp:1319-1330), so a unique mission (repeat 1, the
+    // default) is offered at most once per pilot — ever.
+    if (this.repeatCount > 0 && player.conditions.get(`${this.name}: offered`) >= this.repeatCount) return false;
+    return true;
+  }
+
+  // Whether the player may accept the mission right now — the reference's
+  // CanAccept (Mission.cpp:1055), minus HasSpace (cargo/bunks not modeled).
+  canAccept(player: { conditions: ConditionsStore }): boolean {
+    return this.toAccept.test();
+  }
+
+  // Whether the mission is complete when landed on the given planet — the
+  // reference's CanComplete (Mission.cpp:1093), minus waypoints/stopovers/
+  // NPCs/timers (none of which this model has).
+  canCompleteAt(planet: string, player: { conditions: ConditionsStore }): boolean {
+    if (this.failed) return false;
+    if (this.destination && this.destination !== planet) return false;
+    if (this.hasToComplete && !this.toComplete.test()) return false;
+    return true;
+  }
+
+  // Whether the mission has failed — the reference's IsFailed (Mission.cpp:1153),
+  // minus the NPC objectives.
+  isFailedNow(player: { conditions: ConditionsStore }): boolean {
+    if (this.failed) return true;
+    return this.hasToFail && this.toFail.test();
+  }
+
+  // The offerable-but-unacceptable message, with the reference's "<conditions>"
+  // substitution filled (Mission.cpp:1216: "meet" / "do not meet"). The
+  // "<capacity>" substitution needs the cargo/bunks model and stays unresolved
+  // (docs/LIMITS.md). The caller layers the mission's other substitutions.
+  blockedText(player: { conditions: ConditionsStore }): string {
+    if (!this.blocked) return '';
+    return this.blocked.replace('<conditions>', this.canAccept(player) ? 'meet' : 'do not meet');
+  }
+
+  // Whether this mission's deadline is relative and not yet resolved — the
+  // caller resolves it (PlayerInfo.acceptMission / the offer step) once the
+  // jump count from source to destination is known.
+  needsDeadlineResolution(): boolean {
+    return this.deadline === null && (this.deadlineBase !== 0 || this.deadlineMultiplier !== 0);
+  }
+
+  // Resolve a relative deadline: today + base + multiplier × jumps
+  // (Mission.cpp:1639-1640). A no-op when the deadline is fixed, already
+  // resolved, or the inputs are missing.
+  resolveRelativeDeadline(today: GameDate | null, jumps: number | null): void {
+    if (this.deadline || !today || jumps === null) return;
+    if (this.deadlineBase === 0 && this.deadlineMultiplier === 0) return;
+    const resolved = new GameDate(today.day, today.month, today.year);
+    resolved.advance(this.deadlineBase + this.deadlineMultiplier * jumps);
+    this.deadline = resolved;
+  }
+
+  // Whether the resolved deadline is before the given date — the reference's
+  // CheckDeadline (Mission.cpp:956): marks the mission failed, once.
+  checkDeadlinePassed(today: GameDate | null): boolean {
+    if (this.failed || !this.deadline || !today) return false;
+    if (this.deadline.daysSinceEpoch() < today.daysSinceEpoch()) {
+      this.failed = true;
+      return true;
+    }
+    return false;
+  }
+
+  // Whether the mission may be offered right now at the player's planet —
+  // the milestone-1 shape (toOffer + toAccept), kept for the tests that
+  // predate the location-aware predicates.
   isOfferable(): boolean {
     return this.toOffer.test() && this.toAccept.test();
   }
@@ -62,7 +210,10 @@ function emptyConditionSet(conditions: ConditionsStore): ConditionSet {
   return set;
 }
 
-// Parse a `mission "<name>"` node from the intro missions file.
+// Parse a `mission "<name>"` node. The keys covered are the ones the intro
+// missions file uses plus the grammar's core (Mission.cpp:146-421); the keys
+// this model does not carry (npc, waypoint, stopover, timer, clearance, ...)
+// warn through onWarn — the audit's drift detector.
 export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn?: (message: string) => void): Mission {
   const mission = new Mission(conditions);
   mission.name = node.getSize() >= 2 ? node.token(1) : 'Unidentified Mission';
@@ -77,18 +228,62 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.description = child.token(1);
     } else if (key === 'landing') {
       mission.landing = true;
+      mission.location = 'landing';
+    } else if (key === 'shipyard') {
+      mission.location = 'shipyard';
+    } else if (key === 'job') {
+      // `job` and `job board` both land here (the second token is `board`).
+      mission.location = 'job';
+    } else if (key === 'invisible') {
+      mission.invisible = true;
+    } else if (key === 'priority') {
+      mission.priority = true;
+    } else if (key === 'non-blocking') {
+      mission.nonBlocking = true;
+    } else if (key === 'minor') {
+      mission.minor = true;
+    } else if (key === 'offer' && hasValue && child.token(1) === 'precedence' && child.getSize() >= 3) {
+      mission.offerPrecedence = child.value(2);
+    } else if (key === 'autosave') {
+      mission.autosave = true;
+    } else if (key === 'blocked' && hasValue) {
+      mission.blocked = child.token(1);
     } else if (key === 'passengers' && hasValue) {
       mission.passengers = child.value(1);
-    } else if (key === 'payment' && hasValue) {
-      mission.paymentApparent = child.value(1);
+    } else if (key === 'cargo' && child.getSize() >= 3) {
+      mission.cargoName = child.token(1);
+      mission.cargoSize = child.value(2);
+    } else if (key === 'apparent' && child.tokenOr(1) === 'payment' && child.getSize() >= 3) {
+      mission.paymentApparent = child.value(2);
+    } else if (key === 'repeat') {
+      // `repeat` bare: unlimited (0). `repeat n`: offered while < n (:265).
+      mission.repeatCount = child.getSize() >= 2 ? child.value(1) : 0;
     } else if (key === 'source' && hasValue) {
       mission.source = child.token(1);
     } else if (key === 'destination' && hasValue) {
       mission.destination = child.token(1);
+    } else if (key === 'deadline') {
+      // Fixed: `deadline <day> <month> <year>` (Mission.cpp:180-181).
+      // Relative: base/multiplier accumulators (:182-190) — a bare `deadline`
+      // is multiplier += 2.
+      if (child.getSize() >= 4) {
+        mission.deadline = new GameDate(child.value(1), child.value(2), child.value(3));
+      } else if (child.getSize() === 1) {
+        mission.deadlineMultiplier += 2;
+      } else if (child.getSize() >= 2) {
+        mission.deadlineBase += child.value(1);
+      }
+      if (child.getSize() >= 3) mission.deadlineMultiplier += child.value(2);
     } else if (key === 'to' && hasValue && child.token(1) === 'offer') {
       mission.toOffer = parseConditionSet(child, conditions, onWarn);
     } else if (key === 'to' && hasValue && child.token(1) === 'accept') {
       mission.toAccept = parseConditionSet(child, conditions, onWarn);
+    } else if (key === 'to' && hasValue && child.token(1) === 'complete') {
+      mission.toComplete = parseConditionSet(child, conditions, onWarn);
+      mission.hasToComplete = true;
+    } else if (key === 'to' && hasValue && child.token(1) === 'fail') {
+      mission.toFail = parseConditionSet(child, conditions, onWarn);
+      mission.hasToFail = true;
     } else if (key === 'substitutions' && child.hasChildren()) {
       for (const grand of child.children) {
         if (grand.getSize() >= 2) mission.substitutions.set(grand.token(0), grand.token(1));
@@ -96,24 +291,38 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'offer') {
       for (const grand of child.children) {
-        if (grand.tokenOr(0) === 'conversation' && grand.getSize() >= 2) {
-          mission.onOfferConversation = grand.token(1);
-        }
+        if (grand.tokenOr(0) !== 'conversation') continue;
+        if (grand.getSize() >= 2) mission.onOfferConversation = grand.token(1);
+        else if (grand.hasChildren()) mission.onOfferConversationNode = grand;
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'accept') {
       mission.onAccept = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'decline') {
+      mission.onDecline = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'fail') {
+      mission.onFail = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'complete') {
-      // The complete action's payment is the apparent payment the
-      // conversation's "<payment>" substitution fills from (Mission.cpp:1670).
+      mission.onComplete = GameAction.parse(child, conditions, onWarn);
       for (const grand of child.children) {
-        if (grand.tokenOr(0) === 'payment' && grand.getSize() >= 2) {
-          mission.paymentApparent = grand.value(1);
+        if (grand.tokenOr(0) !== 'conversation') continue;
+        if (grand.getSize() >= 2) mission.onCompleteConversation = grand.token(1);
+        else if (grand.hasChildren()) mission.onCompleteConversationNode = grand;
+      }
+    } else if (key === 'on' && hasValue && child.token(1) === 'visit') {
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) !== 'dialog') continue;
+        if (grand.tokenOr(1) === 'phrase' && grand.getSize() >= 3) {
+          mission.onVisitPhrase = grand.token(2);
+          onWarn?.(`mission "${mission.name}": on-visit dialog phrase "${mission.onVisitPhrase}" has no phrase loader — not shown`);
+        } else if (grand.getSize() >= 2) {
+          mission.onVisitText = grand.tokens.slice(1).join('\n\t');
         }
       }
     } else {
-      // Unrecognized keys warn instead of dropping silently — deadline,
-      // waypoint, npc, timers, "on complete" are Milestone 2+, and a pin bump
-      // adding mission keys should show up here (the audit's drift detector).
+      // Unrecognized keys warn instead of dropping silently — npc, waypoint,
+      // stopover, timer, clearance and the rest are Milestone 3+, and a pin
+      // bump adding mission keys should show up here (the audit's drift
+      // detector).
       const extra = child.getSize() >= 2 ? ` "${child.tokenOr(1)}"` : '';
       onWarn?.(`mission "${mission.name}": unrecognized key "${key}"${extra}`);
     }

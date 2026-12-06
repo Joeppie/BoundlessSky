@@ -833,6 +833,47 @@ button { font-family: inherit; }
   padding: clamp(1rem, 2.5vw, 2rem);
 }
 
+/* The info dialog (src/ui/DialogScreen.ts) — the reference's DialogPanel::Info:
+   one centered panel, the text over one [ ok ] button. */
+.dialog-screen {
+  display: grid;
+  place-items: center;
+  padding: clamp(1rem, 2.5vw, 2rem);
+}
+
+.dialog-inner {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.75rem;
+  width: min(720px, 100%);
+  max-height: 100%;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.35), 0 20px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05);
+  backdrop-filter: blur(8px);
+  padding: clamp(1rem, 2.5vw, 1.6rem);
+  overflow-y: auto;
+}
+
+.dialog-title {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.95rem;
+}
+
+.dialog-body p {
+  margin: 0 0 0.75rem;
+  line-height: 1.55;
+}
+
+.dialog-ok {
+  justify-self: end;
+  margin: 0;
+}
+
 .conversation-inner {
   display: grid;
   grid-template-columns: minmax(240px, 0.9fr) 1.15fr;

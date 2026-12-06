@@ -1,0 +1,546 @@
+// The starter quest line, headless — the structure that makes the mission
+// lifecycle testable beyond e2e.
+//
+// Every test here runs the same pieces the app runs, with no DOM and no
+// network: the reference's real `intro missions.txt` (parsed with the game's
+// parser), the game's mission model (Mission/MissionPool), and the game's
+// PlayerInfo lifecycle (accept → land → complete/fail/visit). The whole
+// New Boston line — Intro [0] → [1] → [2] → [3] in both the Transport and
+// the Freighter tier — is walked end to end against the data file, exactly
+// the way the e2e walks it through the UI, but at the class-behavior level
+// (state, fields, conditions), per the repo's test convention.
+//
+// The reference has no unit tests of its own for Mission (its coverage is
+// integration scenarios over the condition machinery — see docs/PARITY.md);
+// these tests are the mirror of that integration layer, data-oracle'd like
+// the reference's tests are.
+
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { parseData } from '../data/DataParser.ts';
+import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
+import { Mission, parseMission } from './Mission.ts';
+import { pickMissionOffer, sortMissionOffers } from './MissionPool.ts';
+import { ConditionsStore } from './ConditionsStore.ts';
+import { PlayerInfo } from './PlayerInfo.ts';
+import { PilotProfile } from './PilotProfile.ts';
+import { StartConditions } from './StartConditions.ts';
+import { parseShip } from './Ship.ts';
+
+const INTRO_FILE = 'endless-sky/data/human/intro missions.txt';
+const SHIPS_FILE = 'endless-sky/data/human/ships.txt';
+const STARTS_FILE = 'endless-sky/data/starts.txt';
+
+function introRoot() {
+  return parseData(readFileSync(INTRO_FILE, 'utf8'));
+}
+
+// The real default start (starts.txt): date 16 11 3013, system Rutilicus,
+// planet New Boston, and the "start: default" condition the line gates on.
+function defaultScenario(): StartConditions {
+  const root = parseData(readFileSync(STARTS_FILE, 'utf8'));
+  const node = root.children.find(n => n.tokens[0] === 'start' && n.tokens[1] === 'default');
+  if (!node) throw new Error('default scenario not found');
+  const conditions = new ConditionsStore();
+  const start = StartConditions.load(node, new ConditionsStore(), conditions);
+  start.setState();
+  return start;
+}
+
+function shipModel(name: string) {
+  const root = parseData(readFileSync(SHIPS_FILE, 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(1) === name);
+  if (!node) throw new Error(`ship "${name}" not found`);
+  return parseShip(node);
+}
+
+// A fresh default-start pilot, placed like the app places one: named, dated
+// (the reference advances the date when it places the player) and at New
+// Boston. No ship yet — the shipyard is the next step of the start flow.
+function freshPilot(): PlayerInfo {
+  const player = new PlayerInfo();
+  player.new(defaultScenario(), new PilotProfile());
+  player.setName('Elena', 'Voss');
+  player.advanceDate();
+  return player;
+}
+
+function poolFor(player: PlayerInfo): MissionPool {
+  return parseIntroMissionPool(introRoot(), player.conditions);
+}
+
+// The credit total a full transport-line walk pays out: Intro [0] 10000 +
+// [1] 40000 + [2] 20000 + [3] 30000 (intro missions.txt:602, 638, 670, 695).
+const TRANSPORT_PAYMENTS = 10000 + 40000 + 20000 + 30000;
+
+describe('The mission pool (intro missions.txt)', () => {
+  it('parses every mission and indexes every conversation', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    expect(pool.missions.length).toBeGreaterThan(40);
+    // The conversations the line's offers and completions name.
+    for (const name of ['intro mission', 'mission intro end', 'end of intro missions', 'intro ingot', 'mining intro']) {
+      expect(pool.conversationNodes.has(name), `conversation "${name}"`).toBe(true);
+    }
+    // Every mission of the line is present — nothing is hardcoded to a name.
+    for (const name of [
+      'Intro [0]', 'Intro [0 Fighter]', 'Intro [0 Drone]', 'Intro [0 Jackal]',
+      'Intro [1 Transport]', 'Intro [2 Transport]', 'Intro [3 Transport]',
+      'Intro [1 Freighter]', 'Intro [2 Freighter]', 'Intro [3 Freighter]',
+      'Intro [1 Interceptor]', 'Intro [2 Interceptor]', 'Intro [2.1 Interceptor]', 'Intro [3 Interceptor]',
+      'Midgard Intro [0]', 'Mainsail Intro [0]', 'Delve Intro [0]',
+    ]) {
+      expect(pool.missions.some(m => m.name === name), `mission "${name}"`).toBe(true);
+    }
+  });
+
+  it('parses Intro [0] the way the reference defines it', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    expect(intro.source).toBe('New Boston');
+    expect(intro.destination).toBe('New Greenland');
+    expect(intro.passengers).toBe(1);
+    expect(intro.landing).toBe(true);
+    expect(intro.location).toBe('landing');
+    expect(intro.onOfferConversation).toBe('intro mission');
+    expect(intro.onComplete.payment).toBe(10000);
+    expect(intro.onCompleteConversation).toBe('mission intro end');
+    // The on-accept logs: the plain one and the Minor People special.
+    expect(intro.onAccept.logEntries.length).toBe(1);
+    expect(intro.onAccept.specialLogEntries.get('Minor People')?.has('James')).toBe(true);
+  });
+
+  it('parses the tier missions: priority, blocked text, cargo and deadlines', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    const byName = (name: string) => pool.missions.find(m => m.name === name)!;
+
+    const transport = byName('Intro [1 Transport]');
+    expect(transport.priority).toBe(true);
+    expect(transport.blocked).toContain('<capacity>');
+    // Its offer conversation is inline in the mission node, not a stock one.
+    expect(transport.onOfferConversation).toBeNull();
+    expect(transport.onOfferConversationNode).not.toBeNull();
+
+    const freighter = byName('Intro [2 Freighter]');
+    expect(freighter.cargoName).toBe('raw eel');
+    expect(freighter.cargoSize).toBe(34);
+    // The bare `deadline`: multiplier 2, no base (Mission.cpp:182-190).
+    expect(freighter.deadlineBase).toBe(0);
+    expect(freighter.deadlineMultiplier).toBe(2);
+    expect(freighter.deadline).toBeNull();
+
+    // The invalid-start guards are shipyard-location and invisible — the
+    // planet menu's offer step (location-filtered) never picks them.
+    const fighterGuard = byName('Intro [0 Fighter]');
+    expect(fighterGuard.location).toBe('shipyard');
+    expect(fighterGuard.invisible).toBe(true);
+  });
+
+  it('warns about the keys the model does not carry (the drift detector)', () => {
+    const player = freshPilot();
+    const warnings: string[] = [];
+    parseIntroMissionPool(introRoot(), player.conditions, (m) => warnings.push(m));
+    // The interceptor tier's escort NPCs, the Delve line's map marks.
+    expect(warnings.some(w => w.includes('Intro [1 Interceptor]') && w.includes('npc'))).toBe(true);
+    expect(warnings.some(w => w.includes('mark'))).toBe(true);
+  });
+
+  it('resolves the file-level substitutions for the running start', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    // The top-level `substitutions` node (intro missions.txt:2244-2250): the
+    // finale's "<intro end suit>" — the default start's variant is the
+    // textile-worker one, and it overrides the unconditional empty variant.
+    expect(pool.substitutions.get('<intro end suit>')).toContain('lifelong textile worker');
+  });
+});
+
+describe('Offer gating (CanOffer / CanAccept / the repeat cap)', () => {
+  it('offers Intro [0] to a fresh pilot only once it can be accepted', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+
+    // No ship: offerable (start: default, at New Boston) but not acceptable
+    // ("total ships" > "ships: Fighter" + "ships: Drone" → 0 > 0 false), and
+    // the mission carries no blocked message — the reference stays silent
+    // (Mission.cpp:1187-1189).
+    expect(intro.canOfferAt('New Boston', player)).toBe(true);
+    expect(intro.canAccept(player)).toBe(false);
+    expect(intro.blockedText(player)).toBe('');
+    const pick = pickMissionOffer(pool, 'New Boston', player);
+    expect(pick?.mission.name).toBe('Intro [0]');
+    expect(pick?.blocked).toBe(true);
+
+    // A ship that is not a Fighter or a Drone opens the acceptance.
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    expect(intro.canAccept(player)).toBe(true);
+    const ok = pickMissionOffer(pool, 'New Boston', player);
+    expect(ok?.mission.name).toBe('Intro [0]');
+    expect(ok?.blocked).toBe(false);
+  });
+
+  it('a Fighter-only fleet cannot accept Intro [0]', () => {
+    const player = freshPilot();
+    const pool = poolFor(player);
+    player.grantShip(shipModel('Barb'), 'Fighter One');
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    // 1 total ship > 1 Fighter + 0 Drone → false.
+    expect(intro.canOfferAt('New Boston', player)).toBe(true);
+    expect(intro.canAccept(player)).toBe(false);
+  });
+
+  it('the offer never leaves the source planet', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    expect(intro.canOfferAt('New Greenland', player)).toBe(false);
+    expect(pickMissionOffer(pool, 'New Greenland', player)).toBeNull();
+  });
+
+  it('accepting or declining closes the mission for good (the repeat cap)', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+
+    player.acceptMission(intro);
+    // Mission.cpp:1319-1320: ++offered, ++active.
+    expect(player.conditions.get('Intro [0]: offered')).toBe(1);
+    expect(player.conditions.get('Intro [0]: active')).toBe(1);
+    // The cap: ": offered" >= repeat (1, the unique default) → never again.
+    expect(intro.canOfferAt('New Boston', player)).toBe(false);
+
+    // A declined mission writes the same ": offered" (Mission.cpp:1329-1330)
+    // and is closed the same way.
+    const player2 = freshPilot();
+    player2.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool2 = poolFor(player2);
+    const intro2 = pool2.missions.find(m => m.name === 'Intro [0]')!;
+    player2.declineMission(intro2);
+    expect(player2.conditions.get('Intro [0]: offered')).toBe(1);
+    expect(player2.conditions.get('Intro [0]: declined')).toBe(1);
+    expect(intro2.canOfferAt('New Boston', player2)).toBe(false);
+  });
+
+  it('a deferred mission writes no condition and stays offerable', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    // DEFER (PlayerInfo.cpp:2835-2839): Do(DEFER) runs the on-defer action
+    // and writes nothing — the mission is offered again at the next landing.
+    expect(intro.canOfferAt('New Boston', player)).toBe(true);
+    expect(player.conditions.get('Intro [0]: offered')).toBe(0);
+  });
+
+  it('the tier missions exclude each other through ": offered"', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    player.conditions.add('Intro [0]: done', 1);
+    const pool = poolFor(player);
+    const byName = (name: string) => pool.missions.find(m => m.name === name)!;
+
+    // The Transport tier opens: [0] done + a Transport ship, siblings unoffered.
+    expect(byName('Intro [1 Transport]').canOfferAt('New Greenland', player)).toBe(true);
+    expect(byName('Intro [1 Freighter]').canOfferAt('New Greenland', player)).toBe(false);
+
+    // Once the Freighter sibling has been offered (accepted or declined),
+    // the Transport tier closes — and so does the Interceptor's.
+    player.conditions.add('Intro [1 Freighter]: offered', 1);
+    expect(byName('Intro [1 Transport]').canOfferAt('New Greenland', player)).toBe(false);
+    expect(byName('Intro [1 Interceptor]').canOfferAt('New Greenland', player)).toBe(false);
+  });
+
+  it('sorts offers the way SortMissions does: precedence, then the priority filter', () => {
+    const store = new ConditionsStore();
+    const mk = (name: string, priority: boolean, nonBlocking = false): Mission => {
+      const m = new Mission(store);
+      m.name = name;
+      m.priority = priority;
+      m.nonBlocking = nonBlocking;
+      return m;
+    };
+    // Alphabetical (the data's map order), stable by descending precedence.
+    const plain = sortMissionOffers([mk('B', false), mk('A', false), mk('C', false)]);
+    expect(plain.map(m => m.name)).toEqual(['A', 'B', 'C']);
+    // Any priority mission present: only priority + non-blocking survive
+    // (PlayerInfo.cpp:120-160). The sort itself is by offer precedence (all
+    // zero here → the alphabetical order stands); priority only filters.
+    const filtered = sortMissionOffers([mk('B', false), mk('P', true), mk('N', false, true)]);
+    expect(filtered.map(m => m.name)).toEqual(['N', 'P']);
+  });
+});
+
+describe('The transport line, headless (New Boston → Hestia)', () => {
+  // The full walk: offer → accept → land → complete at each hop, the credit
+  // payments, the condition assignments and the on-complete conversations.
+  it('walks Intro [0] → [1] → [2] → [3] to the end of the intro missions', () => {
+    const player = freshPilot();
+    // The start flow buys a ship before the first offer; Arrow (Transport)
+    // opens Intro [0]'s acceptance and the Transport tier after it.
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool = poolFor(player);
+    const creditsBefore = player.account.credits;
+
+    // --- Intro [0]: New Boston → New Greenland ---------------------------
+    let pick = pickMissionOffer(pool, 'New Boston', player);
+    expect(pick?.mission.name).toBe('Intro [0]');
+    player.acceptMission(pick!.mission);
+    expect(player.conditions.get('Intro [0]: active')).toBe(1);
+    // The on-accept log entries landed in the logbook.
+    expect(player.logbook.length).toBe(1);
+    expect(player.specialLogs.get('Minor People')?.has('James')).toBe(true);
+
+    // Landing anywhere else completes nothing.
+    expect(player.checkLanded('Heartland')).toEqual([]);
+    // Landing on the destination completes it: −active, +done, the payment,
+    // the on-complete conversation.
+    let events = player.checkLanded('New Greenland');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('completed');
+    if (events[0].kind !== 'completed') throw new Error('unreachable');
+    expect(events[0].mission.name).toBe('Intro [0]');
+    expect(events[0].conversationName).toBe('mission intro end');
+    expect(pool.conversationNodes.has('mission intro end')).toBe(true);
+    expect(player.conditions.get('Intro [0]: active')).toBe(0);
+    expect(player.conditions.get('Intro [0]: done')).toBe(1);
+    expect(player.account.credits).toBe(creditsBefore + 10000);
+    expect(player.acceptedMissions).toEqual([]);
+
+    // --- Intro [1 Transport]: New Greenland → New China ------------------
+    pick = pickMissionOffer(pool, 'New Greenland', player);
+    expect(pick?.mission.name).toBe('Intro [1 Transport]');
+    player.acceptMission(pick!.mission);
+    events = player.checkLanded('New China');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 40000);
+
+    // --- Intro [2 Transport]: New China → Earth --------------------------
+    pick = pickMissionOffer(pool, 'New China', player);
+    expect(pick?.mission.name).toBe('Intro [2 Transport]');
+    player.acceptMission(pick!.mission);
+    events = player.checkLanded('Earth');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 40000 + 20000);
+
+    // --- Intro [3 Transport]: Earth → Hestia -----------------------------
+    pick = pickMissionOffer(pool, 'Earth', player);
+    expect(pick?.mission.name).toBe('Intro [3 Transport]');
+    player.acceptMission(pick!.mission);
+    events = player.checkLanded('Hestia');
+    expect(events[0].kind).toBe('completed');
+    if (events[0].kind !== 'completed') throw new Error('unreachable');
+    expect(events[0].conversationName).toBe('end of intro missions');
+    expect(player.account.credits).toBe(creditsBefore + TRANSPORT_PAYMENTS);
+    // The finale's logs: the plain one and James's retirement entry.
+    const james = player.specialLogs.get('Minor People')?.get('James');
+    expect(james?.paragraphs.join(' ')).toContain('Hestia');
+
+    // --- The line is closed ----------------------------------------------
+    // Every step's ": offered" is at the cap: nothing re-offers, at any
+    // planet of the line (the repeat cap, Mission.cpp:1029).
+    for (const planet of ['New Boston', 'New Greenland', 'New China', 'Earth', 'Hestia']) {
+      expect(pickMissionOffer(pool, planet, player), planet).toBeNull();
+    }
+    const done = ['Intro [0]', 'Intro [1 Transport]', 'Intro [2 Transport]', 'Intro [3 Transport]']
+      .every(name => player.conditions.get(`${name}: done`) === 1);
+    expect(done).toBe(true);
+  });
+
+  it('the freighter tier opens for a freighter pilot and pays its own sums', () => {
+    const player = freshPilot();
+    // Clipper (Light Freighter): opens Intro [0]'s acceptance, then the
+    // Freighter tier — and only it (no Transport, no warship).
+    player.grantShip(shipModel('Clipper'), 'Hold');
+    const pool = poolFor(player);
+    const creditsBefore = player.account.credits;
+
+    let pick = pickMissionOffer(pool, 'New Boston', player);
+    expect(pick?.mission.name).toBe('Intro [0]');
+    player.acceptMission(pick!.mission);
+    player.checkLanded('New Greenland');
+
+    pick = pickMissionOffer(pool, 'New Greenland', player);
+    expect(pick?.mission.name).toBe('Intro [1 Freighter]');
+    player.acceptMission(pick!.mission);
+    // The cargo substitutions the offer text fills from.
+    const mission = pick!.mission;
+    expect(mission.cargoName).toBe('vaccines');
+    expect(mission.cargoSize).toBe(48);
+    const events = player.checkLanded('Heartland');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 30000);
+
+    // Intro [2 Freighter] at Heartland carries the rush-delivery deadline.
+    pick = pickMissionOffer(pool, 'Heartland', player);
+    expect(pick?.mission.name).toBe('Intro [2 Freighter]');
+  });
+});
+
+describe('Deadlines (Intro [2 Freighter])', () => {
+  // The reference resolves a relative deadline at instantiation/accept from
+  // the jump count (Mission.cpp:1639-1640) and fails the mission when the
+  // date crosses it (CheckDeadline, Mission.cpp:956). The jump count comes
+  // from the star map in the app; here it is passed directly.
+  function freighterPilot(): { player: PlayerInfo; pool: MissionPool; mission: Mission } {
+    const player = freshPilot();
+    player.grantShip(shipModel('Clipper'), 'Hold');
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    player.acceptMission(intro);
+    player.checkLanded('New Greenland');
+    const pick = pickMissionOffer(pool, 'New Greenland', player);
+    expect(pick?.mission.name).toBe('Intro [1 Freighter]');
+    player.acceptMission(pick!.mission);
+    player.checkLanded('Heartland');
+    const rush = pickMissionOffer(pool, 'Heartland', player);
+    expect(rush?.mission.name).toBe('Intro [2 Freighter]');
+    return { player, pool, mission: rush!.mission };
+  }
+
+  it('resolves the bare deadline from the jump count at accept', () => {
+    const { player, mission } = freighterPilot();
+    const today = player.date!;
+    // acceptMission resolves it: today + base + multiplier × jumps.
+    player.acceptMission(mission, 3);
+    expect(mission.deadline).not.toBeNull();
+    // The deadline is six days out (multiplier 2 × 3 jumps).
+    const days = mission.deadline!.daysSinceEpoch() - today.daysSinceEpoch();
+    expect(days).toBe(6);
+  });
+
+  it('stays unresolved when the jump count is unknown', () => {
+    const { player, mission } = freighterPilot();
+    player.acceptMission(mission, null);
+    expect(mission.deadline).toBeNull();
+    // And a null deadline never fails.
+    player.advanceDate(365);
+    expect(player.checkDeadlines()).toEqual([]);
+    const events = player.checkLanded('Ingot');
+    expect(events[0].kind).toBe('completed');
+  });
+
+  it('fails the mission when the date crosses the deadline', () => {
+    const { player, mission } = freighterPilot();
+    player.acceptMission(mission, 3); // six days out
+    player.advanceDate(5);
+    expect(player.checkDeadlines()).toEqual([]); // not yet
+    player.advanceDate(2); // day 7 > 6
+    const expired = player.checkDeadlines();
+    expect(expired.map(m => m.name)).toEqual(['Intro [2 Freighter]']);
+    expect(mission.failed).toBe(true);
+    // The flag alone writes nothing — the next landing fails it properly
+    // (the reference removes failed missions in StepMissions, not AdvanceDate).
+    expect(player.conditions.get('Intro [2 Freighter]: failed')).toBe(0);
+    const events = player.checkLanded('Ingot');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('failed');
+    expect(player.conditions.get('Intro [2 Freighter]: active')).toBe(0);
+    expect(player.conditions.get('Intro [2 Freighter]: failed')).toBe(1);
+    expect(player.acceptedMissions).toEqual([]);
+  });
+
+  it('completes in time when the deadline is met', () => {
+    const { player, mission } = freighterPilot();
+    player.acceptMission(mission, 3); // six days out
+    player.advanceDate(4);
+    const events = player.checkLanded('Ingot');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBeGreaterThan(0);
+  });
+});
+
+describe('Visit dialogs and to-fail (synthetic missions over the real parser)', () => {
+  // The intro line has no `to complete` and no reachable visit dialog (its
+  // completion is landing-based), so the visit/fail mechanisms are exercised
+  // over synthetic mission nodes — parsed with the same parser, walked with
+  // the same lifecycle.
+  function syntheticPlayer(): PlayerInfo {
+    return freshPilot();
+  }
+
+  it('a mission with an unsatisfiable to-complete visits instead of completing', () => {
+    const player = syntheticPlayer();
+    const root = parseData(`
+mission "Test Visit"
+	source "A"
+	destination "B"
+	to complete
+		never
+	on visit
+		dialog \`You've reached <destination>, but not quite yet.\`
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    expect(mission.hasToComplete).toBe(true);
+    expect(mission.onVisitText).toContain('not quite yet');
+
+    player.acceptMission(mission);
+    expect(mission.canCompleteAt('B', player)).toBe(false);
+    // Landing elsewhere: nothing.
+    expect(player.checkLanded('C')).toEqual([]);
+    // Landing on the destination: the visit dialog, no completion.
+    const events = player.checkLanded('B');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('visited');
+    if (events[0].kind !== 'visited') throw new Error('unreachable');
+    expect(events[0].text).toContain('not quite yet');
+    expect(player.conditions.get('Test Visit: done')).toBe(0);
+    expect(player.conditions.get('Test Visit: active')).toBe(1);
+  });
+
+  it('a to-fail condition fails the mission at the next landing', () => {
+    const player = syntheticPlayer();
+    const root = parseData(`
+mission "Test Fail"
+	source "A"
+	destination "B"
+	to fail
+		has "test: failed"
+	on fail
+		log "The test mission failed."
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    expect(mission.hasToFail).toBe(true);
+
+    // toFail untested: the mission is offerable.
+    expect(mission.canOfferAt('A', player)).toBe(true);
+    // toFail tested: the offer closes (Mission.cpp:1026-1027).
+    player.conditions.add('test: failed', 1);
+    expect(mission.canOfferAt('A', player)).toBe(false);
+    // Back to untested, then the accepted-mission path: the condition fails
+    // it at the next landing.
+    player.conditions.add('test: failed', -1);
+    player.acceptMission(mission);
+    player.conditions.add('test: failed', 1);
+    const events = player.checkLanded('B');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('failed');
+    expect(player.conditions.get('Test Fail: failed')).toBe(1);
+    expect(player.conditions.get('Test Fail: active')).toBe(0);
+    // The on-fail action's log.
+    expect(player.logbook.some(e => e.paragraphs.join(' ').includes('test mission failed'))).toBe(true);
+  });
+
+  it('the blocked message carries the reference\'s <conditions> substitution', () => {
+    const player = syntheticPlayer();
+    const root = parseData(`
+mission "Test Blocked"
+	blocked \`You need <capacity> and you <conditions> the terms, <first>.\`
+	to accept
+		never
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    // Mission.cpp:1216: "meet" / "do not meet" from toAccept.Test().
+    // <capacity> needs the cargo/bunks model and stays unresolved
+    // (docs/LIMITS.md); <first> is layered by the caller (Game.missionText).
+    expect(mission.blockedText(player)).toBe('You need <capacity> and you do not meet the terms, <first>.');
+    expect(mission.canAccept(player)).toBe(false);
+  });
+});

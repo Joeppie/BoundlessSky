@@ -57,4 +57,20 @@ describe('GameAction', () => {
     expect(plain).toContain('Line one.');
     expect(store.has('start: default')).toBe(true);
   });
+
+  it('reads the fixed payment of a mission action (on complete: payment)', () => {
+    const store = new ConditionsStore();
+    const warnings: string[] = [];
+    const action = parseAction('payment 10000', store, warnings);
+    expect(action.payment).toBe(10000);
+    expect(warnings).toEqual([]);
+    // The payment is an action field, not a condition assignment — the store
+    // stays clean (the reference's GameAction.cpp:182-190 intercepts it too).
+    expect(action.conditions.assignments.length).toBe(0);
+    expect(store.has('payment')).toBe(false);
+    // A payment-carrying action is not empty.
+    expect(action.isEmpty()).toBe(false);
+    // An empty one is.
+    expect(parseAction('', store).isEmpty()).toBe(true);
+  });
 });

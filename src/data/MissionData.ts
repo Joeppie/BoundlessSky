@@ -1,15 +1,23 @@
-// The intro mission — the first quest of a captain.
+// The mission pool — every mission and conversation of the intro quest line,
+// loaded from the reference's `data/human/intro missions.txt`.
 //
-// Milestone-scoped loader for the New Boston start's `intro missions.txt`:
-// the `conversation "intro mission"` that the mission offers and the mission
-// `Intro [0]` that gates it. The file is fetched and parsed once (cached);
-// the mission itself is re-parsed per run so its condition sets bind to the
-// player's live conditions store. Everything else in the file is Milestone 2+.
+// The file holds the starter quest line for every start: the New Boston
+// default line (Intro [0] → [1] → [2] → [3], branched by ship class into the
+// Transport / Freighter / Interceptor tiers), the Midgard, Mainsail and Delve
+// lines, and the invalid-start guards (Intro [0 Fighter/Drone/Jackal]). Each
+// mission gates itself with conditions ("start: X", the previous mission's
+// ": done", sibling exclusions), so the pool is loaded whole and the offer
+// step (src/game/MissionPool.ts) picks from it — nothing is hardcoded to a
+// start or a mission name (the audit's item 1).
+//
+// The file is fetched and parsed once (cached); the missions are re-parsed
+// per run so their condition sets bind to the player's live conditions store.
 
 import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseMission, type Mission } from '../game/Mission';
+import { parseConditionSet, ConditionSet } from '../game/ConditionSet';
 import type { ConditionsStore } from '../game/ConditionsStore';
 
 export const INTRO_MISSION_NAME = 'Intro [0]';
@@ -20,6 +28,20 @@ export interface LoadedIntroMission {
   conversationNode: DataNode | null;
   // The parsed mission for this player.
   mission: Mission;
+}
+
+// The whole intro quest line: every mission of the file plus every named
+// conversation (the missions' on-offer and on-complete conversations are
+// looked up by name — a mission may also carry its conversation inline, which
+// parseMission keeps on the mission itself). The substitutions are the file's
+// top-level `substitutions` node — the text replacements every conversation
+// of the file reads (the reference's GameData text replacements for the file:
+// a variant applies when its conditions test, later matches overriding
+// earlier ones — the finale's "<intro end suit>" among them).
+export interface MissionPool {
+  missions: Mission[];
+  conversationNodes: Map<string, DataNode>;
+  substitutions: Map<string, string>;
 }
 
 const MISSIONS_URL = 'data/human/intro missions.txt';
@@ -42,6 +64,40 @@ export function parseIntroMission(root: DataNode, conditions: ConditionsStore, o
 
   const mission = parseMission(missionNode, conditions, onWarn);
   return { conversationNode, mission };
+}
+
+// Pure parse: the whole pool. Missions keep the file's order; conversations
+// are indexed by name (a duplicate name keeps the first, like the reference's
+// GameData map — a redefinition warns).
+export function parseIntroMissionPool(root: DataNode, conditions: ConditionsStore, onWarn?: (message: string) => void): MissionPool {
+  const missions: Mission[] = [];
+  const conversationNodes = new Map<string, DataNode>();
+  const substitutions = new Map<string, string>();
+  for (const node of root.children) {
+    if (node.tokenOr(0) === 'mission') {
+      missions.push(parseMission(node, conditions, onWarn));
+    } else if (node.tokenOr(0) === 'conversation') {
+      const name = node.tokenOr(1);
+      if (!name) continue;
+      if (conversationNodes.has(name)) onWarn?.(`duplicate conversation "${name}" in intro missions.txt — first definition kept`);
+      else conversationNodes.set(name, node);
+    } else if (node.tokenOr(0) === 'substitutions') {
+      // Variants in document order; a variant with condition children applies
+      // when they test, one without applies always. Later matches override.
+      for (const variant of node.children) {
+        if (variant.getSize() < 2) continue;
+        const key = variant.token(0);
+        const value = variant.token(1);
+        let applies = true;
+        if (variant.hasChildren()) {
+          const set: ConditionSet = parseConditionSet(variant, conditions, onWarn);
+          applies = set.test();
+        }
+        if (applies) substitutions.set(key, value);
+      }
+    }
+  }
+  return { missions, conversationNodes, substitutions };
 }
 
 let missionsPromise: Promise<DataNode> | null = null;
@@ -67,4 +123,15 @@ export async function loadIntroMission(
 ): Promise<LoadedIntroMission> {
   const root = await loadMissionsFile(onWarn);
   return parseIntroMission(root, conditions, onWarn);
+}
+
+// Load the whole pool for the given conditions. As above: the file is shared,
+// the missions freshly parsed per run (their condition sets bind to the live
+// store).
+export async function loadMissionPool(
+  conditions: ConditionsStore,
+  onWarn?: (message: string) => void,
+): Promise<MissionPool> {
+  const root = await loadMissionsFile(onWarn);
+  return parseIntroMissionPool(root, conditions, onWarn);
 }

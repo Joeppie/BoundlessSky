@@ -16,6 +16,7 @@ import type { Date } from '../util/Date.ts';
 import type { Ship } from './Ship.ts';
 import type { Outfit } from './Outfit.ts';
 import type { Mission } from './Mission.ts';
+import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
 
 // The reference's OutfitterPanel::IsLicense / LicenseRoot
@@ -26,6 +27,22 @@ export function licenseRoot(name: string): string | null {
   const suffix = ' License';
   return name.endsWith(suffix) ? name.slice(0, name.length - suffix.length) : null;
 }
+
+// What a completed mission leaves for the caller to display: the on-complete
+// conversation, by name (a stock conversation) or as an inline node.
+export interface MissionCompletion {
+  conversationName: string | null;
+  conversationNode: DataNode | null;
+}
+
+// What the landing's mission step produced, in the order the reference's
+// StepMissions produces it (PlayerInfo.cpp:4890-4968): a mission failed, one
+// completed (with its on-complete conversation), or one merely visited at its
+// destination (its on-visit dialog text).
+export type MissionLandingEvent =
+  | { kind: 'failed'; mission: Mission }
+  | (MissionCompletion & { kind: 'completed'; mission: Mission })
+  | { kind: 'visited'; mission: Mission; text: string };
 
 export interface OwnedOutfit {
   // The outfit name as it appears in the outfit files, e.g. "X1700 Ion
@@ -112,6 +129,14 @@ export class PlayerInfo {
       this.ships.filter(s => s.model.category === category).length);
     this.conditions.providePrefixed('ship model: ', (model) =>
       this.ships.filter(s => s.model.name === model).length);
+    // The reference's derived "days since start" (PlayerInfo.cpp:4016): the
+    // day count over the start date — the invalid-start guards read it
+    // ("days since start" == 0).
+    this.conditions.provideNamed('days since start', () => {
+      if (!this.date) return 0;
+      const startDay = this.startData?.core.getDate()?.daysSinceEpoch() ?? 0;
+      return this.date.daysSinceEpoch() - startDay;
+    });
   }
 
   clear(): void {
@@ -438,9 +463,14 @@ export class PlayerInfo {
   // Accept a mission: apply the on-accept conditions (": offered" +1, ": active"
   // +1) and the on-accept action's logs. Mirrors the reference's Mission::Do
   // (ACCEPT) + MissionCallback(ACCEPT). The mission is tracked as accepted.
-  acceptMission(mission: Mission): void {
+  // `jumps` — when the mission carries a relative deadline, the jump count
+  // from source to destination resolves it (the reference's CacheMissionInformation
+  // at accept, Mission.cpp:1323, 1639-1640); the caller (the app) computes it
+  // from the star map, the tests pass it directly.
+  acceptMission(mission: Mission, jumps: number | null = null): void {
     this.conditions.add(`${mission.name}: offered`, 1);
     this.conditions.add(`${mission.name}: active`, 1);
+    mission.resolveRelativeDeadline(this.date, jumps);
     mission.onAccept.apply(
       (entry) => this.addLogEntry(entry),
       (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
@@ -452,10 +482,110 @@ export class PlayerInfo {
   }
 
   // Decline a mission: apply the on-decline conditions (": offered" +1,
-  // ": declined" +1). Mirrors the reference's Mission::Do(DECLINE).
+  // ": declined" +1) and the on-decline action. Mirrors the reference's
+  // Mission::Do(DECLINE) + MissionCallback(DECLINE).
   declineMission(mission: Mission): void {
     this.conditions.add(`${mission.name}: offered`, 1);
     this.conditions.add(`${mission.name}: declined`, 1);
+    if (mission.onDecline) {
+      mission.onDecline.apply(
+        (entry) => this.addLogEntry(entry),
+        (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
+        this.conditions,
+      );
+    }
+  }
+
+  // Complete a mission: apply the on-complete conditions (": active" −1,
+  // ": done" +1) and the on-complete action — the payment lands in the
+  // account, the logs in the logbook, the condition assignments in the store
+  // (Mission::Do(COMPLETE) + RemoveMission, Mission.cpp:1334-1335, 2857).
+  // Returns the on-complete conversation (by name or inline node) for the
+  // caller to display — the reference shows it through the mission action's
+  // conversation (MissionAction.cpp:322-334).
+  completeMission(mission: Mission): MissionCompletion {
+    this.conditions.add(`${mission.name}: active`, -1);
+    this.conditions.add(`${mission.name}: done`, 1);
+    const onComplete = mission.onComplete;
+    if (onComplete) {
+      // The reference clamps the balance at zero for a negative payment
+      // (GameAction.cpp:451-466); the intro line only pays fixed sums.
+      if (onComplete.payment !== 0) this.account.credits += onComplete.payment;
+      onComplete.apply(
+        (entry) => this.addLogEntry(entry),
+        (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
+        this.conditions,
+      );
+    }
+    mission.completed = true;
+    const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
+    if (index >= 0) this.acceptedMissions.splice(index, 1);
+    return {
+      conversationName: mission.onCompleteConversation,
+      conversationNode: mission.onCompleteConversationNode,
+    };
+  }
+
+  // Fail a mission: apply the on-fail conditions (": active" −1, ": failed" +1)
+  // and the on-fail action (Mission::Do(FAIL), Mission.cpp:1301-1302). The
+  // failed flag (a passed deadline, a fail action) is already on the mission.
+  failMission(mission: Mission): void {
+    mission.failed = true;
+    this.conditions.add(`${mission.name}: active`, -1);
+    this.conditions.add(`${mission.name}: failed`, 1);
+    if (mission.onFail) {
+      mission.onFail.apply(
+        (entry) => this.addLogEntry(entry),
+        (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
+        this.conditions,
+      );
+    }
+    const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
+    if (index >= 0) this.acceptedMissions.splice(index, 1);
+  }
+
+  // The landing step — the reference's PlayerInfo::StepMissions mission loop
+  // (PlayerInfo.cpp:4890-4968), reduced to this model's triggers: per accepted
+  // mission, a failed mission fails (": failed"), a completable one completes
+  // (": done" + payment + conversation), and one that is merely visited at its
+  // destination shows its on-visit dialog. One mission's actions may affect
+  // another, so the fail/complete passes run twice (the reference's second
+  // pass, :4955-4968).
+  checkLanded(planet: string): MissionLandingEvent[] {
+    const events: MissionLandingEvent[] = [];
+    const pass = (collectVisits: boolean): void => {
+      for (const mission of [...this.acceptedMissions]) {
+        if (mission.isFailedNow(this) || mission.checkDeadlinePassed(this.date)) {
+          this.failMission(mission);
+          if (collectVisits) events.push({ kind: 'failed', mission });
+          continue;
+        }
+        if (mission.canCompleteAt(planet, this)) {
+          const completion = this.completeMission(mission);
+          if (collectVisits) events.push({ kind: 'completed', mission, ...completion });
+          continue;
+        }
+        if (collectVisits && mission.destination === planet && mission.onVisitText) {
+          events.push({ kind: 'visited', mission, text: mission.onVisitText });
+        }
+      }
+    };
+    pass(true);
+    pass(false);
+    return events;
+  }
+
+  // The date step's deadline check — the reference's AdvanceDate →
+  // CheckDeadline (PlayerInfo.cpp:940-949, Mission.cpp:956): a resolved
+  // deadline before today marks the mission failed. The ": failed" condition
+  // is written at the next landing (the reference removes failed missions in
+  // StepMissions, not here). Returns the missions whose deadline just passed.
+  checkDeadlines(): Mission[] {
+    const failed: Mission[] = [];
+    for (const mission of this.acceptedMissions) {
+      if (mission.checkDeadlinePassed(this.date)) failed.push(mission);
+    }
+    return failed;
   }
 
   // --- accessors ----------------------------------------------------------
