@@ -123,8 +123,10 @@ orbital positions, animated asteroids.
   scatter reads). The field's counts, sprites, energies and placement math
   are all real data; only the wrap tiling is skipped.
 - **Moons render but are scenery** — they sit on their planets at the parent's
-  mass, positioned in the view, but are never landable (the reference does not
-  treat them as landable either).
+  mass, positioned in the view, but are never landable here. The reference is
+  not: every named object at any depth binds to a planet (System.cpp:1190-1206)
+  and `CanLand` has no moon exclusion — 156 planet specs ride nested/moon
+  objects there, 0 here (docs/PARITY-INVENTORY.md #8).
 - **Landing radius** — half the sprite's smaller dimension, the reference's
   `StellarObject::Radius` (stars are capped at 80 there; stars are not
   landable here).
@@ -352,7 +354,9 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
 - **Save/load** — accepted missions are stored by name and re-resolved from
   the pool; resolved deadlines are stored as day/month/year triples and come
   back with the mission. A mission the data no longer defines drops (its
-  conditions still restore).
+  conditions still restore). A destination the offer step's fallback resolved
+  does not survive a restore — the re-parsed mission carries the file's raw
+  name again and re-resolves at the next offer.
 
 ## Purchase and service gating
 
@@ -361,12 +365,18 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   (`ShipyardPanel.cpp:342-344`, `OutfitterPanel.cpp:522-531`; `Licenses.ts`
   `licenseCost` is `ShopPanel::LicenseCost`, `ShopPanel.cpp:738-761`); buyable
   licenses join the price and are paid with the purchase, recorded as the
-  `license: <root>` condition. What the data shows at the pin: every license a
-  human ship requires (Navy, Navy Auxiliary, Navy Cruiser, Navy Carrier, Militia,
-  City-Ship) has a zero-cost, mission-granted license outfit, so those ships are
-  refused at the shipyard unless the license is already held; no human outfit
+  `license: <root>` condition. What the data shows at the pin: 12 of 74 human
+  ships are license-gated (6 licenses, all zero-cost license outfits). Two have
+  a grant path in active data — City-Ship (the Deep campaign's "Scientist
+  Rescue" missions) and Militia (the free-worlds "Defend Sabik") — and the
+  campaign content that grants them is not loaded here. The other four (Navy,
+  Navy Auxiliary, Navy Cruiser, Navy Carrier) have no grant path anywhere in
+  active v0.11.4 data (deprecated files only): those ships are refused at every
+  shipyard for every pilot — the reference behaves identically, so that is
+  faithful, not a shortfall (docs/PARITY-INVENTORY.md #9). No human outfit
   requires a license; "Pilot's License" (120000 credits, human/outfits.txt:558-564)
-  is the only buyable one and no human ship or outfit requires it.
+  is the only buyable one, granted by all five human starts, and no human ship
+  or outfit requires it.
 - **Services are reputation-gated** — the shipyard and outfitter check
   `Politics::CanUseServices` (`Politics.cpp:205-217`): the player's reputation with
   the planet's government (its own override, else its system's — `Planet.cpp:632-635`)
