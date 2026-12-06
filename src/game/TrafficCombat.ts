@@ -27,6 +27,7 @@
 //   - No ammo or fuel gates: there is no cargo model (docs/LIMITS.md), so the
 //     reference's CanUse ammo checks have nothing to check.
 
+import { facingUnit, stepsToDegrees } from './FlightSim';
 import type { FlightInput, FlightState, ShipPhysics } from './FlightSim';
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -167,8 +168,9 @@ export function attackMoveInput(
   const dx = target.x - state.x;
   const dy = target.y - state.y;
   const dist = Math.hypot(dx, dy) || 1;
-  const facingRad = state.facing * DEG_TO_RAD;
-  const facingDot = (Math.sin(facingRad) * dx - Math.cos(facingRad) * dy) / dist;
+  // Angle::Unit() at the quantized facing (the reference's ship.Facing().Unit()).
+  const facing = facingUnit(state.facing);
+  const facingDot = (facing.x * dx + facing.y * dy) / dist;
   const velDotDir = state.vx * dx + state.vy * dy;
   // The reference's turning radius: the smallest circle the ship can make at
   // its current speed (AI.cpp:3024-3027).
@@ -176,7 +178,8 @@ export function attackMoveInput(
   const circumference = stepsInFullTurn * state.speed;
   const diameter = Math.max(200, circumference / Math.PI);
 
-  const turn = turnToward(state.facing, aimDeg);
+  // The turn helper works in degrees (the aiming convention).
+  const turn = turnToward(stepsToDegrees(state.facing), aimDeg);
   if (facingDot < -0.75 && physics.reverseThrust > 0) {
     return { thrust: false, reverse: true, stop: false, turn };
   }
@@ -226,7 +229,7 @@ export function stepTrafficCombatAI(
   const aimDeg = facingToward(self.state.x, self.state.y, lead.x, lead.y);
   const dist = Math.hypot(target.x - self.state.x, target.y - self.state.y);
   state.input = attackMoveInput(self.state, self.physics, target, aimDeg);
-  const aimErr = Math.abs(angleDelta(self.state.facing, aimDeg));
+  const aimErr = Math.abs(angleDelta(stepsToDegrees(self.state.facing), aimDeg));
   state.aimOk = aimErr <= AIM_TOLERANCE_DEG && dist <= state.maxRange * RANGE_FACTOR;
   return target;
 }

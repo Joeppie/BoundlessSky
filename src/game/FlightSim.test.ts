@@ -10,6 +10,11 @@ import {
   isReadyToJump,
   prepareForHyperspace,
   angleOf,
+  angleToSteps,
+  facingUnit,
+  llround,
+  degreesToSteps,
+  stepsToDegrees,
   hyperspaceExitVelocity,
   hyperspaceExitPosition,
   HYPERSPACE_EXIT_DISTANCE,
@@ -132,9 +137,12 @@ describe('stepFlight', () => {
   it('turning applies before thrust at the real turn rate', () => {
     const state = createFlightState(0, 0, 0);
     stepFlight(state, { ...NO_INPUT, turn: 1 }, physics);
-    expect(state.facing).toBeCloseTo(physics.turnRate, 6);
+    // The Shuttle's turn rate 2.875°/step is 523.3778 angle steps — the
+    // reference's llround (Angle.cpp:79-86) lands the delta on 523 whole
+    // steps, not the continuous 523.3778.
+    expect(state.facing).toBe(523);
     stepFlight(state, { ...NO_INPUT, turn: -1 }, physics);
-    expect(state.facing).toBeCloseTo(0, 6);
+    expect(state.facing).toBe(0);
   });
 
   it('reverse thrust is ignored when the ship has no reverse capability', () => {
@@ -166,6 +174,110 @@ describe('stepFlight', () => {
     state.speed = speedOf(state);
     stepFlight(state, { ...NO_INPUT, stop: true, thrust: true }, physics);
     expect(state.speed).toBeCloseTo(0, 3);
+  });
+});
+
+// The reference represents facing as an int32 angle in [0, 65536) steps
+// (Angle.h:74-78): every turn delta is rounded to whole steps with llround
+// (Angle.cpp:33-35, 79-86; Body.cpp:166-168), wrapping is a bit mask
+// (Angle.cpp:107-112), and unit vectors come from the lookup table at the
+// stepped angle (Angle.cpp:38-54, 156-159; Ship.cpp:5591). These tests pin
+// that quantization — the divergence the A/B in docs/PARITY-INVENTORY.md #10
+// measured (≤0.82° facing per 300-step sustained turn).
+describe('angle quantization (the reference int32 Angle)', () => {
+  it('rounds turn deltas with llround semantics — halves away from zero', () => {
+    // C's llround (Angle.cpp:80), not JS Math.round: Math.round rounds
+    // halves toward +Infinity (Math.round(-0.5) is -0), llround rounds them
+    // away from zero (llround(-0.5) is -1).
+    expect(llround(0.5)).toBe(1);
+    expect(llround(1.5)).toBe(2);
+    expect(llround(2.5)).toBe(3);
+    expect(llround(-0.5)).toBe(-1);
+    expect(llround(-1.5)).toBe(-2);
+    expect(llround(-2.5)).toBe(-3);
+    expect(llround(0.4)).toBe(0);
+    expect(llround(-2.3)).toBe(-2);
+  });
+
+  it('a sustained turn lands on whole angle steps — the measured bias is gone', () => {
+    const state = createFlightState(0, 0, 0);
+    const turnInput = { ...NO_INPUT, turn: 1 };
+    for (let i = 0; i < 300; i += 1) {
+      stepFlight(state, turnInput, physics);
+    }
+    // Shuttle: turnRate 2.875°/step × 65536/360 = 523.3778 steps — the
+    // reference rounds every step's delta to 523 whole steps; 300 × 523 =
+    // 156900, masked into [0, 65536) → 25828.
+    expect(state.facing).toBe(25828);
+    expect(Number.isInteger(state.facing)).toBe(true);
+    // The continuous double accumulated the 0.3778-step remainder every
+    // step — the measured +0.62° bias over 300 steps (PARITY-INVENTORY #10,
+    // Shuttle full turn). The quantized facing is 141.877°, not the
+    // continuous 142.5° (300 × 2.875 wrapped).
+    const degrees = stepsToDegrees(state.facing);
+    expect(degrees).toBeCloseTo(141.877, 3);
+    expect(Math.abs(degrees - 142.5)).toBeGreaterThan(0.6);
+  });
+
+  it('wraps a negative turn into [0, 65536) (Angle.cpp:107-112)', () => {
+    const state = createFlightState(0, 0, 0);
+    stepFlight(state, { ...NO_INPUT, turn: -1 }, physics);
+    // (0 − 523) & 65535 = 65013 — the mask keeps the facing in range.
+    expect(state.facing).toBe(65013);
+    expect(stepsToDegrees(state.facing)).toBeCloseTo(-2.8728, 3);
+  });
+
+  it('reads unit vectors from the stepped angle (the reference table)', () => {
+    // Angle.cpp:38-54 — unitCache[i] = (sin(i × 2π/65536), -cos(i × 2π/65536)),
+    // screen coordinates, clock orientation.
+    const up = facingUnit(0);
+    expect(up.x).toBe(0);
+    expect(up.y).toBe(-1);
+    // 90° = 16384 steps — pointing right; sin(π/2) is exactly 1.
+    const right = facingUnit(16384);
+    expect(right.x).toBe(1);
+    expect(right.y).toBe(-Math.cos(Math.PI / 2));
+    // An arbitrary stepped angle: the table entry equals the formula's value
+    // bit for bit (the table is built with the same expression once).
+    const step = 523; // one Shuttle turn step
+    const u = facingUnit(step);
+    const radians = step * (Math.PI / 32768);
+    expect(u.x).toBe(Math.sin(radians));
+    expect(u.y).toBe(-Math.cos(radians));
+  });
+
+  it('converts facing across the degree boundary (Angle.cpp:79-86, 164-170)', () => {
+    // Whole degrees quantize exactly: 270° = 49152 steps.
+    expect(degreesToSteps(270)).toBe(49152);
+    // Degrees() returns [-180, 180) (Angle.cpp:164-170) — 49152 steps come
+    // back as -90°, the same direction.
+    expect(stepsToDegrees(49152)).toBeCloseTo(-90, 9);
+    expect(stepsToDegrees(32768)).toBeCloseTo(-180, 9);
+    expect(stepsToDegrees(0)).toBe(0);
+    // createFlightState quantizes its degree input like Angle(double).
+    const state = createFlightState(0, 0, 270);
+    expect(state.facing).toBe(49152);
+  });
+
+  it('cancels FORWARD and BACK commanded together (Ship.cpp:5573)', () => {
+    const reversePhysics = makeShipPhysics({ ...baseInputs, reverseThrust: 20 });
+    // Both commands: thrustCommand = Has(FORWARD) − Has(BACK) = 0 — the
+    // ship coasts; nothing accelerates, so no drag is applied either.
+    const both = createFlightState(0, 0, 0);
+    both.vx = 3;
+    both.vy = 4;
+    both.speed = speedOf(both);
+    stepFlight(both, { ...NO_INPUT, thrust: true, reverse: true }, reversePhysics);
+    expect(both.vx).toBe(3);
+    expect(both.vy).toBe(4);
+    // Forward alone accelerates along the facing (up = −y); reverse alone
+    // accelerates backwards (+y).
+    const forward = createFlightState(0, 0, 0);
+    stepFlight(forward, { ...NO_INPUT, thrust: true }, reversePhysics);
+    expect(forward.vy).toBeLessThan(0);
+    const reverse = createFlightState(0, 0, 0);
+    stepFlight(reverse, { ...NO_INPUT, reverse: true }, reversePhysics);
+    expect(reverse.vy).toBeGreaterThan(0);
   });
 });
 
@@ -248,6 +360,28 @@ describe('isReadyToJump (the reference Ship::IsReadyToJump)', () => {
     const result = isReadyToJump(context({ state: away }));
     expect(result.ready).toBe(false);
     expect(result.reason).toBe('Point at the target system to jump');
+  });
+
+  it('compares the turned facing to the target as whole angle steps', () => {
+    // Ship.cpp:3130-3137: `angle + TurnRate() * (left - !left)` — the
+    // implicit Angle(double) rounds the turn rate to whole steps — then
+    // `turned != Angle(direction)` is an integer comparison.
+    const dir = { x: targetPosition.x - systemPosition.x, y: targetPosition.y - systemPosition.y };
+    const targetSteps = angleToSteps(dir);
+    const turnStep = llround(physics.turnRate * (65536 / 360));
+    expect(turnStep).toBe(523); // the Shuttle's one-step turn, quantized
+    // One turn step past the target: the reference's quantized turn lands
+    // exactly back on the target's steps → still ready.
+    const past = createFlightState(2000, 0, 0);
+    past.facing = (targetSteps + turnStep) & 65535;
+    expect(isReadyToJump(context({ state: past })).ready).toBe(true);
+    // One step further: the turned angle misses the target's steps and the
+    // side did not flip → not ready.
+    const further = createFlightState(2000, 0, 0);
+    further.facing = (targetSteps + turnStep + 1) & 65535;
+    const miss = isReadyToJump(context({ state: further }));
+    expect(miss.ready).toBe(false);
+    expect(miss.reason).toBe('Point at the target system to jump');
   });
 
   it('checks the scram deviation instead of the speed when a scram drive is installed', () => {

@@ -93,7 +93,10 @@ import {
   stopCommand,
   isReadyToJump,
   prepareForHyperspace,
-  directionUnit,
+  facingUnit,
+  stepsToDegrees,
+  degreesToSteps,
+  speedOf,
   hyperspaceExitPosition,
   hyperspaceExitVelocity,
   HYPERSPACE_ENTRY_STEPS,
@@ -596,8 +599,12 @@ export class FlightScreen {
       // side opposite its facing, with its velocity along the facing — the
       // exit deceleration then brings it to the exit velocity.
       const target = this.arrivalTargetPoint();
-      const exit = hyperspaceExitPosition(target.x, target.y, this.arrival.facingDeg);
-      const facing = directionUnit(this.arrival.facingDeg);
+      // The arrival facing crosses the screen handover in degrees (the
+      // onWarp boundary); the sim wants the reference's angle steps, and
+      // createFlightState re-quantizes the same degrees to the same steps.
+      const arrivalFacing = degreesToSteps(this.arrival.facingDeg);
+      const exit = hyperspaceExitPosition(target.x, target.y, arrivalFacing);
+      const facing = facingUnit(arrivalFacing);
       this.state = createFlightState(exit.x, exit.y, this.arrival.facingDeg);
       this.state.vx = facing.x * this.arrival.speed;
       this.state.vy = facing.y * this.arrival.speed;
@@ -1464,7 +1471,8 @@ export class FlightScreen {
           y: ship.state.y,
           vx: ship.state.vx,
           vy: ship.state.vy,
-          facing: ship.state.facing,
+          // The weapons struct works in degrees (the aiming convention).
+          facing: stepsToDegrees(ship.state.facing),
         },
         firing,
         targets: combatants.filter((c) => c.id !== selfEntry.combat.id),
@@ -1500,7 +1508,8 @@ export class FlightScreen {
       const ship = makeSwarmShip(pool[i % pool.length], tick.outfitCatalog, government, spawned, {
         x: this.state.x,
         y: this.state.y,
-        facing: this.state.facing,
+        // The traffic module works in degrees (the aiming convention).
+        facing: stepsToDegrees(this.state.facing),
         vx: this.state.vx,
         vy: this.state.vy,
       });
@@ -1598,7 +1607,8 @@ export class FlightScreen {
         y: this.state.y,
         vx: this.state.vx,
         vy: this.state.vy,
-        facing: this.state.facing,
+        // The weapons struct works in degrees (the aiming convention).
+        facing: stepsToDegrees(this.state.facing),
       },
       // The fire command: Tab held (keys.txt:7), blocked while the star map
       // takes the keyboard.
@@ -1814,7 +1824,7 @@ export class FlightScreen {
         this.trafficEls.splice(i, 1);
         continue;
       }
-      let transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${entry.ship.state.facing.toFixed(1)})`;
+      let transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${stepsToDegrees(entry.ship.state.facing).toFixed(1)})`;
       if (entry.ship.phase === 'landing') {
         // Shrink into the planet as the ship settles (the landing ease).
         const p = Math.min(1, entry.ship.phaseCount / Math.max(entry.ship.phaseTotal, 0.001));
@@ -1966,7 +1976,7 @@ export class FlightScreen {
       tick: this.trafficFleet,
       visuals: this.trafficVisuals,
       rand: Math.random,
-      player: { x: this.state.x, y: this.state.y, facing: this.state.facing },
+      player: { x: this.state.x, y: this.state.y, facing: stepsToDegrees(this.state.facing) },
     };
     const t0 = this.perfTiming ? performance.now() : 0;
     stepTraffic(this.traffic, ctx);
@@ -2011,16 +2021,20 @@ export class FlightScreen {
       // past, and the ship reaches the next system fast enough that the exit
       // deceleration sweeps the new system past too.
       this.hyperspace.count += 1;
-      const travel = directionUnit(this.state.facing);
+      // angle.Unit() — the table lookup at the quantized facing
+      // (Ship.cpp DoHyperspaceLogic: velocity += HYPER_A * angle.Unit()).
+      const travel = facingUnit(this.state.facing);
       this.state.vx += HYPERSPACE_ACCEL * travel.x;
       this.state.vy += HYPERSPACE_ACCEL * travel.y;
-      this.state.speed = Math.hypot(this.state.vx, this.state.vy);
+      this.state.speed = speedOf(this.state);
       this.state.x += this.state.vx;
       this.state.y += this.state.vy;
       if (this.hyperspace.count >= HYPERSPACE_ENTRY_STEPS) {
         const target = this.warpTarget!;
         const speed = this.state.speed;
-        const shipFacing = this.state.facing;
+        // The onWarp handover carries facing in degrees (the screen
+        // boundary); the arrival side converts back to angle steps.
+        const shipFacing = stepsToDegrees(this.state.facing);
         // Clear the phase first: the handover replaces this screen (and
         // unmounts it), and no further step may run the jump again.
         this.hyperspace = null;
@@ -2034,10 +2048,10 @@ export class FlightScreen {
     // step) until it is at or below the exit velocity, then it is set to the
     // exit velocity along the facing. The percentage counts down with it.
     this.hyperspace.count = Math.max(0, this.hyperspace.count - 1);
-    const facing = directionUnit(this.state.facing);
+    const facing = facingUnit(this.state.facing);
     this.state.vx -= HYPERSPACE_ACCEL * facing.x;
     this.state.vy -= HYPERSPACE_ACCEL * facing.y;
-    this.state.speed = Math.hypot(this.state.vx, this.state.vy);
+    this.state.speed = speedOf(this.state);
     const alongFacing = this.state.vx * facing.x + this.state.vy * facing.y;
     if (alongFacing <= this.hyperspace.exitV) {
       this.state.vx = facing.x * this.hyperspace.exitV;
@@ -2257,7 +2271,7 @@ export class FlightScreen {
   private refreshShipTransform(): void {
     if (!this.shipsGroup) return;
     const scale = this.landingScale();
-    const transform = `translate(${this.state.x}, ${this.state.y}) rotate(${this.state.facing})`
+    const transform = `translate(${this.state.x}, ${this.state.y}) rotate(${stepsToDegrees(this.state.facing)})`
       + (scale < 1 ? ` scale(${scale.toFixed(3)})` : '');
     if (transform === this.lastShipTransform) return;
     this.shipsGroup.setAttribute('transform', transform);
@@ -2570,7 +2584,7 @@ export class FlightScreen {
     if (!this.system) return null;
     const here = universe.get(this.system.name);
     if (!here) return null;
-    const facing = directionUnit(this.state.facing);
+    const facing = facingUnit(this.state.facing);
     let best: string | null = null;
     let bestDot = -Infinity;
     for (const link of here.links) {
@@ -2640,7 +2654,7 @@ export class FlightScreen {
     const dy = wy - this.state.y;
     if (Math.hypot(dx, dy) < 1) return 0;
     const targetDeg = (180 / Math.PI) * Math.atan2(dx, -dy);
-    let diff = (targetDeg - this.state.facing) % 360;
+    let diff = (targetDeg - stepsToDegrees(this.state.facing)) % 360;
     if (diff > 180) diff -= 360;
     if (diff < -180) diff += 360;
     return Math.max(-1, Math.min(1, diff / 45));

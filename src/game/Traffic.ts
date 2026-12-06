@@ -33,6 +33,7 @@ import {
   makeShipPhysics,
   flyTo,
   stepFlight,
+  stepsToDegrees,
   type PhysicsInputs,
 } from './FlightSim';
 import { physicsInputs, type InstalledOutfit } from './ShipInfo';
@@ -518,7 +519,8 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
           {
             x: ship.state.x,
             y: ship.state.y,
-            facingDeg: ship.state.facing,
+            // chooseRoam works in degrees (the fleet-steering convention).
+            facingDeg: stepsToDegrees(ship.state.facing),
             jumps: ship.jumps,
           },
           world,

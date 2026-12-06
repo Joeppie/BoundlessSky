@@ -29,6 +29,17 @@
 //   - The STOP fudge (full stop along the facing direction) applies when a
 //     STOP command is active and the net acceleration is opposite the
 //     velocity's normal component and large enough.
+//   - FORWARD and BACK commanded together cancel (thrustCommand = FORWARD −
+//     BACK, Ship.cpp:5573) — no thrust and no drag.
+//
+// Facing is the reference's angle representation (Angle.h:74-78): an int32 in
+// [0, 65536) angle steps, 65536 steps per circle, 0 = up, clockwise positive.
+// Every turn delta is rounded to whole steps with llround (Body.cpp:166-168 →
+// Angle.cpp:79-86), wrapping is a bit mask (Angle.cpp:107-112), and unit
+// vectors are the reference's lookup table at the quantized angle
+// (Angle.cpp:38-54, 156-159). Lengths follow Point::Length = sqrt(x²+y²)
+// (Point.cpp:298-311), not Math.hypot — the A/B in docs/PARITY-INVENTORY.md
+// #10 measured the ulp difference and the bias the int32 quantization adds.
 //
 // Not modeled (documented in docs/LIMITS.md): energy/heat/fuel gating
 // (NeedsEnergy drift-stop, thrust costs), afterburner thrust, crew scaling of
@@ -40,6 +51,8 @@ import type { Ship } from './Ship.ts';
 
 // --- units ────────────────────────────────────────────────────────────────
 
+// The reference's TO_RAD / TO_DEG (pi.h) — used for the rate conversions
+// that are not angle-step arithmetic (AI.cpp PrepareForHyperspace).
 const DEG_TO_RAD = Math.PI / 180;
 const TO_DEG = 180 / Math.PI;
 // The reference's thresholds (AI.cpp): a ship at or below this speed counts
@@ -47,23 +60,85 @@ const TO_DEG = 180 / Math.PI;
 const VELOCITY_ZERO = 0.001;
 const SAFETY_OFFSET = 1.0;
 
-// Clock orientation, 0 degrees = up (0,-1), increasing clockwise.
-// The reference's Angle::Unit() (Angle.cpp): (sin a, -cos a).
-export function directionUnit(facingDeg: number): { x: number; y: number } {
-  const a = facingDeg * DEG_TO_RAD;
-  return { x: Math.sin(a), y: -Math.cos(a) };
+// --- the reference's angle representation ────────────────────────────────
+// Facing is an int32 in [0, 65536) "angle steps" (Angle.h:74-78): 65536 steps
+// per circle, clock orientation (0 = up, increasing clockwise), so wrapping
+// is a bit mask (Angle.cpp:107-112) and unit vectors are a table lookup.
+
+const ANGLE_STEPS = 0x10000;
+const ANGLE_MASK = ANGLE_STEPS - 1;
+// Angle.cpp:35 — DEG_TO_STEP = STEPS / 360.
+const DEG_TO_STEP = ANGLE_STEPS / 360;
+// Angle.cpp:36 — STEP_TO_RAD = PI / (STEPS / 2).
+const STEP_TO_RAD = Math.PI / (ANGLE_STEPS / 2);
+
+// C's llround (used at Angle.cpp:80): round to nearest, halves away from
+// zero. JS Math.round rounds halves toward +Infinity — the same for positive
+// halves, but it differs for negative ones (Math.round(-0.5) is -0, while
+// llround(-0.5) is -1) — so negate-and-restore below zero.
+export function llround(x: number): number {
+  return x < 0 ? -Math.round(-x) : Math.round(x);
 }
 
-// The reference's Angle(Point) (Angle.cpp): TO_DEG * atan2(x, -y).
+// Angle(double) (Angle.cpp:79-86): llround(degrees × DEG_TO_STEP), masked
+// into [0, 65536).
+export function degreesToSteps(degrees: number): number {
+  return llround(degrees * DEG_TO_STEP) & ANGLE_MASK;
+}
+
+// Angle::Degrees() (Angle.cpp:164-170): back to degrees, in [-180, 180).
+export function stepsToDegrees(facingSteps: number): number {
+  const steps = facingSteps & ANGLE_MASK;
+  return steps / DEG_TO_STEP - 360. * (steps >= ANGLE_STEPS / 2 ? 1 : 0);
+}
+
+// The reference's unit-vector table (Angle.cpp:38-54, 156-159): one entry per
+// angle step, built once with the same formula InitUnitCache uses —
+// (sin(i × 2π/65536), -cos(i × 2π/65536)), screen coordinates (positive y
+// down), clock orientation — so every read returns the same bit-for-bit
+// doubles the reference's table holds, and no facing read re-evaluates a
+// trig function. Built lazily on first read to keep module import cheap.
+let unitCache: { x: Float64Array; y: Float64Array } | null = null;
+
+function buildUnitCache(): { x: Float64Array; y: Float64Array } {
+  const x = new Float64Array(ANGLE_STEPS);
+  const y = new Float64Array(ANGLE_STEPS);
+  for (let i = 0; i < ANGLE_STEPS; i += 1) {
+    const radians = i * STEP_TO_RAD;
+    x[i] = Math.sin(radians);
+    y[i] = -Math.cos(radians);
+  }
+  unitCache = { x, y };
+  return unitCache;
+}
+
+// Angle::Unit() (Angle.cpp:156-159) — the lookup at the quantized angle.
+// Clock orientation, 0 degrees = up (0, -1), increasing clockwise.
+export function facingUnit(facingSteps: number): { x: number; y: number } {
+  const cache = unitCache ?? buildUnitCache();
+  const i = facingSteps & ANGLE_MASK;
+  return { x: cache.x[i], y: cache.y[i] };
+}
+
+// The reference's Angle(Point) (Angle.cpp:91-94): TO_DEG × atan2(x, -y), put
+// through the quantizing Angle(double) constructor.
+export function angleToSteps(point: { x: number; y: number }): number {
+  return degreesToSteps(TO_DEG * Math.atan2(point.x, -point.y));
+}
+
+// The reference's Angle(Point) in raw degrees (Angle.cpp:92) — the
+// unquantized direction, for callers that want it.
 export function angleOf(point: { x: number; y: number }): number {
   return TO_DEG * Math.atan2(point.x, -point.y);
 }
 
-export function wrapDegrees(degrees: number): number {
-  let d = degrees % 360;
-  if (d > 180) d -= 360;
-  if (d < -180) d += 360;
-  return d;
+// Point::Length (Point.cpp:298-311): sqrt(x² + y²) — all three compiled
+// paths (SSE3 hadd, SSE2, scalar) reduce to the same multiply-add-square-root,
+// so this is the bit-for-bit formula. Math.hypot differs by ulps; the A/B in
+// docs/PARITY-INVENTORY.md #10 measured the difference and collapsed it by
+// using this formula on both sides.
+export function length(x: number, y: number): number {
+  return Math.sqrt(x * x + y * y);
 }
 
 // --- config ────────────────────────────────────────────────────────────────
@@ -167,18 +242,23 @@ export interface FlightState {
   // Velocity in units per step (60 steps per second).
   vx: number;
   vy: number;
-  // Facing in degrees (clock orientation).
+  // Facing in the reference's angle steps (Angle.h:74-78): an integer in
+  // [0, 65536), 65536 steps per circle, 0 = up, clockwise positive. Convert
+  // with stepsToDegrees / degreesToSteps at the degree boundary.
   facing: number;
   // Speed in units per step (kept in sync with vx/vy).
   speed: number;
 }
 
 export function createFlightState(x: number, y: number, facingDeg: number): FlightState {
-  return { x, y, vx: 0, vy: 0, facing: facingDeg, speed: 0 };
+  // The reference constructs an Angle from degrees through the quantizing
+  // constructor (Angle.cpp:79-86) — the same rounding applies here.
+  return { x, y, vx: 0, vy: 0, facing: degreesToSteps(facingDeg), speed: 0 };
 }
 
 export function speedOf(state: FlightState): number {
-  return Math.hypot(state.vx, state.vy);
+  // velocity.Length() — Point.cpp:298-311.
+  return length(state.vx, state.vy);
 }
 
 // --- input ─────────────────────────────────────────────────────────────────
@@ -196,41 +276,55 @@ export const NO_INPUT: FlightInput = { thrust: false, reverse: false, stop: fals
 // One engine step (1/60 second). Mutates state in place — a port of the
 // reference's Ship::DoMovement plus the position integration in Ship::Update.
 export function stepFlight(state: FlightState, input: FlightInput, physics: ShipPhysics): FlightState {
-  // Turning — applied before thrust, at the ship's turn rate.
+  // Turning — applied before thrust, at the ship's turn rate. Body::Turn
+  // (Body.cpp:166-168) does `angle += amount`: the implicit Angle(double)
+  // conversion rounds the delta to whole angle steps — llround(delta ×
+  // 65536/360) (Angle.cpp:79-86) — and Angle::operator+= adds and re-masks
+  // (Angle.cpp:107-112). (Masking the sum once is equivalent to the
+  // reference's mask-in-constructor-plus-mask-in-+= : both are mod 2^16.)
   const turnCmd = Math.max(-1, Math.min(1, input.turn));
   if (turnCmd !== 0 && physics.turnRate > 0) {
-    state.facing = wrapDegrees(state.facing + turnCmd * physics.turnRate);
+    const deltaSteps = llround(turnCmd * physics.turnRate * DEG_TO_STEP);
+    state.facing = (state.facing + deltaSteps) & ANGLE_MASK;
   }
 
-  const a = state.facing * DEG_TO_RAD;
-  const ux = Math.sin(a);
-  const uy = -Math.cos(a);
+  // The unit vector at the quantized angle — Angle::Unit() (Angle.cpp:
+  // 156-159) — the table the thrust and drag code reads (Ship.cpp:5591,
+  // 5621, 5626-5638).
+  const u = facingUnit(state.facing);
 
+  // Ship.cpp:5573: thrustCommand = Has(FORWARD) − Has(BACK) — commanding
+  // both cancels out (our booleans allow W+S; the reference's command bits
+  // do too): no thrust, and no drag either, since nothing accelerates.
+  const thrustCommand = (input.thrust ? 1 : 0) - (input.reverse ? 1 : 0);
   let ax = 0;
   let ay = 0;
-  if (input.thrust) {
-    ax += ux * physics.acceleration;
-    ay += uy * physics.acceleration;
-  } else if (input.reverse && physics.reverseThrust > 0) {
-    // Reverse accelerates backward along the facing direction —
-    // the reference's angle.Unit() * thrustCommand * reverseAcceleration
-    // with thrustCommand = -1. A reverse command with no reverse thruster is
-    // ignored (the reference does not even slow under drag for it).
-    ax -= ux * physics.reverseAcceleration;
-    ay -= uy * physics.reverseAcceleration;
+  if (thrustCommand !== 0) {
+    // Ship.cpp:5583-5592: a reverse command without a reverse thruster is
+    // ignored (thrust stays 0 — the ship does not even slow under drag for
+    // it). The acceleration is the unit at the quantized angle ×
+    // thrustCommand × (Acceleration | ReverseAcceleration) (Ship.cpp:5591).
+    const isThrusting = thrustCommand > 0;
+    const thrustAttr = isThrusting ? physics.thrust : physics.reverseThrust;
+    if (thrustAttr !== 0) {
+      const accel = isThrusting ? physics.acceleration : physics.reverseAcceleration;
+      ax = u.x * thrustCommand * accel;
+      ay = u.y * thrustCommand * accel;
+    }
   }
 
   const hasAcc = ax !== 0 || ay !== 0;
   if (hasAcc) {
     // dragAcceleration = acceleration − velocity × dragForce × accelerationMult
+    // (Ship.cpp:5615).
     let dvx = ax - state.vx * physics.dragForce * physics.accelerationMult;
     let dvy = ay - state.vy * physics.dragForce * physics.accelerationMult;
-    const dvxMag = Math.hypot(dvx, dvy);
+    const dvxMag = length(dvx, dvy);
     if (dvxMag > 0) {
       // Scale by 0.5 × (1 + dot(thrust̂, draĝ)) so the drag cannot push the
-      // ship into a direction it did not aim for. A zero thrust direction
-      // vector returns (1,0) in the reference.
-      const accMag = Math.hypot(ax, ay);
+      // ship into a direction it did not aim for (Ship.cpp:5621). A zero
+      // direction vector's Unit() returns (1, 0) (Point.cpp:324-345).
+      const accMag = length(ax, ay);
       const accUnitX = accMag > 0 ? ax / accMag : 1;
       const accUnitY = accMag > 0 ? ay / accMag : 0;
       const dUnitX = dvx / dvxMag;
@@ -238,16 +332,17 @@ export function stepFlight(state: FlightState, input: FlightInput, physics: Ship
       const fudge = 0.5 * (accUnitX * dUnitX + accUnitY * dUnitY + 1);
       dvx *= fudge;
       dvy *= fudge;
-      const dMag = Math.hypot(dvx, dvy);
+      const dMag = length(dvx, dvy);
       if (dMag > 0) {
         // STOP fudge — full stop along the facing direction when the net
-        // acceleration is opposite the velocity normal to facing.
+        // acceleration is opposite the velocity normal to facing
+        // (Ship.cpp:5626-5638); the normal projections use Angle::Unit().
         if (input.stop) {
-          const vNormal = state.vx * ux + state.vy * uy;
-          const aNormal = dvx * ux + dvy * uy;
+          const vNormal = state.vx * u.x + state.vy * u.y;
+          const aNormal = dvx * u.x + dvy * u.y;
           if ((aNormal > 0) !== (vNormal > 0) && Math.abs(aNormal) > Math.abs(vNormal)) {
-            dvx = -vNormal * ux;
-            dvy = -vNormal * uy;
+            dvx = -vNormal * u.x;
+            dvy = -vNormal * u.y;
           }
         }
         state.vx += dvx;
@@ -282,7 +377,7 @@ export function flyTo(
 ): AutopilotCommand {
   const dpX = targetX - state.x;
   const dpY = targetY - state.y;
-  const dpLen = Math.hypot(dpX, dpY);
+  const dpLen = length(dpX, dpY);
   const speed = speedOf(state);
 
   // Is the ship close enough and slow enough to be done?
@@ -297,20 +392,19 @@ export function flyTo(
   // The reference recomputes dp from the stopping point and works with that.
   const bvX = targetX - stopping.x;
   const bvY = targetY - stopping.y;
-  const bvLen = Math.hypot(bvX, bvY);
+  const bvLen = length(bvX, bvY);
 
   // Is the facing direction aligned with the target direction with sufficient
-  // precision? (The reference's isFacing: tv.Unit().Dot(angle.Unit()) > .95.)
+  // precision? (The reference's isFacing: tv.Unit().Dot(angle.Unit()) > .95 —
+  // the angle side is the table lookup at the quantized facing.)
   let accUnitX = 0;
   let accUnitY = 0;
   if (bvLen > 0) {
     accUnitX = bvX / bvLen;
     accUnitY = bvY / bvLen;
   }
-  const a = state.facing * DEG_TO_RAD;
-  const angleUnitX = Math.sin(a);
-  const angleUnitY = -Math.cos(a);
-  const isFacing = (accUnitX * angleUnitX + accUnitY * angleUnitY) > 0.95;
+  const angleUnit = facingUnit(state.facing);
+  const isFacing = (accUnitX * angleUnit.x + accUnitY * angleUnit.y) > 0.95;
 
   const command: FlightInput = { thrust: false, reverse: false, stop: false, turn: 0 };
 
@@ -326,11 +420,13 @@ export function flyTo(
   const maxVelocity = physics.maxVelocity > 0 ? physics.maxVelocity * 0.99 : 0;
   const velX = state.vx;
   const velY = state.vy;
-  const velLen = Math.hypot(velX, velY);
+  const velLen = length(velX, velY);
   const velocityAligned = velLen > 0 && bvLen > 0
     ? (velX / velLen) * accUnitX + (velY / velLen) * accUnitY
     : 0;
-  if (isFacing && (speed * speed <= maxVelocity * maxVelocity || velocityAligned < 0.95)) {
+  // The reference compares the squared velocity length (LengthSquared) with
+  // the squared max velocity — no square root on that side (AI.cpp MoveTo).
+  if (isFacing && (velX * velX + velY * velY <= maxVelocity * maxVelocity || velocityAligned < 0.95)) {
     command.thrust = true;
   } else if (shouldReverse) {
     command.turn = turnToward(state, velX, velY, physics);
@@ -348,17 +444,17 @@ export function flyTo(
 function stoppingPoint(state: FlightState, physics: ShipPhysics): { x: number; y: number; shouldReverse: boolean } {
   const velocityX = state.vx;
   const velocityY = state.vy;
-  const v = Math.hypot(velocityX, velocityY);
+  const v = length(velocityX, velocityY);
   if (v === 0) return { x: state.x, y: state.y, shouldReverse: false };
 
-  const a = state.facing * DEG_TO_RAD;
-  const unitX = Math.sin(a);
-  const unitY = -Math.cos(a);
+  // Angle::Unit() at the quantized facing (the reference's angle.Unit()).
+  const u = facingUnit(state.facing);
 
   const acceleration = physics.acceleration;
   const turnRate = physics.turnRate;
-  // "This assumes you're facing exactly the wrong way."
-  const degreesToTurn = TO_DEG * Math.acos(Math.max(-1, Math.min(1, -(velocityX / v * unitX + velocityY / v * unitY))));
+  // "This assumes you're facing exactly the wrong way." — the reference's
+  // -velocity.Unit().Dot(angle.Unit()) (AI.cpp StoppingPoint).
+  const degreesToTurn = TO_DEG * Math.acos(Math.max(-1, Math.min(1, -(velocityX / v * u.x + velocityY / v * u.y))));
   let stopDistance = v * (degreesToTurn / turnRate);
   stopDistance += 0.5 * v * v / Math.max(acceleration, 0.001);
 
@@ -380,23 +476,25 @@ function stoppingPoint(state: FlightState, physics: ShipPhysics): { x: number; y
   };
 }
 
-// The reference's TurnToward (AI.cpp) — the fractional turn command to turn
-// the ship toward the given direction.
+// The reference's TurnToward (AI.cpp:2572-2612) — the fractional turn command
+// to turn the ship toward the given direction.
 function turnToward(state: FlightState, vectorX: number, vectorY: number, physics: ShipPhysics): number {
-  const vectorLen = Math.hypot(vectorX, vectorY);
-  if (vectorLen === 0) return 0;
-  const a = state.facing * DEG_TO_RAD;
-  const facingX = Math.sin(a);
-  const facingY = -Math.cos(a);
+  const vectorLenSq = vectorX * vectorX + vectorY * vectorY;
+  if (vectorLenSq === 0) return 0;
+  const vectorLen = Math.sqrt(vectorLenSq);
+  // The reference's facing is the table lookup at the quantized angle
+  // (AI.cpp TurnToward: ship.Facing().Unit()).
+  const facing = facingUnit(state.facing);
 
-  const cross = vectorX * facingY - vectorY * facingX;
-  const dot = vectorX * facingX + vectorY * facingY;
+  const cross = vectorX * facing.y - vectorY * facing.x;
+  const dot = vectorX * facing.x + vectorY * facing.y;
 
   if (dot > 0) {
     // Precision (0.9999): the max angle between the facing and target
-    // directions that does not require any turn command.
+    // directions that does not require any turn command. The reference's
+    // close test uses vector.LengthSquared() — no square root (AI.cpp).
     const precision = 0.9999;
-    const close = precision < 1 && precision > 0 && dot * dot >= precision * vectorLen * vectorLen;
+    const close = precision < 1 && precision > 0 && dot * dot >= precision * vectorLenSq;
     const angle = Math.asin(Math.max(-1, Math.min(1, cross / vectorLen))) * TO_DEG;
     // If the angle is smaller than one step of turning, command a fraction.
     if (Math.abs(angle) < physics.turnRate) {
@@ -447,17 +545,16 @@ export function stopCommand(
   const stopTime = speed / Math.max(physics.acceleration, 0.001);
   const limit = 0.8 + 0.2 / (1 + stopTime * stopTime * stopTime * 0.001);
 
-  const a = state.facing * DEG_TO_RAD;
-  const unitX = Math.sin(a);
-  const unitY = -Math.cos(a);
+  // Angle::Unit() at the quantized facing (AI.cpp Stop: angle.Unit()).
+  const u = facingUnit(state.facing);
   const velUnitX = state.vx / speed;
   const velUnitY = state.vy / speed;
-  const facingDot = velUnitX * unitX + velUnitY * unitY;
+  const facingDot = velUnitX * u.x + velUnitY * u.y;
 
   // If you have a reverse thruster, figure out whether using it is faster
   // than turning around and using your main thruster.
   if (physics.reverseThrust > 0 && physics.reverseAcceleration > 0) {
-    const degreesToTurn = TO_DEG * Math.acos(Math.max(-1, Math.min(1, -(velUnitX * unitX + velUnitY * unitY))));
+    const degreesToTurn = TO_DEG * Math.acos(Math.max(-1, Math.min(1, -(velUnitX * u.x + velUnitY * u.y))));
     let forwardTime = degreesToTurn / Math.max(physics.turnRate, 0.001) + stopTime;
     let reverseTime = (180. - degreesToTurn) / Math.max(physics.turnRate, 0.001)
       + speed / physics.reverseAcceleration;
@@ -465,7 +562,7 @@ export function stopCommand(
     // If you want to end up facing a specific direction, add the extra
     // turning time.
     if (direction) {
-      const dirLen = Math.hypot(direction.x, direction.y);
+      const dirLen = length(direction.x, direction.y);
       if (dirLen > 0) {
         const dirX = direction.x / dirLen;
         const dirY = direction.y / dirLen;
@@ -475,7 +572,7 @@ export function stopCommand(
         forwardTime += degreesFromBackwards / Math.max(physics.turnRate, 0.001);
         // Time to turn from facing forwards to target:
         const degreesFromForward = TO_DEG * Math.acos(
-          Math.max(-1, Math.min(1, dirX * unitX + dirY * unitY)));
+          Math.max(-1, Math.min(1, dirX * u.x + dirY * u.y)));
         reverseTime += degreesFromForward / Math.max(physics.turnRate, 0.001);
       }
     }
@@ -504,7 +601,8 @@ export function stopCommand(
 // and politics; those are not modeled here — docs/LIMITS.md.)
 export function canLand(state: FlightState, physics: ShipPhysics, planetX: number, planetY: number, landRadius: number): boolean {
   if (physics.maxVelocity <= 0) return false;
-  const dist = Math.hypot(state.x - planetX, state.y - planetY);
+  // distance.Length() < Radius() and velocity.Length() < 1 (Ship.cpp:2947-2963).
+  const dist = length(state.x - planetX, state.y - planetY);
   if (dist > landRadius) return false;
   return state.speed < 1.0;
 }
@@ -551,7 +649,7 @@ export function isReadyToJump(ctx: JumpContext): JumpReadiness {
   // The direction from the current system to the target system (map plane).
   const dirX = ctx.targetPosition.x - ctx.systemPosition.x;
   const dirY = ctx.targetPosition.y - ctx.systemPosition.y;
-  const dirLen = Math.hypot(dirX, dirY);
+  const dirLen = length(dirX, dirY);
   if (dirLen === 0) {
     // Both systems at the same map position — the reference's direction would
     // be a zero vector; treat the ship as aligned.
@@ -579,18 +677,20 @@ export function isReadyToJump(ctx: JumpContext): JumpReadiness {
     return { ready: false, reason: 'Slow below the hyperdrive jump speed to warp' };
   }
 
-  // Figure out if we're within one turn step of facing this system.
-  const facing = directionUnit(state.facing);
+  // Figure out if we're within one turn step of facing this system
+  // (Ship.cpp:3130-3137). Everything here is integer angle steps: the
+  // reference turns the quantized angle by one quantized turn step —
+  // `angle + TurnRate() * (left - !left)`, where the implicit Angle(double)
+  // rounds the rate to whole steps (Angle.cpp:79-86) — and compares the
+  // result to Angle(direction) with integer equality.
+  const facing = facingUnit(state.facing);
   const left = dirUnitX * facing.y - dirUnitY * facing.x < 0;
-  const turnedFacing = wrapDegrees(state.facing + physics.turnRate * (left ? 1 : -1));
-  const turned = directionUnit(turnedFacing);
+  const turnStep = llround(physics.turnRate * DEG_TO_STEP);
+  const turnedFacing = (state.facing + (left ? turnStep : -turnStep)) & ANGLE_MASK;
+  const turned = facingUnit(turnedFacing);
   const stillLeft = dirUnitX * turned.y - dirUnitY * turned.x < 0;
-  // The reference compares quantized Angle values; a degree difference below
-  // half an angle step (360/65536) counts as the same angle.
-  const targetAngle = angleOf({ x: dirUnitX, y: dirUnitY });
-  let delta = wrapDegrees(turnedFacing - targetAngle);
-  if (delta < 0) delta = -delta;
-  if (left === stillLeft && delta > 0.003) {
+  const targetSteps = angleToSteps({ x: dirUnitX, y: dirUnitY });
+  if (left === stillLeft && turnedFacing !== targetSteps) {
     return { ready: false, reason: 'Point at the target system to jump' };
   }
 
@@ -610,7 +710,7 @@ export function prepareForHyperspace(ctx: JumpContext): FlightInput {
   // The direction to the target system (map plane), unnormalized.
   const dirX = ctx.targetPosition.x - ctx.systemPosition.x;
   const dirY = ctx.targetPosition.y - ctx.systemPosition.y;
-  const dirLen = Math.hypot(dirX, dirY);
+  const dirLen = length(dirX, dirY);
   if (dirLen === 0) return { ...NO_INPUT };
   const dirUnitX = dirX / dirLen;
   const dirUnitY = dirY / dirLen;
@@ -633,7 +733,9 @@ export function prepareForHyperspace(ctx: JumpContext): FlightInput {
     const normalY = dirUnitX;
     const deviation = state.vx * normalX + state.vy * normalY;
     if (Math.abs(deviation) > ctx.scramThreshold) {
-      const facing = directionUnit(state.facing);
+      // Angle::Unit() at the quantized facing (AI.cpp PrepareForHyperspace:
+      // ship.Facing().Unit()).
+      const facing = facingUnit(state.facing);
       let maneuverX = dirUnitX;
       let maneuverY = dirUnitY;
       if ((facing.x * normalX + facing.y * normalY < 0) === (deviation < 0)) {
@@ -700,13 +802,15 @@ export function hyperspaceExitVelocity(physics: ShipPhysics): number {
 
 // The reference's exit position: the ship leaves hyperspace HYPERSPACE_EXIT_
 // DISTANCE away from the target point, on the side opposite its facing, so it
-// decelerates toward the target.
+// decelerates toward the target — `position = target − distance ×
+// angle.Unit()`, the table lookup at the quantized angle (Ship.cpp
+// DoHyperspaceLogic).
 export function hyperspaceExitPosition(
   targetX: number,
   targetY: number,
-  facingDeg: number,
+  facingSteps: number,
 ): { x: number; y: number } {
-  const facing = directionUnit(facingDeg);
+  const facing = facingUnit(facingSteps);
   return {
     x: targetX - HYPERSPACE_EXIT_DISTANCE * facing.x,
     y: targetY - HYPERSPACE_EXIT_DISTANCE * facing.y,
@@ -714,5 +818,5 @@ export function hyperspaceExitPosition(
 }
 
 export function distanceToPlanet(state: FlightState, planetX: number, planetY: number): number {
-  return Math.hypot(state.x - planetX, state.y - planetY);
+  return length(state.x - planetX, state.y - planetY);
 }
