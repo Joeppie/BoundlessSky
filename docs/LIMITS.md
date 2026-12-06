@@ -318,10 +318,7 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   a commodity inventory itself — nothing mines, harvests or trades in this
   build, so Intro [2.1 Interceptor]'s "require Silicon 5" is unattainable and
   its on-visit dialog fires instead of completing, exactly as the reference
-  behaves for a pilot who cannot mine; NPC escort objectives (the Interceptor
-  tier's `npc` blocks are parsed as warnings, not modeled — that tier's [1]
-  cannot complete on NPC success, and its completion conditions the reference
-  ties to NPCs are absent); the in-flight offer locations
+  behaves for a pilot who cannot mine; the in-flight offer locations
   (boarding/assisting/entering/transition — the offer step routes
   spaceport/landing only, so the invalid-start guards at the shipyard never
   fire); the daily toast messages (a passed deadline is warned and surfaced at

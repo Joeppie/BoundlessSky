@@ -235,6 +235,37 @@ substitution plus a phrase loader for the on-visit dialog — only then do the
 parity additionally needs fleets, NPCActions and the personality catalog for
 the other 161 missions.
 
+**Closed 2026-12-06 (the intro line's reach).** `src/game/NPC.ts` — the
+block grammar parsed in full (objectives → succeedIf/failIf bits, save →
+failIf DESTROY per NPC.cpp:89-90, government/personality/ship/fleet/system/
+planet/toSpawn/toDespawn/dialog/on-triggers carried; unrecognized forms warn
+rather than drop), and the runtime methods mirrored one-for-one:
+updateSpawning/shouldSpawn (NPC.cpp:399-422), Do (:445-518 — the
+player-origin filter, ASSIST clears DISABLE, CAPTURE folds into DESTROY),
+hasSucceeded/hasFailed (:522-578/:599-618 — unspawned ignores objectives),
+isLeftBehind (:583-596), fillSubstitutions (:704-708 — `<npc>` from the
+first ship's given name, the phrase layer from #7). Mission gates folded in
+(Mission.cpp:1123-1125/:1158-1160 — note: the reference's IsFailed returns
+true on the FIRST failed NPC, not every); spawn at takeoff with
+toSpawn/toDespawn re-evaluation (PlayerInfo.cpp:1819-1821, 2522-2526),
+placement at the hyperspace entry ring / planet surface with escort follow
+slots (Engine.cpp:368-443), destroy events routed through the mission
+(Mission.cpp:1479-1487) with the reference's failure message, the landing
+sweep of unregistered destroys (PlayerInfo.cpp:4884-4890). AI at the intro
+scale: escorts follow (AI.cpp:2264-2298) but re-place rather than jump with
+the flagship (EscortsReadyToJump, :126-143 — documented); plunderers engage
+via the existing politics-based traffic combat; timid flight-from-danger,
+nemesis targeting, plunders-of-non-enemy not modeled — recorded in code.
+Reductions: fleets not instantiated (warn at spawn), on-trigger actions held
+(warn once when fired), NPC event bits not in the save schema (a loaded
+convoy forgets its scars — flagged, not faked). Honest reachability note:
+the intro escort missions' on-visit phrases are unreachable by the
+reference's own rule (a bare `save` block succeeds unless the convoy dies,
+and death takes the fail path) — the mechanism is proven by a synthetic
+accompany mission. 24 new tests (NPC.test.ts + MissionLine escort/fail/
+sweep walks); drift detectors updated honestly (npc warnings resolve;
+`mark` still warns); 566 total green.
+
 ### #5 Mission timers — measured 2026-12-06
 
 **Reference (v0.11.4).** `timer <frames> [randomFrames]` is a mission-node
@@ -874,9 +905,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5 and #7 closed
-(see their reports); the queue serializes by file conflict — #3 NPC →
-#4 waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7 and #3
+closed (see their reports); the queue serializes by file conflict — #4
+waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions
