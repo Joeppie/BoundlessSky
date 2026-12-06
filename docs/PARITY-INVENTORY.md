@@ -277,7 +277,8 @@ the other 161 missions.
 **Closed 2026-12-06 (the intro line's reach).** `src/game/NPC.ts` — the
 block grammar parsed in full (objectives → succeedIf/failIf bits, save →
 failIf DESTROY per NPC.cpp:89-90, government/personality/ship/fleet/system/
-planet/toSpawn/toDespawn/dialog/on-triggers carried; unrecognized forms warn
+planet/toSpawn/toDespawn/dialog/on-triggers carried (on-triggers parse,
+fire and dispatch since wave 3A); unrecognized forms warn
 rather than drop), and the runtime methods mirrored one-for-one:
 updateSpawning/shouldSpawn (NPC.cpp:399-422), Do (:445-518 — the
 player-origin filter, ASSIST clears DISABLE, CAPTURE folds into DESTROY),
@@ -295,8 +296,10 @@ scale: escorts follow (AI.cpp:2264-2298) but re-place rather than jump with
 the flagship (EscortsReadyToJump, :126-143 — documented); plunderers engage
 via the existing politics-based traffic combat; timid flight-from-danger,
 nemesis targeting, plunders-of-non-enemy not modeled — recorded in code.
-Reductions: fleets not instantiated (warn at spawn), on-trigger actions held
-(warn once when fired). NPC runtime state now persists (closed 2026-12-06 —
+Fleets instantiate and on-triggers dispatch (closed 2026-12-06 — wave 3A:
+the NPC.cpp:663-696 conversion at first placement — the reference converts
+at Instantiate, a documented timing deviation — and the NPC::DoActions
+dispatch with the one-shot latch persisted). NPC runtime state now persists (closed 2026-12-06 —
 the save-schema package: NPC.serializeState/applyState ride the mission
 blob, scars and spawn latches included, MissionSaveState.test.ts). Honest
 reachability note:
@@ -890,10 +893,10 @@ them as landable either" was inaccurate for named nested objects — reworded
 
 | Measure | Reference data | Ours |
 |---|---|---|
-| Mission entries, whole tree | **2347** in 83 files (2347 unique names, 0 dups — the inventory's earlier 2342 was off by 5) | **53** (2.3% of all; 3.5% of the 1519 panel-offerable spaceport/landing/shipyard/outfitter; **0** of 748 job-location, **0** of 80 in-flight) |
+| Mission entries, whole tree | **2347** in 83 files (2347 unique names, 0 dups — the inventory's earlier 2342 was off by 5) | **53** (2.3% of all; 3.5% of the 1519 panel-offerable spaceport/landing/shipyard/outfitter — every endpoint type now parses, gates and routes since wave 3B; **0** of 748 job-location, **0** of 80 in-flight — the intro pool carries none; in-flight offers route on system entry, wave 3B) |
 | By government dir | human 1126, coalition 248, wanderer 203, hai 167, remnant 151, successors 109, kahet 97, avgi 89, gegno 42, sheragi 33, korath 30, drak 13, incipias 11, quarg 8, rulei 7, root 5, pug 4, _deprecated 3, bunrodea 1 | — |
 | Top files | human missions 189, human jobs 161, kahet 96, deep 87, coalition 87, wanderers start 81, pirate jobs 80, wanderers middle 79, remnant 1 intro 75, hai jobs 75, coalition jobs 74, hai 59, fw3 57, **intro 53**, fw2 52 | — |
-| By location key | landing 981, job 748, spaceport 533, entering 46, transition 15, assisting 11, boarding 8, shipyard 4, outfitter 1 | spaceport 46, landing 4, shipyard 3 (guards unrouted) |
+| By location key | landing 981, job 748, spaceport 533, entering 46, transition 15, assisting 11, boarding 8, shipyard 4, outfitter 1 | spaceport 46, landing 4, shipyard 3 (guards routed — wave 3B) |
 | Conversations | **54 named** stock defs (18 files: intro 14, flight checks 5, starts 5, deep 4, boarding 4, …) + **1701 inline** nodes + **126 nested named refs** (all resolve tree-wide) | 14 named + 45 inline = 59 defs; 58 named refs (22 offer + 36 complete), **0 dangling**; decline/abort/fail refs unparsed (none in intro file) |
 | Parse warnings, intro pool | — | 69: 12 npc + 2 clearance + 1 mark + 1 on-enter unrecognized, 3 on-visit phrase, 50 incomplete-assignment |
 | Starter-system offer surface | per starter planet: 1 explicit-source mission (the Intro [0] line) + attribute-filtered tail — Rutilicus/dirt belt 28, Aludra/deep 54, Alhena/paradise 30, Scheat/core 26 — plus government-wide jobs (gov+attr upper bound 160/186/162/50, of which jobs 90/112/102/32) | **1 per starter system** (the fixed quest line) |
@@ -904,7 +907,8 @@ them as landable either" was inaccurate for named nested objects — reworded
 **mechanics, not content**: a whole-tree registry loader (UniverseObjects.cpp:
 37-77, 364-530), a stock-conversation registry with inline/stock dispatch
 (MissionAction.cpp:94-97), offer-surface routing (in-flight locations
-PlayerInfo.cpp:2572-2645, job board :4846-4850, shipyard/outfitter panels),
+PlayerInfo.cpp:2572-2645, job board :4846-4850, shipyard/outfitter panels
+— landed 2026-12-06, wave 3B),
 shrouded/hidden knowledge gating (System.cpp:797-810, PlayerInfo.cpp:
 3051-3105) — and because almost every one of the 2347 missions rides on
 completion machinery we lack, the gaps it depends on: npc blocks (#3),
@@ -949,10 +953,11 @@ hyperjumps, entry/previous records, name readers); the knowledge gating
 :3128-3143 — MapScreen's existing hasSeen/knowsName consumption now rides
 faithful rules). The Coalition: Ringworld Workers 1 oracle now offers
 end-to-end (#6's deferral warnings resolved). Documented partials (cited in
-code): in-flight locations not routed (entering/transition parse into the
-default location); shipyard/outfitter offer surfaces; ship-attribute
+code): ship-attribute
 live-outfit recompute; view-range reduced to direct links; entry jump-vs-
-hyperdrive; combat-rating/event:/language:/reputation: conditions;
+hyperdrive; the event:/language:/reputation: condition write sides (the
+combat-rating write closed 2026-12-06 — wave 2; the in-flight locations +
+shipyard/outfitter offer surfaces closed 2026-12-06 — wave 3B);
 visit-dialog text only; failMission applies at once vs the reference's
 deferred "when safe" removal (same end state); action conditions apply
 before the fails. 70+ tests across the registry/filters/conditions/knowledge/
@@ -1135,18 +1140,17 @@ Engine.cpp:1835-1837); escort re-place vs the jump-gated routing
 app-layer reductions headless-testable.
 
 **Reported — unimplemented parity (deterministic once built; each is a
-scope decision, not a verification gap):** NPC fleet
-instantiation + on-trigger actions at scale (held/warn today; M); the
-personality catalog beyond intro scale (L, partially human-audit); in-flight
-offer locations (entering/transition parse into the default location; M);
-shipyard/outfitter offer surfaces (S-M); live-outfit recompute for ship
+scope decision, not a verification gap):** the
+personality catalog beyond intro scale (L, partially human-audit); live-outfit recompute for ship
 attributes (S); the event:/language:/reputation: WRITE sides (reads work
 through plain entries — writes need campaign events or the reputation
 model; mixed); bay propagation. The chassis-depreciation
 record and the negative stock state were RE-MEASURED 2026-12-06 and stay
 absent by decision (no observable reader in this build — documented in
 code, no dead code). CLOSED since the audit: traffic harvesting + the
-harvested-record + the combat-rating write (wave 2).
+harvested-record + the combat-rating write (wave 2); NPC fleet
+instantiation + on-trigger NPCActions (wave 3A); in-flight offer locations
++ shipyard/outfitter offer surfaces (wave 3B).
 
 **Parity-completion run (owner: "implement the unimplemented parity,
 please") — wave status, 2026-12-06:** wave 1 CLOSED — whole-tree phrase
@@ -1177,8 +1181,23 @@ wave 3. The package CLOSED 2026-12-06 — all five defects fixed against the
 reference plus the turret swivel in full (the aim/fire core landed with no
 partial; the reductions are the unparsed ship-file hardpoint arcs — none
 served — no opportunistic sweep, one aim target per ship), 14 tests,
-the flight + mobile e2e specs re-pointed to the new gestures. Wave 3:
-NPC fleets/on-trigger ‖ in-flight + panel offer surfaces.
+the flight + mobile e2e specs re-pointed to the new gestures. Wave 3
+CLOSED 2026-12-06 — 3A: NPC fleet instantiation (the NPC.cpp:663-696
+conversion at first placement with the timing deviation documented, the
+Fleet.cpp Place chain, given names, the home-system rule, the
+post-conversion `<npc>` fill; reach: 412 of 2347 missions carry npc fleets)
++ on-trigger NPCActions (the NPC::DoActions dispatch — the seven rules, the
+one-shot latch persisted through firedActions; reach: 66 missions;
+ENCOUNTER dormant — nothing posts the bit, no proximity model). 3B: the ten
+endpoint locations parse + gate faithfully (Mission.cpp:240-264/:1001-1021),
+in-flight entering/transition offers route on system entry (the
+CreateEnteringMissions/CreateTransitionMissions chain + the blocked-in-flight
+scan asymmetry), the shipyard/outfitter panels run the offer step (the
+5-mission gap closes — the panel-offerable 1519 all routable; the JOB_BOARD
+surface stays unwired, zero data reach). 45 tests. A pre-existing
+date-aliasing bug was found and reported (PlayerInfo.new binds the scenario
+Date by reference — days-since-start reads 0 forever, gating the shipyard
+guards' real app reach) — queued for wave 4.
 Wave 4: personality catalog ‖ live-outfit recompute + reputation wiring.
 Blocked by absent mechanics,
 documented not faked: `event:` writes (campaign events, Milestone 4),

@@ -353,19 +353,22 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   off-world legs, CargoHold.cpp:565-584); hired crew and parked ships (the
   capacity sum counts every owned ship; the reference sums the ships at the
   player's planet, non-parked, with hired crew subtracted — PlayerInfo.cpp:
-  1696-1712); the in-flight offer locations
-  (boarding/assisting/entering/transition — entering/transition parse into
-  the default location, and the offer step routes spaceport/landing only, so
-  the invalid-start guards at the shipyard never fire) and the
-  shipyard/outfitter offer surfaces; the daily toast messages (a passed
+  1696-1712); the in-flight offer locations' remaining gap — boarding/
+  assisting parse and gate but no surface carries a boarded ship (no
+  boarding flow); entering/transition and the shipyard/outfitter panels'
+  offer step closed 2026-12-06 (wave 3B — the invalid-start guards fire);
+  the daily toast messages (a passed
   deadline is warned and surfaced at the next landing, not toasted
   mid-flight); the mission
   panel's list-over-star-map integration (the list is its own screen; the map
   carries the destination pointers).
-- **One offer at a time, from the planet menu** — the reference offers from
+- **One offer at a time** — the reference offers from
   each sub-panel (spaceport, landing, shipyard, outfitter, job board) as its
   panels step; this app's planet menu stands in for the spaceport/landing
-  panels, and the shipyard screen has no offer step yet. Within a visit, a
+  panels, and the shipyard/outfitter screens run the offer step since
+  2026-12-06 (wave 3B — the panel stays open under the offer and re-runs on
+  fleet change, per the reference; the job board surface stays unwired —
+  zero data missions carry the location at this pin). Within a visit, a
   deferred mission is not re-offered until the next landing (the reference's
   CreateMissions-on-Land); a declined or accepted mission never is again (the
   repeat cap — every unique mission, including every intro mission, is
