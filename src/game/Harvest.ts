@@ -32,11 +32,6 @@
 //     in proportion to the amount moved.
 //
 // This build's reductions (documented):
-//   - Only the player's flagship collects: the reference's traffic ships with
-//     the harvest personality run AI::DoHarvesting (AI.cpp:3366-3420 — target
-//     selection, rendezvous interception, the 10-frame re-check); our
-//     traffic has no flotsam-chasing behavior (Traffic.ts's miner hulls hold
-//     at asteroids visually and produce nothing — the documented partial).
 //   - The pickup bound is circular: the reference sweeps the ship's sprite
 //     mask against the radius-5 circle; this build's collision model is the
 //     SHIP_RADIUS circle (FlightScreen.ts), so the bound is the sum of the
@@ -44,8 +39,30 @@
 //   - The box's spin/frame-rate and the "flotsam death" visual are view
 //     fodder the module does not carry; the sprite choice lives in the view
 //     (the outfit's "flotsam sprite", Flotsam.cpp:88-93).
-//   - PlayerInfo::Harvest's harvested-record (PlayerInfo.cpp:3655-3659 — a
-//     (system, outfit) set no loaded mission reads) is not kept.
+//
+// Traffic harvesting (wave 2, item 3): the traffic ships' side of the loop is
+// implemented — a mining-personality ship mines a minable with its own
+// weapons (the same drop chain above), and a harvests-personality ship chases
+// the flotsam and collects it into ITS OWN hold (the TrafficHold below — the
+// reference's CargoHold at traffic scale: AI.cpp:1057-1098's gates read
+// Cargo().Free(), Ship.cpp:4424-4431 CanPickUp reads the hold's free space).
+// The chase itself (AI::DoHarvesting, AI.cpp:3368-3429) lives in
+// src/game/Traffic.ts; what the traffic hold does NOT get is the loop's
+// last stage: the reference's traffic ships keep their ore when they fill up
+// and simply roam until they land — and a landed non-special ship ceases to
+// exist (Ship.cpp:5427-5430, :5442-5456), ore and all. There is no
+// landing-to-sell flow for traffic ships in the reference, so none is built
+// here (the expressible half ends at the hold).
+//
+// PlayerInfo::Harvest's harvested-record (PlayerInfo.cpp:3655-3659) IS kept
+// now (src/game/PlayerInfo.ts): the (system, outfit) pairs the reference
+// records when one of the player's ships collects minable-tagged flotsam
+// (Engine.cpp:2775-2780) and persists ("harvested" block, PlayerInfo.cpp:
+// 5330-5349). Its readers in the reference — the map outfitter panel's
+// known-minable catalog (MapOutfitterPanel.cpp:131-132, :306-311) and the
+// HasMapped/Map minable gates (PlayerInfo.cpp:3200-3231, reached from the
+// "map" GameAction, GameAction.cpp:43-48) — are surfaces this build does not
+// carry, so the record has no reader here (documented, not faked).
 
 import { randomBinomial, randomInt } from './Random';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
@@ -257,5 +274,53 @@ export function transferFlotsam(
   }
   item.count -= amount;
   if (item.count <= 0) item.dead = true;
+  return amount;
+}
+
+// --- the traffic ship's hold (wave 2, item 3) --------------------------------
+
+// A traffic ship's cargo hold — the reference's CargoHold at traffic scale.
+// Every traffic ship carries one (the reference's ships all have a CargoHold;
+// the mining gates read its free space, AI.cpp:1069 Cargo().Free() >= 5, and
+// Ship.cpp:4424-4431 CanPickUp reads it per flotsam unit). The reduction:
+// the reference's hold also carries mission cargo and commodities; a traffic
+// ship's hold only ever holds what it harvests.
+export interface TrafficHold {
+  // outfit name → units held.
+  cargo: Map<string, number>;
+  // Tons occupied (Σ units × the outfit's mass — the reference's CargoHold
+  // tracks used tonnage, CargoHold.cpp's Add/Free).
+  used: number;
+  // The hull's cargo space in tons (the aggregated "cargo space" attribute —
+  // CargoHold::SetSize(cache.cargoSpace), Ship.cpp:4145-4147).
+  capacity: number;
+}
+
+export function createTrafficHold(capacity: number): TrafficHold {
+  return { cargo: new Map(), used: 0, capacity };
+}
+
+// The reference's CargoHold::Free() (CargoHold.cpp:175-178): the capacity
+// minus the tonnage occupied. The mining gate reads it against 5 (AI.cpp:
+// 1069); CanPickUp reads it against one unit's size (Ship.cpp:4430).
+export function trafficHoldFree(hold: TrafficHold): number {
+  return hold.capacity - hold.used;
+}
+
+// Add units to the hold — the reference's CargoHold::Add(const Outfit*,
+// amount) clamp (CargoHold.cpp:523-537): with a positive mass the amount is
+// capped at the integer-truncated free tonnage over the mass; a mass-0 outfit
+// is unclamped. Returns how many units fit (what went in).
+export function trafficHoldAdd(
+  hold: TrafficHold,
+  outfit: string,
+  count: number,
+  mass: number,
+): number {
+  let amount = count;
+  if (mass > 0)
+    amount = Math.max(0, Math.min(count, Math.trunc(trafficHoldFree(hold) / mass)));
+  hold.cargo.set(outfit, (hold.cargo.get(outfit) ?? 0) + amount);
+  hold.used += amount * mass;
   return amount;
 }

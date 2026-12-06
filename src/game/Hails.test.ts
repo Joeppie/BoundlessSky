@@ -195,9 +195,9 @@ describe('The H-key hail (hail(), HailPanel.cpp:56-140)', () => {
   it('draws the disabled pools when the ship is disabled', () => {
     // The reference's IsDisabled arm (Government.cpp:711-713): an enemy
     // disabled ship answers "hostile disabled ...", a friendly one
-    // "friendly disabled ...". This build's combat destroys rather than
-    // disables, so the flight view always passes false (Hails.ts header) —
-    // the pools are exercised here.
+    // "friendly disabled ...". The flight view passes the real disabled
+    // state (wave 2 — ship.disabled, set when the hull crosses the
+    // minimum-hull threshold); these pools render the same either way.
     const disabledFoe = hail(target({ government: 'Pirate', isDisabled: true }), context({ rand: fixedRender(0.5) }));
     expect(disabledFoe.kind).toBe('ship');
     if (disabledFoe.kind !== 'ship') return;

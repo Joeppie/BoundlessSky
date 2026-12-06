@@ -26,17 +26,25 @@
 // checks. Mission NPC ships are placed here (spawnMissionNpcs — the reference's
 // Engine::Place, Engine.cpp:368-443): the intro line's escort convoys follow
 // the player and the pirate blocks engage through the traffic combat AI;
-// destroys route into the mission's NPC gates (src/game/NPC.ts). Weapons are
-// implemented (src/game/Weapons.ts — the reference's firing/projectile/damage
-// models; Tab fires, the reference's primary-weapon key): the player's
-// installed weapon outfits fire, projectiles and beams hit traffic ships and
-// asteroids, and destroyed ships explode. The effects are shader-drawn on a
-// WebGL layer over the map (src/render/EffectsLayer.ts). Recorded gaps: no
-// ammunition consumption (no cargo model), no turret auto-aim, and no
-// game-over flow beyond the reference's destroyed message. Traffic return fire
-// is implemented (src/game/TrafficCombat.ts — the reference's attack AI):
-// hostile traffic turns, approaches and shoots, so the player's damage
-// pipeline is live.
+// destroys and disables route into the mission's NPC gates (src/game/NPC.ts).
+// Weapons are implemented (src/game/Weapons.ts — the reference's firing/
+// projectile/damage models; Tab fires, the reference's primary-weapon key):
+// the player's installed weapon outfits fire, projectiles and beams hit
+// traffic ships and asteroids, and destroyed ships explode. A traffic ship
+// whose hull drops below its minimum-hull threshold (Ship.cpp:4660-4677) is
+// DISABLED, not destroyed (wave 2): it drifts to a stop, stops fighting and
+// mining, answers hails from its government's disabled pools, and the
+// player's disable writes the combat rating (PlayerInfo.cpp:2891-2901) and
+// routes the NPC gates. Traffic harvesting is live (wave 2, item 3 —
+// src/game/Harvest.ts + src/game/Traffic.ts stepMining/stepHarvestChase):
+// mining-personality ships mine minables with their weapons, harvests-
+// personality ships chase the flotsam into their own holds. The effects are
+// shader-drawn on a WebGL layer over the map (src/render/EffectsLayer.ts).
+// Recorded gaps: no ammunition consumption (no cargo model), no turret
+// auto-aim, and no game-over flow beyond the reference's destroyed message.
+// Traffic return fire is implemented (src/game/TrafficCombat.ts — the
+// reference's attack AI): hostile traffic turns, approaches and shoots, so
+// the player's damage pipeline is live.
 
 import { createScreen, playEnter, type Panel } from './Panel';
 import { MapScreen } from './MapScreen';
@@ -74,6 +82,7 @@ import {
   stepTraffic,
   makeSwarmShip,
   assembleTrafficShip,
+  crossesDisabledBoundary,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
   type TrafficMinable,
@@ -85,6 +94,9 @@ import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
 import type { Mission } from '../game/Mission';
 import type { InstalledOutfit } from '../game/ShipInfo';
 import {
+  AIM_TOLERANCE_DEG,
+  angleDelta,
+  facingToward,
   noCombatState,
   stepTrafficCombatAI,
   type CombatantView,
@@ -1239,9 +1251,11 @@ export class FlightScreen {
   // within the pickup bound of the player's ship that CanPickUp (Ship.cpp:
   // 4424-4431 — the hold's free space covers one unit's size) transfers into
   // the hold (Flotsam::TransferTo, :196-212) and posts the pickup message.
-  // Only the player's flagship collects: the traffic harvest personality's
-  // flotsam-chasing AI (AI.cpp:3366-3420 DoHarvesting) is the documented
-  // partial (src/game/Harvest.ts header).
+  // Only the player's flagship collects; the traffic harvest personality's
+  // flotsam-chasing AI runs in src/game/Traffic.ts (stepHarvestChase —
+  // AI.cpp:3368-3429). A minable-tagged pickup records the (system, outfit)
+  // pair (PlayerInfo::Harvest, PlayerInfo.cpp:3655-3659, via Engine.cpp:
+  // 2775-2780).
   private collectFlotsam(): void {
     if (!this.flotsamItems.length) return;
     const pickupRadius = flotsamPickupRadius(SHIP_RADIUS, FLOTSAM_BOX_RADIUS);
@@ -1251,13 +1265,20 @@ export class FlightScreen {
       if (distance > pickupRadius) continue;
       const unitSize = this.harvestUnitSize(item.outfit);
       if (!canPickUp(this.player.freeSpace(), unitSize)) continue;
+      const outfit = item.outfit;
       const amount = transferFlotsam(
         item,
-        (outfit, count) => this.player.addHarvestedOutfit(outfit, count),
+        (o, count) => this.player.addHarvestedOutfit(o, count),
         this.state.vx,
         this.state.vy,
       );
-      if (amount > 0) this.reportPickup(item.outfit, amount, unitSize);
+      if (amount > 0) {
+        this.reportPickup(outfit, amount, unitSize);
+        // The harvested record: the reference records the pair when the
+        // collected outfit carries the "minable" attribute (Engine.cpp:
+        // 2777-2780).
+        if (this.harvestOutfits.get(outfit)?.minable) this.player.recordHarvest(outfit);
+      }
     }
     this.flotsamItems = this.flotsamItems.filter(it => !it.dead);
   }
@@ -1422,13 +1443,18 @@ export class FlightScreen {
     }).catch((err) => console.warn('fleet data failed to load', err));
   }
 
-  // The minable asteroids' current positions — miners fly to and hold at
-  // these. A depleted minable has left the field (src/game/Harvest.ts).
+  // The minable asteroids' current positions — miners fly to and fire at
+  // these. `index` is the scene asteroid's index (the mining target's
+  // identity and the weapon step's minable-hit id). A depleted minable has
+  // left the field (src/game/Harvest.ts).
   private trafficMinables(): TrafficMinable[] {
     if (!this.scene) return [];
-    return this.scene.asteroids
-      .filter((a) => a.minable && !this.minableStates.get(a)?.depleted)
-      .map((a) => ({ x: a.x, y: a.y }));
+    const out: TrafficMinable[] = [];
+    this.scene.asteroids.forEach((a, index) => {
+      if (!a.minable || this.minableStates.get(a)?.depleted) return;
+      out.push({ x: a.x, y: a.y, index });
+    });
+    return out;
   }
 
   // --- mission NPCs (src/game/NPC.ts) ----------------------------------------
@@ -1597,6 +1623,35 @@ export class FlightScreen {
     if (visual) this.trafficVisuals.push({ kind: visual, x, y });
   }
 
+  // The disabled check the view runs after every ship hit (wave 2, item 1):
+  // a traffic ship whose hull crossed its minimum-hull threshold (Ship::
+  // IsDisabled, Ship.cpp:2914-2921 — minimumHullFor computed it at spawn) is
+  // DISABLED, not destroyed (hull below zero is the destruction event, the
+  // 'destroyed' case below). The DISABLE event rides:
+  //   - the combat rating — the player's government disabling a ship that is
+  //     not its own (PlayerInfo::HandleEvent, PlayerInfo.cpp:2891-2901: the
+  //     actor-government gate + !IsYours; traffic ships never are the
+  //     player's), and
+  //   - the mission/NPC routing (routeNpcEvent below) — NPC.cpp:481-484's
+  //     player-only bits do NOT include DISABLE, so the bit counts whoever
+  //     fired it: an escort disabled by pirates stands immobile for the
+  //     convoy's accompany gate (NPC.cpp:543-553), and a "disable" objective
+  //     succeeds on it (NPC.cpp:98).
+  // The reference posts no message for a disable (HandleEvent's rating arm is
+  // the whole of it) — the ship visibly stopping is the feedback, and the
+  // disabled hail pools answer a hail (the hail site below).
+  private checkDisabledTransition(targetId: string, actorIsPlayer: boolean): void {
+    const entry = this.trafficCombatById.get(targetId);
+    // The player's own combatant is not here — the player's disabled state
+    // belongs to the game-over flow (docs/LIMITS.md), out of this package.
+    if (!entry) return;
+    const ship = entry.ship;
+    if (ship.dead || !crossesDisabledBoundary(ship, entry.combat.hull)) return;
+    ship.disabled = true;
+    if (actorIsPlayer) this.player.addCombatRating(ship.cost);
+    this.routeNpcEvent(ship, SHIP_EVENT.DISABLE, actorIsPlayer);
+  }
+
   // Route one traffic ship's event into its mission's NPC — the reference's
   // ShipEvent path (Mission.cpp:1479-1487 → NPC.cpp:445-518): the NPC
   // records the event bits and messages the status transition.
@@ -1719,10 +1774,12 @@ export class FlightScreen {
       // The reference reads the hull's category for the Drone gate
       // (HailPanel.cpp:61-62); the catalog carries it.
       category: fleet?.catalog.get(ship.name)?.category ?? '',
-      // The reference's Ship::IsDisabled: this build's combat destroys
-      // rather than disables (a dead ship cannot be targeted), so the
-      // disabled pools never answer here — the Hails.ts header documents it.
-      isDisabled: false,
+      // The reference's Ship::IsDisabled (Government::GetHail's pool arm,
+      // Government.cpp:709-714): a disabled ship answers from its
+      // government's disabled pool — the real disabled state (wave 2, item
+      // 1) drives it; a dead ship cannot be targeted, so the hail site never
+      // sees one.
+      isDisabled: ship.disabled,
     }, {
       governments: fleet?.governments ?? null,
       politics: fleet?.politics ?? null,
@@ -1932,6 +1989,10 @@ export class FlightScreen {
     const governmentOf = new Map(views.map((c) => [c.id, c.government]));
     for (const ship of this.traffic) {
       if (ship.dead) continue;
+      // A disabled ship cannot fight (CannotAct, Ship.cpp:2973-2981): no
+      // target pick, no fire — its AI state stands untouched (it does not
+      // recover in this build — Traffic.ts's stepTraffic drift note).
+      if (ship.disabled) continue;
       const pair = this.ensureTrafficCombat(ship);
       if (!pair) continue;
       const selfEntry = this.trafficCombat.get(ship);
@@ -1941,8 +2002,15 @@ export class FlightScreen {
         pair.state,
         { candidates: views, isEnemy: (a, b) => politics.isEnemy(a, b) },
       );
-      if (!target) continue;
-      const firing = pair.state.aimOk && pair.system.mounts.some((m) => m.cooldown <= 0);
+      // The fire gate: the combat aim, or — a ship mining with no combat
+      // target (AI.cpp:1067's !target gate) — the aim at its asteroid (the
+      // reference's AutoFire on the asteroid target, AI.cpp:3355-3356).
+      const mining = !target && ship.mineId >= 0;
+      if (!target && !mining) continue;
+      const firing = (target
+        ? pair.state.aimOk
+        : this.miningAimOk(ship, pair.state.maxRange))
+        && pair.system.mounts.some((m) => m.cooldown <= 0);
       const result = pair.system.step({
         shooter: {
           x: ship.state.x,
@@ -1954,16 +2022,57 @@ export class FlightScreen {
         },
         firing,
         targets: combatants.filter((c) => c.id !== selfEntry.combat.id),
-        asteroids: [],
+        // The minables as hittable bodies — the reference's CanCollideMinables
+        // default (Weapon.cpp:55-61/:75-76: no served weapon turns minable
+        // collisions off), so every ship's weapons can hit them: the mining
+        // ships' lasers mine, and stray combat fire can deplete a rock too
+        // (the hit's asteroidId routes the damage, handleWeaponEvents).
+        //
+        // Known pre-existing gap (Weapons.ts is outside this package's scope):
+        // the reference defaults a weapon's "minable damage" to its hull
+        // damage (Weapon.cpp:408-409); this build's WeaponSpec defaults it to
+        // 0 (Weapons.ts:194 — no served weapon except the mining lasers states
+        // one). So a non-mining traffic ship's stray fire stops on a rock
+        // without chipping it, where the reference would deal hull damage.
+        asteroids: this.minableAsteroids(),
         // The reference's government filter (CollisionSet.cpp:184-187): the
         // shooter's enemy governments, plus its current target.
-        hittable: (c) => c.id === target.id || politics.isEnemy(ship.government, governmentOf.get(c.id) ?? ''),
+        hittable: (c) => (target !== null && c.id === target.id)
+          || politics.isEnemy(ship.government, governmentOf.get(c.id) ?? ''),
         rand: Math.random,
       });
       const audible =
         Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y) < TRAFFIC_FIRE_SOUND_RADIUS;
       this.handleWeaponEvents(result.events.map((e) => (e.kind === 'fire' ? { ...e, audible } : e)), false);
     }
+  }
+
+  // The minables as the traffic weapon world's asteroid bodies: the scene
+  // asteroid's index rides as the id so a hit routes the mining damage
+  // (handleWeaponEvents → damageMinable).
+  private minableAsteroids(): { x: number; y: number; radius: number; id: string }[] {
+    return this.trafficMinables().map((m) => ({
+      x: m.x,
+      y: m.y,
+      radius: ASTEROID_RADIUS,
+      id: String(m.index),
+    }));
+  }
+
+  // The mining fire gate — the same aim stand-in the combat gate uses (the
+  // facing-based firing model, TrafficCombat.ts header): the ship aimed at
+  // its asteroid within AIM_TOLERANCE_DEG and inside the weapon reach. The
+  // reference's AutoFire on an asteroid target fires when the projectile can
+  // reach it (the RendezvousTime ≤ lifetime check, AI.cpp:4290-4293).
+  private miningAimOk(ship: TrafficShip, maxRange: number): boolean {
+    if (!this.scene) return false;
+    const instance = this.scene.asteroids[ship.mineId];
+    if (!instance || !instance.minable || this.minableStates.get(instance)?.depleted) return false;
+    const dist = Math.hypot(instance.x - ship.state.x, instance.y - ship.state.y);
+    if (dist > maxRange) return false;
+    const aimDeg = facingToward(ship.state.x, ship.state.y, instance.x, instance.y);
+    const aimErr = Math.abs(angleDelta(stepsToDegrees(ship.state.facing), aimDeg));
+    return aimErr <= AIM_TOLERANCE_DEG;
   }
 
   // The test swarm (performance harness, docs/PERF.md): `count` hulls in
@@ -2196,10 +2305,18 @@ export class FlightScreen {
           // A minable struck: the mining damage and the prospecting land on
           // it (the reference's DamageProfile minable path, DamageProfile.cpp:
           // 117-121 + Minable.cpp:322-326); a destroyed one drops its
-          // payload. Only the player's weapons carry the ids — the traffic
-          // combat world passes no asteroids.
+          // payload. The ids ride on the player's weapons and the traffic
+          // mining fire (the traffic combat world passes the minables too —
+          // the reference's CanCollideMinables default).
           if (event.asteroidId !== undefined)
             this.damageMinable(Number(event.asteroidId), event.spec);
+          // The disabled transition (wave 2, item 1): the reference posts
+          // the DISABLE event off the hit that crosses the minimum-hull
+          // threshold (Ship::DoTakeDamage, Ship.cpp:4708-4717 —
+          // !wasDisabled && isDisabled). The combatant's hull is already
+          // updated — WeaponSystem.collide applies the damage before the
+          // event list reaches this handler.
+          if (event.targetId) this.checkDisabledTransition(event.targetId, actorIsPlayer);
           break;
         }
         case 'destroyed': {
@@ -2488,6 +2605,27 @@ export class FlightScreen {
       visuals: this.trafficVisuals,
       rand: Math.random,
       player: { x: this.state.x, y: this.state.y, facing: stepsToDegrees(this.state.facing) },
+      // The harvest context (wave 2, item 3): the live flotsam boxes, the
+      // unit tonnage and the same pickup bound the player's pass uses.
+      harvest: {
+        flotsam: this.flotsamItems,
+        unitSizeOf: (outfit) => this.harvestUnitSize(outfit),
+        pickupRadius: flotsamPickupRadius(SHIP_RADIUS, FLOTSAM_BOX_RADIUS),
+      },
+      // The mining gates' view knowledge (AI.cpp:1067-1073): IsArmed — the
+      // hull's default outfits carry a weapon (the same mount resolution
+      // ensureTrafficCombat runs) — and the !target gate: the ship's combat
+      // AI holds an enemy target (the state the previous step's
+      // stepTrafficCombat wrote; the one-step lag is the frame order's).
+      miningView: {
+        armed: (ship) => {
+          const model = this.trafficFleet?.catalog.get(ship.name);
+          if (!model || !this.weaponInfos) return false;
+          const installed = model.outfits.map((o) => ({ name: o.name, count: o.count }));
+          return createWeaponMounts(this.weaponInfos, installed).length > 0;
+        },
+        engaged: (ship) => this.trafficAI.get(ship)?.targetId != null,
+      },
     };
     const t0 = this.perfTiming ? performance.now() : 0;
     stepTraffic(this.traffic, ctx);

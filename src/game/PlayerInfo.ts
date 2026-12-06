@@ -241,6 +241,20 @@ export class PlayerInfo {
   // getBasis. Saved with the cargo (the reference's "basis" block,
   // PlayerInfo.cpp:440).
   costBasis = new Map<string, number>();
+  // The harvested record (the reference's PlayerInfo::harvested,
+  // PlayerInfo.h:581): the (system, outfit) pairs the pilot has learned to
+  // harvest — PlayerInfo::Harvest (PlayerInfo.cpp:3655-3659) records the
+  // pair when one of the player's ships collects minable-tagged flotsam
+  // (Engine.cpp:2775-2780); the reference persists it ("harvested" block,
+  // PlayerInfo.cpp:5330-5349, load :512-519). This build's shape: system
+  // name → the outfit names harvested there. Its readers in the reference —
+  // the map outfitter panel's known-minable catalog (MapOutfitterPanel.cpp:
+  // 131-132, :306-311) and the HasMapped/Map minable gates
+  // (PlayerInfo.cpp:3200-3231, reached from the "map" GameAction,
+  // GameAction.cpp:43-48) — are surfaces this build does not carry, so the
+  // record has no reader here (documented, not faked; src/game/Harvest.ts
+  // header).
+  harvested = new Map<string, Set<string>>();
   // The fleet's spare-outfit hold — the reference's PlayerInfo::Cargo()
   // (CargoHold::Save/Load persist it, PlayerInfo.cpp:5166, :439): the
   // destination of harvested flotsam (src/game/Harvest.ts), of an uninstall
@@ -403,10 +417,9 @@ export class PlayerInfo {
   //   - "combat rating" is a PLAIN condition in the reference too —
   //     HandleEvent writes it on an enemy DISABLE (PlayerInfo.cpp:2894-2901:
   //     rating += (cost + 250000) / 500000, capped at 2e9); the store reads
-  //     and writes plain entries, so the read side works (0 until written)
-  //     and mission actions can write it. The write path is absent: this
-  //     build's traffic model has no disable event (ships are only destroyed,
-  //     docs/LIMITS.md) — documented.
+  //     and writes plain entries, so the read side works (0 until written).
+  //     The write path landed with wave 2's disabled state (addCombatRating
+  //     below — the flight view calls it on a player-originated DISABLE).
   //   - "event: " / "language: " are plain conditions in the reference (no
   //     provider — verified): campaign events and conversations write them.
   //     The store's plain readings serve; nothing to register.
@@ -550,6 +563,7 @@ export class PlayerInfo {
     this.missionPassengers = new Map();
     this.commodities = new Map();
     this.costBasis = new Map();
+    this.harvested = new Map();
     this.cargo = new CargoHold();
     this.planetaryStorage = new Map();
     this.stock = new Map();
@@ -1389,6 +1403,47 @@ export class PlayerInfo {
     if (mass > 0)
       amount = Math.max(0, Math.min(count, Math.floor(this.freeSpacePrecise() / mass)));
     return this.cargo.add(outfit, amount, this.today());
+  }
+
+  // The reference's PlayerInfo::Harvest (PlayerInfo.cpp:3655-3659): record
+  // that the pilot knows this outfit is harvestable in the current system —
+  // the (system, outfit) pair the reference's harvested set carries. The
+  // reference gates on `type && system` (a known outfit and a known system);
+  // this build's callers pass a real outfit name and the view's system. The
+  // record's readers are the surfaces this build does not carry (the field
+  // note above); the write side and the save round-trip are the deliverable.
+  recordHarvest(outfit: string): void {
+    if (!outfit || !this.systemName) return;
+    let set = this.harvested.get(this.systemName);
+    if (!set) {
+      set = new Set();
+      this.harvested.set(this.systemName, set);
+    }
+    set.add(outfit);
+  }
+
+  // --- combat rating ----------------------------------------------------------
+
+  // The reference's PlayerInfo::HandleEvent combat-rating arm
+  // (PlayerInfo.cpp:2891-2901): disabling a ship that is not the player's own
+  // writes the rating —
+  //   rating = min(2e9, rating + (target.Cost() + 250000) / 500000)
+  // with the integer division the reference's int64 arithmetic performs. The
+  // gates the reference reads there: the event's actor government is the
+  // player's (the caller's actorIsPlayer — the flight view passes it) and the
+  // target is not the player's own ship (!event.Target()->IsYours() — traffic
+  // ships never are). "Cost" is Ship::Cost() (Ship.cpp:1612-1615): the
+  // aggregated attributes' cost (Ship.cpp:1065-1074 — the chassis plus every
+  // default outfit's cost × count); the flight view sums it at spawn
+  // (Traffic.ts totalCostFor) and passes the total. The rating is a plain
+  // condition entry — the reference persists it through the conditions store
+  // (PlayerInfo::Save), and so does this build's blob (SaveLoad.ts
+  // conditions).
+  addCombatRating(cost: number): void {
+    const maxRating = 2_000_000_000;
+    const gain = Math.trunc((cost + 250000) / 500000);
+    const rating = this.conditions.get('combat rating');
+    this.conditions.set('combat rating', Math.min(maxRating, rating + gain));
   }
 
   // --- licenses ---------------------------------------------------------------

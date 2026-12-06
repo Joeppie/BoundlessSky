@@ -36,10 +36,10 @@
 //     assistance, no domination — an enemy ship still answers with its
 //     hostile hail, as the reference's panel does under the bribe offer).
 //   - The flagship-need branches (HailPanel.cpp:84-136) have no counterpart:
-//     this build models no fuel/energy/repair need and no disabled state.
-//     The hailed ship's isDisabled is therefore always false at the call
-//     site (combat destroys rather than disables — a dead ship cannot be
-//     targeted), and the two disabled pools are exercised by tests only.
+//     this build models no fuel/energy/repair need. The hailed ship's
+//     isDisabled rides the real disabled state (wave 2 — the flight view
+//     passes ship.disabled, set when the hull crosses the minimum-hull
+//     threshold), so the disabled pools answer a real hail.
 //   - The player knows no language: the reference grants "language: X"
 //     through campaign missions (avgi 0 first contact.txt:267, heliarch
 //     intro.txt:2114, ...) — none loaded — so the language gate reduces to
@@ -179,8 +179,8 @@ export interface HailTarget {
   // The hull's category (categories.txt) — "Drone" is always unpiloted
   // (HailPanel.cpp:61-62).
   category: string;
-  // The reference's Ship::IsDisabled — always false at this build's call
-  // site (combat destroys rather than disables; header above).
+  // The reference's Ship::IsDisabled — the flight view passes the ship's
+  // real disabled state (wave 2; header above).
   isDisabled: boolean;
 }
 

@@ -19,12 +19,22 @@
 // sight of reappears in a linked system), or hold station. "Lingering"
 // personalities stay put for a while first.
 //
-// The miner hulls holding at a minable asteroid are a documented partial
-// (docs/LIMITS.md, src/game/Harvest.ts header): the reference's harvest
-// personality runs AI::DoHarvesting (AI.cpp:3366-3420 — mine a minable,
-// chase the flotsam it drops, collect within cargo bounds), while our
-// traffic miners only hold at the rock (HARVEST_SECONDS) and produce
-// nothing — the harvest chain's flotsam is the player's to collect.
+// Traffic harvesting (wave 2, item 3 — src/game/Harvest.ts header): a ship
+// whose fleet personality carries "mining" mines minables the reference's way
+// (AI.cpp:1067-1098's gates + AI::DoMining, AI.cpp:3316-3362 — acquire a
+// minable within 800 and 45° of the heading, close in, fire), and a "harvests"
+// ship chases the flotsam the destroyed minable drops and collects it into
+// its own hold (AI::DoHarvesting, AI.cpp:3368-3429). The hold, the mining
+// budget and the chase live here; the firing rides the view's traffic weapon
+// step (FlightScreen.stepTrafficCombat).
+//
+// The disabled state (wave 2, item 1): a ship whose hull drops below its
+// minimum-hull threshold (Ship::CacheAttributes, Ship.cpp:4660-4677) is
+// DISABLED, not destroyed (Ship::IsDisabled, Ship.cpp:2914-2921) — it drifts
+// to a stop under drag (Ship::DoMovement, Ship.cpp:5547-5548), can no longer
+// act (CannotAct, Ship.cpp:2973-2981) and answers hails from its government's
+// disabled pools (Government::GetHail, Government.cpp:709-714). The flight
+// view routes the DISABLE event (src/ui/FlightScreen.ts handleWeaponEvents).
 //
 // Ship given names are the reference's (Fleet.cpp:526-528): each spawned
 // ship draws one from its fleet's `names`/`fighters` phrase
@@ -39,13 +49,14 @@ import {
   FlightState,
   ShipPhysics,
   createFlightState,
+  facingUnit,
   makeShipPhysics,
   flyTo,
   stepFlight,
   stepsToDegrees,
   type PhysicsInputs,
 } from './FlightSim';
-import { physicsInputs, type InstalledOutfit } from './ShipInfo';
+import { physicsInputs, aggregateShipAttributes, type InstalledOutfit } from './ShipInfo';
 import type { Ship } from './Ship';
 import type { Outfit } from './Outfit';
 import type { FleetDefinition } from '../data/FleetData';
@@ -67,15 +78,28 @@ import type { GovernmentInfo } from '../data/GovernmentData';
 import type { FleetEvent, SystemRaidFleet } from './System';
 import type { PhraseRegistry, Rand } from './Phrase';
 import type { TrafficCombatState } from './TrafficCombat';
+import { attackMoveInput, facingToward, turnToward } from './TrafficCombat';
+import {
+  canPickUp,
+  createTrafficHold,
+  trafficHoldAdd,
+  trafficHoldFree,
+  transferFlotsam,
+  type FlotsamItem,
+  type TrafficHold,
+} from './Harvest';
 
-// A minable asteroid's current position (miners fly to and hold at these).
+// A minable asteroid's current position (miners fly to and fire at these).
+// `index` is the scene's asteroid index — the identity the mining target and
+// the weapon step's minable hits carry (the view's damageMinable reads it).
 export interface TrafficMinable {
   x: number;
   y: number;
+  index: number;
 }
 
 // Where a ship is and what it is doing.
-export type TrafficPhase = 'cruise' | 'landing' | 'mining';
+export type TrafficPhase = 'cruise' | 'landing';
 
 export interface TrafficShip {
   // The hull's model name (as in ships.txt).
@@ -91,12 +115,10 @@ export interface TrafficShip {
   sprite: string;
   // The government the ship flies for (the fleet's).
   government: string;
-  // The fleet's personality traits (movement-relevant ones only).
+  // The fleet's personality traits (the movement-relevant ones and the
+  // "mining"/"harvests" pair the traffic harvesting gates read —
+  // AI.cpp:1057-1098).
   personality: string[];
-  // True when the hull's default outfits include mining equipment — the
-  // flight view tags these to hold at minable asteroids (ours; the reference
-  // has no mining AI).
-  miner: boolean;
   // The ship's jump budget: 0 for a hull with no drive, 1 otherwise (no jump
   // fuel is modeled — docs/LIMITS.md).
   jumps: number;
@@ -111,14 +133,37 @@ export interface TrafficShip {
   linger: number;
   // True while flying to the hover point over the star.
   hover: boolean;
-  // 'cruise' flying on a course, 'landing' easing into a planet, 'mining'
-  // holding at an asteroid (the visual half of the harvest partial — the
-  // ship produces nothing; see the header).
+  // 'cruise' flying on a course, 'landing' easing into a planet. Mining is a
+  // behavior block, not a phase (a mining ship still "cruises" while it flies
+  // to and fires at its asteroid).
   phase: TrafficPhase;
   phaseCount: number;
   phaseTotal: number;
-  // Index into the scene's minables while mining-targeting; -1 otherwise.
-  mineIndex: number;
+  // The scene asteroid index the ship is mining (-1 when it holds no
+  // asteroid target — AI.cpp:3330-3351's acquire/drop gates).
+  mineId: number;
+  // Seconds of mining the ship has spent (the npcMaxMiningTime budget,
+  // AI.cpp:781/:1071 — Gamerules.h:160 defaults it to 3600 frames = 60 s).
+  miningFrames: number;
+  // The flotsam box the ship is chasing (AI::DoHarvesting's target —
+  // AI.cpp:3368-3429); null while it holds none.
+  flotsamTarget: FlotsamItem | null;
+  // The ship's hold (src/game/Harvest.ts TrafficHold) — what it harvests.
+  hold: TrafficHold;
+  // The reference's Ship::IsDisabled boundary values (wave 2, item 1):
+  //   - minimumHull: the hull level below which the ship is disabled
+  //     (Ship::CacheAttributes, Ship.cpp:4660-4677 — minimumHullFor below);
+  //   - disabled: the latch — true once the hull crossed the threshold. A
+  //     disabled ship drifts to a stop and cannot act (Ship.cpp:5547-5548,
+  //     :2973-2981); hull below zero destroys it instead (Entity.cpp:237-
+  //     240), a different event.
+  //   - cost: Ship::Cost() (Ship.cpp:1612-1615 — the aggregated attributes'
+  //     cost, Ship.cpp:1065-1074: the chassis plus every default outfit's
+  //     cost × count) — the combat rating formula reads it
+  //     (PlayerInfo.cpp:2894-2901).
+  minimumHull: number;
+  disabled: boolean;
+  cost: number;
   age: number;
   dead: boolean;
   // True for a mission NPC's ship (src/game/NPC.ts, spawned by the flight
@@ -197,6 +242,28 @@ export interface TrafficStepContext {
   // The player's pose, for the test swarm's formation slots; null outside the
   // flight view.
   player?: { x: number; y: number; facing: number } | null;
+  // The harvest context (wave 2, item 3): the live flotsam boxes, the unit
+  // tonnage of a harvested outfit and the pickup bound. Absent headless —
+  // then no ship chases flotsam (the reference's traffic always has the
+  // flotsam list).
+  harvest?: TrafficHarvestContext;
+  // The view's combat knowledge the mining gates read (AI.cpp:1067-1073):
+  // whether the hull carries weapon mounts (IsArmed) and whether the ship
+  // holds a combat target (the gate's !target). Absent headless — then no
+  // ship mines.
+  miningView?: {
+    armed: (ship: TrafficShip) => boolean;
+    engaged: (ship: TrafficShip) => boolean;
+  };
+}
+
+// What the traffic harvest chase reads (src/game/Harvest.ts header): the
+// flotsam list, the unit tonnage lookup and the pickup bound the view's
+// collection pass uses (flotsamPickupRadius).
+export interface TrafficHarvestContext {
+  flotsam: readonly FlotsamItem[];
+  unitSizeOf: (outfit: string) => number;
+  pickupRadius: number;
 }
 
 const STEP_SECONDS = 1 / 60;
@@ -205,17 +272,126 @@ const STEP_SECONDS = 1 / 60;
 const MAX_AGE = 240;
 // Seconds a landed ship takes to settle into the planet (removed after).
 const LAND_SECONDS = 1.2;
-// Seconds a miner holds at an asteroid harvesting.
-const HARVEST_SECONDS = 4;
 // Seconds a ship holds station at its hover point before roaming again.
 const HOVER_SECONDS = 15;
 // The reference's hyperspace entry ring (Fleet.cpp:460: a random point within
 // 1000 of the system center).
 const ENTRY_RADIUS = 1000;
 
+// --- the traffic mining gates (AI.cpp:1067-1098, AI::DoMining :3316-3362) ---
+// The mining gate's free-cargo bound: Cargo().Free() >= 5 (AI.cpp:1069).
+export const MINING_FREE_CARGO = 5;
+// The acquire window: a minable within 800 and within ~45° of the heading
+// (offset.Unit().Dot(facing.Unit()) > .7, AI.cpp:3336-3340).
+export const MINING_ACQUIRE_RANGE = 800;
+export const MINING_ACQUIRE_CONE_DOT = 0.7;
+// A target further than 1600 is dropped (AI.cpp:3349-3351).
+export const MINING_DROP_RANGE = 1600;
+// The concurrent-miner cap: maxMinerCount = minables.empty() ? 0 : 9
+// (AI.cpp:778).
+export const MAX_MINERS = 9;
+// The per-ship mining budget: npcMaxMiningTime — the gamerule defaults to
+// 3600 frames (Gamerules.h:160), 60 seconds at this build's 60 fps step.
+export const NPC_MAX_MINING_SECONDS = 60;
+// --- the flotsam chase gates (AI::DoHarvesting, AI.cpp:3368-3429) ---
+// A new target is only searched for 1 in 10 frames (Random::Int(10),
+// AI.cpp:3383-3384); candidates must be within 800, and past 100 must be
+// roughly faced (dot > .9 — the non-player facing gate, AI.cpp:3395-3397).
+export const FLOTSAM_CHECK_CHANCE = 0.1;
+export const FLOTSAM_ACQUIRE_RANGE = 800;
+export const FLOTSAM_FACING_RANGE = 100;
+export const FLOTSAM_FACING_DOT = 0.9;
+// The interception budget: RendezvousTime + the turn time must stay under
+// 600 frames (bestTime's seed, AI.cpp:3389).
+export const FLOTSAM_MAX_INTERCEPT_STEPS = 600;
+
 export const TRAFFIC_EXIT_RADIUS = 3000;
 
 const facingFrom = (vx: number, vy: number): number => (180 / Math.PI) * Math.atan2(vx, -vy);
+
+// --- the hull-derived combat values (wave 2, items 1 + 2) -------------------
+
+// The reference's Ship::Cost() (Ship.cpp:1612-1615): the aggregated
+// attributes' cost — Ship.cpp:1065-1074 (FinishLoading: attributes =
+// baseAttributes, then every installed outfit's attributes × count summed in,
+// Outfit::Add's `cost += other.cost * count`, Outfit.cpp:687-692). For a
+// traffic ship that is the chassis cost plus its default outfits' costs.
+export function totalCostFor(model: Ship, installed: InstalledOutfit[]): number {
+  let total = model.cost;
+  for (const { outfit, count } of installed) total += outfit.cost * count;
+  return total;
+}
+
+// The reference's minimum-hull computation (Ship::CacheAttributes,
+// Ship.cpp:4660-4677): the hull level below which the ship is disabled.
+//   - "never disabled" → 0. NOT carried here: the flag is a token-only ship
+//     key (Ship.cpp:671-672) that src/game/Ship.ts's parse drops (it warns on
+//     unrecognized keys instead) — the hulls that state it (measured 2026-
+//     12-06: Pollen, the drak indigenous hulls, iije, the successor/ka'het/
+//     remnant specials) are story hulls outside ordinary traffic fleets;
+//     against them this build computes a threshold and can disable what the
+//     reference never disables (documented divergence, reported).
+//   - "absolute threshold" > 0 → that value.
+//   - otherwise: threshold percentage when stated (> 0), else the default
+//     0.1 × (1 − transition) + 0.5 × transition with transition =
+//     1 / (1 + 0.0005 × hull capacity); floored, plus the "hull threshold"
+//     attribute, clamped at 0.
+// The hull capacity is the AGGREGATED "hull" attribute (Ship.cpp:4652) — for
+// the served outfit files no outfit states "hull" or "hull multiplier"
+// (measured 2026-12-06), so the base attribute is the aggregate.
+export function minimumHullFor(model: Ship, installed: InstalledOutfit[]): number {
+  const aggregated = aggregateShipAttributes(model, installed);
+  const hullCapacity = aggregated.get('hull') ?? model.hull;
+  const absolute = aggregated.get('absolute threshold') ?? 0;
+  if (absolute > 0) return absolute;
+  const thresholdPercent = aggregated.get('threshold percentage') ?? 0;
+  const transition = 1 / (1 + 0.0005 * hullCapacity);
+  const fraction = thresholdPercent > 0
+    ? Math.min(thresholdPercent, 1)
+    : 0.1 * (1 - transition) + 0.5 * transition;
+  return Math.max(0, Math.floor(hullCapacity * fraction + (aggregated.get('hull threshold') ?? 0)));
+}
+
+// The disabled boundary the flight view runs on a traffic ship after damage
+// (wave 2, item 1): the reference's Ship::IsDisabled (Ship.cpp:2914-2921) —
+// hull below the minimum-hull threshold disables the ship; hull below zero
+// destroys it (Entity.cpp:237-240), a different event (Ship.cpp:4713-4728
+// posts DISABLE and DESTROY off the same hit). Returns whether this hull
+// value crosses the boundary from the ship's current state: the DISABLE
+// event fires on the TRANSITION only (the reference's wasDisabled gate,
+// Ship.cpp:4713 — !wasDisabled && isDisabled), so an already-disabled ship
+// taking more hull damage does not re-fire.
+export function crossesDisabledBoundary(
+  ship: { disabled: boolean; minimumHull: number },
+  hull: number,
+): boolean {
+  return !ship.disabled && hull >= 0 && hull < ship.minimumHull;
+}
+
+// The reference's AI::RendezvousTime (AI.cpp:4379-4410): the steps until a
+// ship at max speed vp can intercept a body at relative position p and
+// relative velocity v — the quadratic (v·v − vp²)t² + 2(p·v)t + p·p = 0,
+// smallest non-negative root; NaN when no root exists. The flotsam chase's
+// interception budget reads it (AI.cpp:3402-3409).
+export function rendezvousTime(
+  px: number,
+  py: number,
+  vx: number,
+  vy: number,
+  vp: number,
+): number {
+  const a = vx * vx + vy * vy - vp * vp;
+  const b = 2 * (px * vx + py * vy);
+  const c = px * px + py * py;
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) return NaN;
+  const root = Math.sqrt(discriminant);
+  const r1 = (-b + root) / (2 * a);
+  const r2 = (-b - root) / (2 * a);
+  if (r1 >= 0 && r2 >= 0) return Math.min(r1, r2);
+  if (r1 >= 0 || r2 >= 0) return Math.max(r1, r2);
+  return NaN;
+}
 
 // Instantiate the ships of one spawn intent (Fleet::Instantiate + the
 // placement of Fleet::Enter / Fleet::Place): every hull entry of the variant,
@@ -334,8 +510,9 @@ export function trafficGivenName(
 }
 
 // Assemble one traffic ship from a resolved hull: physics from the hull's
-// default outfits, the flight state at the given pose. The spawn intents and
-// the test swarm both build through here.
+// default outfits, the flight state at the given pose, and the hull-derived
+// combat values (minimumHull / cost / hold — the fields' notes above). The
+// spawn intents and the test swarm both build through here.
 export function assembleTrafficShip(
   model: Ship,
   installed: InstalledOutfit[],
@@ -354,6 +531,7 @@ export function assembleTrafficShip(
   state.vx = vx;
   state.vy = vy;
   state.speed = Math.hypot(vx, vy);
+  const cargoSpace = aggregateShipAttributes(model, installed).get('cargo space') ?? model.cargoSpace;
   return {
     name: model.name,
     // The spawn intents overwrite this with the fleet's phrase draw
@@ -363,7 +541,6 @@ export function assembleTrafficShip(
     sprite: model.sprite || model.name,
     government,
     personality: [...personality],
-    miner: model.outfits.some((o) => /mining/i.test(o.name)),
     jumps: canJumpHull(model) ? 1 : 0,
     state,
     physics,
@@ -374,7 +551,13 @@ export function assembleTrafficShip(
     phase: 'cruise',
     phaseCount: 0,
     phaseTotal: 0,
-    mineIndex: -1,
+    mineId: -1,
+    miningFrames: 0,
+    flotsamTarget: null,
+    hold: createTrafficHold(Math.max(0, cargoSpace)),
+    minimumHull: minimumHullFor(model, installed),
+    disabled: false,
+    cost: totalCostFor(model, installed),
     age: 0,
     dead: false,
     npc: false,
@@ -499,6 +682,11 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     }
   }
 
+  // The concurrent-miner count for this step (the reference's minerCount,
+  // AI.cpp:778/:1071 — reset every AI pass, capped at maxMinerCount). A
+  // mutable holder: stepMining increments it as candidates pass the gates.
+  const miningCounter = { count: 0 };
+
   for (const ship of ships) {
     if (ship.dead) continue;
     ship.age += STEP_SECONDS;
@@ -506,6 +694,23 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     // as long as the mission lives.
     if (ship.age > MAX_AGE && !ship.npc) {
       ship.dead = true;
+      continue;
+    }
+
+    if (ship.disabled) {
+      // A disabled ship does nothing but drift to a stop: the reference's
+      // DoMovement decays the velocity by the drag force and integrates it
+      // (Ship.cpp:5547-5548 + the position step), no turning, no thrust —
+      // and it cannot initiate landing or jumping (DoInitializeMovement,
+      // Ship.cpp:5488-5491) or take any action (CannotAct, Ship.cpp:2973-
+      // 2981), so the landing/mining/combat branches below are all skipped.
+      // Recovery needs the "disabled recovery time" attribute (Ship.cpp:
+      // 5071-5084 — the Avgi windjammers' 720 frames, windjammers.txt:172/
+      // :329) and the energy/fuel it spends; no traffic hull in the served
+      // fleets carries it (measured 2026-12-06), and this build models no
+      // per-ship resources, so a disabled ship stays disabled — the honest
+      // half (a recovering ship would need the resource model).
+      stepDisabledDrift(ship);
       continue;
     }
 
@@ -528,22 +733,18 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
-    if (ship.phase === 'mining') {
-      // Hold station over the rock (the visual half of the harvest partial —
-      // no flotsam is produced; AI::DoHarvesting is not modeled).
-      ship.phaseCount += STEP_SECONDS;
-      ship.state.vx *= 0.9;
-      ship.state.vy *= 0.9;
-      ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
-      ship.state.x += ship.state.vx;
-      ship.state.y += ship.state.vy;
-      if (ship.phaseCount >= ship.phaseTotal) {
-        ship.mineIndex = -1;
-        ship.phase = 'cruise';
-        ship.target = null;
-      }
-      continue;
-    }
+    // The harvest chase (AI::DoHarvesting, AI.cpp:3368-3429) runs first — the
+    // reference checks it before mining and refuelling (AI.cpp:1057-1063).
+    if (ctx.harvest && ship.personality.includes('harvests')
+      && stepHarvestChase(ship, ctx)) continue;
+
+    // The mining behavior (AI.cpp:1067-1098's gates + AI::DoMining,
+    // AI.cpp:3316-3362): acquire a minable, close in, and let the view's
+    // traffic weapon step fire (the aim gate rides mineId here). It runs
+    // before the roam choices — a mining ship that passes the gates mines
+    // instead of roaming.
+    if (ctx.miningView && ship.personality.includes('mining')
+      && stepMining(ship, ctx, miningCounter)) continue;
 
     if (ship.linger > 0) {
       // Holding station — a lingering ship after entry, or one that has just
@@ -560,6 +761,14 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     if (ship.combat && ship.combat.targetId) {
       // In combat: the AI's attack command replaces cruise steering for this
       // step (the reference's AI::Attack overrides the roam choices).
+      //
+      // Pre-existing dead branch (found 2026-12-06, wave 2 — not fixed):
+      // the flight view never assigns ship.combat; it drives the combat AI
+      // through its own trafficAI map (FlightScreen.stepTrafficCombat) and
+      // the reference's AI::Attack override has no counterpart here. Left
+      // as-is: removing it would change the step order for no observable
+      // effect today (balance risk), and the field is part of the ship's
+      // declared shape.
       stepFlight(ship.state, ship.combat.input, ship.physics);
       continue;
     }
@@ -580,31 +789,26 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
-    // Cruise: choose a destination if it has none. Miners head to an asteroid
-    // (ours, not the reference's); everyone else picks the reference's way —
-    // a planet to land on, a linked system to jump to, or hover (AI.cpp:2102).
-    if (!ship.target && !ship.targetSystem && ship.mineIndex < 0 && !ship.hover) {
-      if (ship.miner && ctx.minables.length > 0 && rand() < 0.7) {
-        ship.mineIndex = Math.floor(rand() * ctx.minables.length) % ctx.minables.length;
+    // Cruise: choose a destination if it has none — a planet to land on, a
+    // linked system to jump to, or hover (AI.cpp:2102).
+    if (!ship.target && !ship.targetSystem && !ship.hover) {
+      const choice = chooseRoam(
+        {
+          x: ship.state.x,
+          y: ship.state.y,
+          // chooseRoam works in degrees (the fleet-steering convention).
+          facingDeg: stepsToDegrees(ship.state.facing),
+          jumps: ship.jumps,
+        },
+        world,
+        rand,
+      );
+      if (choice.kind === 'planet') {
+        ship.target = choice.planet;
+      } else if (choice.kind === 'system') {
+        ship.targetSystem = choice.name;
       } else {
-        const choice = chooseRoam(
-          {
-            x: ship.state.x,
-            y: ship.state.y,
-            // chooseRoam works in degrees (the fleet-steering convention).
-            facingDeg: stepsToDegrees(ship.state.facing),
-            jumps: ship.jumps,
-          },
-          world,
-          rand,
-        );
-        if (choice.kind === 'planet') {
-          ship.target = choice.planet;
-        } else if (choice.kind === 'system') {
-          ship.targetSystem = choice.name;
-        } else {
-          ship.hover = true;
-        }
+        ship.hover = true;
       }
     }
 
@@ -612,13 +816,7 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     let destY: number;
     let radius: number;
     let slow: number;
-    if (ship.mineIndex >= 0) {
-      const m = ctx.minables[ship.mineIndex % Math.max(ctx.minables.length, 1)];
-      destX = m ? m.x : ctx.center.x;
-      destY = m ? m.y : ctx.center.y;
-      radius = 30;
-      slow = 0.5;
-    } else if (ship.target) {
+    if (ship.target) {
       destX = ship.target.x;
       destY = ship.target.y;
       radius = ship.target.radius;
@@ -645,14 +843,7 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     const { input } = flyTo(ship.state, ship.physics, destX, destY, radius, slow);
     stepFlight(ship.state, input, ship.physics);
 
-    if (ship.mineIndex >= 0) {
-      const m = ctx.minables[ship.mineIndex % Math.max(ctx.minables.length, 1)];
-      if (m && Math.hypot(ship.state.x - m.x, ship.state.y - m.y) < 40) {
-        ship.phase = 'mining';
-        ship.phaseCount = 0;
-        ship.phaseTotal = HARVEST_SECONDS;
-      }
-    } else if (ship.target) {
+    if (ship.target) {
       const dist = Math.hypot(ship.state.x - ship.target.x, ship.state.y - ship.target.y);
       if (dist <= ship.target.radius && ship.state.speed < 1.0) {
         ship.phase = 'landing';
@@ -674,5 +865,234 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       }
     }
   }
+}
+
+// --- the disabled drift, the harvest chase and the mining behavior ----------
+
+// One step of a disabled ship's movement — Ship::DoMovement's disabled arm
+// (Ship.cpp:5547-5548: "Ships that can't move due to being disabled or a
+// lack of energy should drift to a stop": velocity *= 1 − dragForce) plus the
+// position integration (Ship::Update). No turning, no thrust: the ship keeps
+// its facing and bleeds speed under drag.
+function stepDisabledDrift(ship: TrafficShip): void {
+  const decay = 1 - ship.physics.dragForce;
+  ship.state.vx *= decay;
+  ship.state.vy *= decay;
+  ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
+  ship.state.x += ship.state.vx;
+  ship.state.y += ship.state.vy;
+}
+
+// The flotsam chase — AI::DoHarvesting (AI.cpp:3368-3429) + AI::PickUp
+// (:3058-3085) at this build's scale. Returns true when the ship spent this
+// step chasing (or collecting) flotsam, so the caller skips its other
+// behaviors.
+//
+// Reductions (documented):
+//   - The tractor-beam exclusion (AI.cpp:3372-3376) has no counterpart — no
+//     tractor beams exist in this build.
+//   - The interception budget (RendezvousTime + the turn time < 600 steps,
+//     AI.cpp:3389/:3402-3409) is ported whole; the chase steering is
+//     PickUp's turn-and-thrust rule (:3069-3077).
+//   - Collection rides this step for the chased box (the reference's
+//     DoCollection pass, Engine.cpp:2683-2758, runs unconditionally for every
+//     ship; the 1-in-10 acquisition roll below makes the difference
+//     unobservable at traffic scale — a box a harvest ship drifts past is
+//     acquired within a few steps).
+function stepHarvestChase(ship: TrafficShip, ctx: TrafficStepContext): boolean {
+  const harvest = ctx.harvest!;
+  const hold = ship.hold;
+  // The current target's validity (AI.cpp:3371-3378): a dead box or one the
+  // hold can no longer take (CanPickUp, Ship.cpp:4424-4431) is dropped.
+  let target = ship.flotsamTarget;
+  if (target && (target.dead || !canPickUp(trafficHoldFree(hold), harvest.unitSizeOf(target.outfit)))) {
+    target = null;
+    ship.flotsamTarget = null;
+  }
+  if (!target) {
+    // New targets are searched for 1 in 10 frames on average (the
+    // Random::Int(10) gate, AI.cpp:3383-3384).
+    if (ctx.rand() >= FLOTSAM_CHECK_CHANCE) return false;
+    target = pickFlotsamTarget(ship, harvest);
+    if (!target) return false;
+    ship.flotsamTarget = target;
+  }
+  // The chase — AI::PickUp (AI.cpp:3058-3085): estimate where the box will
+  // be by the time the ship reaches it (RendezvousTime, else the straight-
+  // line estimate), add the turn time, and steer at the intercept point:
+  // turn toward it, thrust when roughly facing it (dp > .7, :3074-3076).
+  const pX = target.x - ship.state.x;
+  const pY = target.y - ship.state.y;
+  const vX = target.vx - ship.state.vx;
+  const vY = target.vy - ship.state.vy;
+  const maxV = Math.max(1, ship.physics.maxVelocity);
+  let time = rendezvousTime(pX, pY, vX, vY, maxV);
+  if (Number.isNaN(time)) time = Math.hypot(pX, pY) / maxV;
+  const facing = facingUnit(ship.state.facing);
+  const pLen = Math.hypot(pX, pY) || 1;
+  const degreesToTurn = Math.abs(Math.acos(
+    Math.min(1, Math.max(-1, (pX / pLen) * facing.x + (pY / pLen) * facing.y)),
+  )) * (180 / Math.PI);
+  time += ship.physics.turnRate > 0 ? degreesToTurn / ship.physics.turnRate : 0;
+  const ix = pX + vX * time;
+  const iy = pY + vY * time;
+  const aimDeg = facingToward(ship.state.x, ship.state.y, ship.state.x + ix, ship.state.y + iy);
+  const turn = turnToward(stepsToDegrees(ship.state.facing), aimDeg);
+  const iLen = Math.hypot(ix, iy) || 1;
+  const dp = (ix / iLen) * facing.x + (iy / iLen) * facing.y;
+  stepFlight(ship.state, { thrust: dp > 0.7, reverse: false, stop: false, turn }, ship.physics);
+  // Collection — the reference's DoCollection pass runs after the movement
+  // and the collisions (Engine.cpp:1845-1914): the box within the pickup
+  // bound and the hold's free space covering one unit's size transfers into
+  // the hold (Flotsam::TransferTo, Flotsam.cpp:196-212 — the same transfer
+  // the player's pass runs).
+  const dist = Math.hypot(target.x - ship.state.x, target.y - ship.state.y);
+  if (dist <= harvest.pickupRadius
+    && canPickUp(trafficHoldFree(hold), harvest.unitSizeOf(target.outfit))) {
+    transferFlotsam(
+      target,
+      (outfit, count) => trafficHoldAdd(hold, outfit, count, harvest.unitSizeOf(outfit)),
+      ship.state.vx,
+      ship.state.vy,
+    );
+    ship.flotsamTarget = null;
+  }
+  return true;
+}
+
+// The best flotsam candidate — AI.cpp:3386-3416: within 800, and past 100
+// roughly faced (the non-player facing gate, :3395-3397); the lowest
+// interception time (RendezvousTime + the turn time) under 600 steps wins.
+function pickFlotsamTarget(
+  ship: TrafficShip,
+  harvest: TrafficHarvestContext,
+): FlotsamItem | null {
+  const free = trafficHoldFree(ship.hold);
+  const facing = facingUnit(ship.state.facing);
+  let best: FlotsamItem | null = null;
+  let bestTime = FLOTSAM_MAX_INTERCEPT_STEPS;
+  for (const box of harvest.flotsam) {
+    if (box.dead) continue;
+    if (!canPickUp(free, harvest.unitSizeOf(box.outfit))) continue;
+    const pX = box.x - ship.state.x;
+    const pY = box.y - ship.state.y;
+    const range = Math.hypot(pX, pY);
+    if (range > FLOTSAM_ACQUIRE_RANGE) continue;
+    if (range > FLOTSAM_FACING_RANGE) {
+      const dot = range > 0
+        ? (pX / range) * facing.x + (pY / range) * facing.y
+        : 1;
+      if (dot < FLOTSAM_FACING_DOT) continue;
+    }
+    const time = rendezvousTime(pX, pY, box.vx - ship.state.vx, box.vy - ship.state.vy,
+      Math.max(1, ship.physics.maxVelocity));
+    if (Number.isNaN(time)) continue;
+    const degreesToTurn = Math.abs(Math.acos(
+      Math.min(1, Math.max(-1, range > 0
+        ? (pX / range) * facing.x + (pY / range) * facing.y
+        : 1)),
+    )) * (180 / Math.PI);
+    const total = time + (ship.physics.turnRate > 0 ? degreesToTurn / ship.physics.turnRate : 0);
+    if (total < bestTime) {
+      bestTime = total;
+      best = box;
+    }
+  }
+  return best;
+}
+
+// The mining behavior — AI.cpp:1067-1098's gate + AI::DoMining
+// (AI.cpp:3316-3362). Returns true when the ship spent this step mining
+// (acquiring a target, flying at it, or holding it), so the caller skips its
+// other behaviors. The firing rides the view's traffic weapon step, which
+// reads ship.mineId (FlightScreen.stepTrafficCombat).
+//
+// Reductions (documented):
+//   - The catchability gate (the minable's velocity dot the offset under the
+//     ship's max velocity, AI.cpp:3339) is always true: the scene's minables
+//     re-place along their ellipses without a velocity vector (the existing
+//     note at FlightScreen's damageMinable), and their orbital drift is far
+//     below any mining hull's max velocity.
+//   - The wander-search movement for a ship with no target in its cone
+//     (miningAngle/miningRadius, AI.cpp:3320-3329 — a random walk over the
+//     belt at the system's AsteroidBeltRadius) is not modeled: the system's
+//     belt radius is not in the traffic step's world, and a miner with no
+//     target simply roams (the cone gate catches minables as it flies).
+//   - IsSpecial bypasses the budget (AI.cpp:1071): no traffic hull is
+//     special. shouldFlee/strandedWithHelper (AI.cpp:1067): no flight-from-
+//     danger or helper model exists here.
+function stepMining(
+  ship: TrafficShip,
+  ctx: TrafficStepContext,
+  counter: { count: number },
+): boolean {
+  // The outer gate (AI.cpp:1067): an engaged ship (holding a combat target)
+  // does not mine — and does not spend its budget either (the gate fails
+  // before the counters run). maxMinerCount is 0 when the system holds no
+  // minables (AI.cpp:778).
+  if (ctx.miningView!.engaged(ship)) return false;
+  if (ctx.minables.length === 0) {
+    ship.mineId = -1;
+    return false;
+  }
+  // The inner gate (AI.cpp:1069-1071): free cargo space >= 5, armed, and the
+  // budget — the per-ship mining time (npcMaxMiningTime, AI.cpp:781/:1071)
+  // and the concurrent-miner cap (maxMinerCount). The reference's
+  // short-circuit order: the time counter increments for every candidate
+  // past the cargo/armed gates, the miner count only for those past the time
+  // gate; a ship whose gates fail drops its asteroid target (:1097).
+  if (trafficHoldFree(ship.hold) < MINING_FREE_CARGO || !ctx.miningView!.armed(ship)) {
+    ship.mineId = -1;
+    return false;
+  }
+  ship.miningFrames += STEP_SECONDS;
+  if (ship.miningFrames >= NPC_MAX_MINING_SECONDS) {
+    ship.mineId = -1;
+    return false;
+  }
+  counter.count += 1;
+  if (counter.count > MAX_MINERS) return false;
+
+  // The target (AI.cpp:3330-3351): keep the current one while it is within
+  // 1600, else acquire the first minable in the list within 800 and ~45° of
+  // the heading (the reference's list-order break, AI.cpp:3333-3347).
+  let target: TrafficMinable | null = null;
+  if (ship.mineId >= 0) {
+    target = ctx.minables.find((m) => m.index === ship.mineId) ?? null;
+    if (target && Math.hypot(target.x - ship.state.x, target.y - ship.state.y) > MINING_DROP_RANGE)
+      target = null;
+  }
+  if (!target) {
+    const facing = facingUnit(ship.state.facing);
+    for (const m of ctx.minables) {
+      const dx = m.x - ship.state.x;
+      const dy = m.y - ship.state.y;
+      const range = Math.hypot(dx, dy);
+      if (range >= MINING_ACQUIRE_RANGE) continue;
+      const dot = range > 0 ? (dx / range) * facing.x + (dy / range) * facing.y : 1;
+      if (dot <= MINING_ACQUIRE_CONE_DOT) continue;
+      target = m;
+      break;
+    }
+  }
+  if (!target) return false;
+  ship.mineId = target.index;
+
+  // The approach — MoveToAttack on the asteroid target (AI.cpp:3355): the
+  // same attack command the combat AI runs (TrafficCombat.attackMoveInput,
+  // a port of AI.cpp:3014-3044), aimed at the minable.
+  const aimDeg = facingToward(ship.state.x, ship.state.y, target.x, target.y);
+  const input = attackMoveInput(ship.state, ship.physics, {
+    id: `minable-${target.index}`,
+    x: target.x,
+    y: target.y,
+    vx: 0,
+    vy: 0,
+    radius: 0,
+    government: '',
+    dead: false,
+  }, aimDeg);
+  stepFlight(ship.state, input, ship.physics);
+  return true;
 }
 

@@ -5,10 +5,11 @@
 // name, the date, the current system and planet, the travel plan, the
 // flagship (by fleet index), every owned ship with its outfits and the
 // purchase days the depreciation reads, the planetary storage and the
-// buy-back stock, the licenses and the primary conditions, the missions, the
-// logbook and the visited systems. This module mirrors that substance in a
-// versioned JSON blob under one localStorage key — no file I/O, one slot
-// (`boundless-sky:save`).
+// buy-back stock, the licenses and the primary conditions (the "combat
+// rating" the disable events write is one of them), the harvested record,
+// the missions, the logbook and the visited systems. This module mirrors
+// that substance in a versioned JSON blob under one localStorage key — no
+// file I/O, one slot (`boundless-sky:save`).
 //
 // What the blob does NOT carry: the reputations (nothing reads them yet —
 // Milestone 3+). The accepted missions' runtime state DOES ride along — the
@@ -203,6 +204,11 @@ export interface SaveBlob {
   // it (src/app/Game.ts loadGame) — the blob carries it like the reference
   // carries it in the same save file. Optional, as above.
   economy?: EconomySnapshot;
+  // The harvested record — the reference's "harvested" block (PlayerInfo.cpp:
+  // 5330-5349 save: the (system, outfit) pairs sorted by name; :512-519 load):
+  // system name → outfit names harvested there. Optional: a blob without it
+  // loads an empty record (the field landed with wave 2's harvest work).
+  harvested?: [string, string[]][];
   visitedSystems: string[];
   seenSystems: string[];
   // The planets landed on (PlayerInfo::visitedPlanets, PlayerInfo.h:514) —
@@ -447,6 +453,18 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
     // The universe economy — undefined when the caller has none (the field
     // is optional; a blob without it loads the economy fresh).
     economy,
+    // The harvested record (the reference's "harvested" block, PlayerInfo.cpp:
+    // 5330-5349 — sorted by system name then outfit name; the player's
+    // record is system → outfits, flattened to sorted pairs). Empty writes
+    // no field.
+    harvested: (() => {
+      const entries: [string, string[]][] = [];
+      for (const [system, outfits] of player.harvested)
+        if (outfits.size)
+          entries.push([system, [...outfits].sort()]);
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      return entries.length ? entries : undefined;
+    })(),
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
     visitedPlanets: [...player.visitedPlanets],
@@ -483,6 +501,11 @@ export function decodeSave(json: string): SaveBlob | null {
     if (blob.commodities !== undefined && !Array.isArray(blob.commodities)) return null;
     if (blob.cargoOutfits !== undefined && !Array.isArray(blob.cargoOutfits)) return null;
     if (blob.costBasis !== undefined && !Array.isArray(blob.costBasis)) return null;
+    if (blob.harvested !== undefined
+      && (!Array.isArray(blob.harvested)
+        || blob.harvested.some(e => !Array.isArray(e) || e.length !== 2
+          || typeof e[0] !== 'string' || !Array.isArray(e[1])
+          || e[1].some(n => typeof n !== 'string')))) return null;
     if (blob.economy !== undefined
       && (blob.economy === null || !Array.isArray(blob.economy.supplies)
         || !Array.isArray(blob.economy.purchases))) return null;
@@ -567,6 +590,11 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   player.costBasis = new Map();
   for (const [name, basis] of blob.costBasis ?? [])
     if (basis) player.costBasis.set(name, basis);
+  // The harvested record (the reference's Load reads the "harvested" block,
+  // PlayerInfo.cpp:512-519). A blob without the field loads it empty.
+  player.harvested = new Map();
+  for (const [system, outfits] of blob.harvested ?? [])
+    player.harvested.set(system, new Set(outfits));
 
   // The primary conditions, then the derived registrations — the same order
   // as new() (a primary write on a derived name fails silently, and
