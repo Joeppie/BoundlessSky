@@ -11,6 +11,10 @@ import { parseMission } from './Mission.ts';
 import { Date as GameDate } from '../util/Date.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
 import { Mortgage } from './Account.ts';
+import { Economy } from './Economy.ts';
+import { tradePrice } from './Erf.ts';
+import type { UniverseEntry } from '../data/UniverseData.ts';
+import type { Commodity } from '../data/CommoditiesData.ts';
 import {
   applySaveBlob,
   clearSave,
@@ -79,6 +83,28 @@ function memoryStorage(): SaveStorage & { backing: Map<string, string> } {
     setItem: (key, value) => { backing.set(key, value); },
     removeItem: (key) => { backing.delete(key); },
   };
+}
+
+// The synthetic universe the economy save-block tests ride through the blob:
+// A trades Food (base 231, the "1 Axis" value), B trades Heavy Metals (base
+// 1241), linked pair.
+const SYNTHETIC_COMMODITIES: Commodity[] = [
+  { name: 'Food', special: false, low: 100, high: 600 },
+  { name: 'Heavy Metals', special: false, low: 610, high: 1310 },
+];
+
+function syntheticEconomy(): Economy {
+  const universe = new Map<string, UniverseEntry>([
+    ['A', {
+      name: 'A', pos: { x: 0, y: 0 }, links: ['B'], government: '',
+      trade: [{ commodity: 'Food', base: 231 }],
+    }],
+    ['B', {
+      name: 'B', pos: { x: 0, y: 0 }, links: ['A'], government: '',
+      trade: [{ commodity: 'Heavy Metals', base: 1241 }],
+    }],
+  ]);
+  return new Economy(SYNTHETIC_COMMODITIES, universe);
 }
 
 // Build a pilot with a full, interesting state: fleet with two purchase days,
@@ -256,6 +282,87 @@ describe('SaveLoad', () => {
     expect(restored.canView('Rutilicus')).toBe(true);
     expect(restored.travelPlan).toEqual(['New Greenland', 'Genserra']);
     expect(restored.travelPlanNext()).toBe('Genserra');
+  });
+
+  it('round-trips the commodities, the fleet hold, the basis and the economy', () => {
+    // The reference's CargoHold::Save blocks (CargoHold.cpp:99-150 — the
+    // "commodities" and "outfits" entries, non-zero only), the "basis" block
+    // (PlayerInfo.cpp:5167-5176) and the GameData save blocks (GameData.cpp:
+    // 384-415 — the supplies table and the deferred purchases).
+    const player = buildPlayer();
+    player.addCommodity('Food', 10);
+    player.adjustBasis('Food', 2260);
+    // A zero-ton entry stays out of the save (the reference writes non-zero
+    // tons only, CargoHold.cpp:102-116).
+    player.commodities.set('Metal', 0);
+    const day = player.today();
+    // Two acquisition days of Silicon — the hold's entries carry their day.
+    player.cargo.add('Silicon', 7, day);
+    player.cargo.add('Silicon', 3, day - 1);
+    player.cargo.add('Lead', 2, day);
+
+    // The economy — the caller's universe state; the snapshot rides the blob.
+    const economy = syntheticEconomy();
+    economy.setSupply('A', 'Food', 1234.75);
+    economy.setSupply('B', 'Heavy Metals', 500);
+    economy.addPurchase('A', 'Food', -30);
+
+    const blob = serializePlayer(player, 'space', economy.snapshot());
+    expect(blob.commodities).toEqual([['Food', 10]]);
+    // The hold's manifest in insertion order, each entry carrying its day.
+    expect(blob.cargoOutfits).toEqual([
+      ['Silicon', [{ count: 7, boughtDay: day }, { count: 3, boughtDay: day - 1 }]],
+      ['Lead', [{ count: 2, boughtDay: day }]],
+    ]);
+    expect(blob.costBasis).toEqual([['Food', 2260]]);
+    // The supplies truncate toward zero (the reference's save cast,
+    // GameData.cpp:413); the pending purchases ride along.
+    expect(blob.economy!.supplies).toEqual([
+      ['A', [['Food', 1234]]],
+      ['B', [['Heavy Metals', 500]]],
+    ]);
+    expect(blob.economy!.purchases).toEqual([['A', 'Food', -30]]);
+
+    const decoded = decodeSave(encodeSave(blob));
+    expect(decoded).not.toBeNull();
+    const restored = new PlayerInfo();
+    restore(restored, decoded!);
+
+    expect(restored.getCommodity('Food')).toBe(10);
+    expect(restored.commodities.get('Metal')).toBeUndefined();
+    // The basis survived — the per-ton average reads the same.
+    expect(restored.getBasis('Food')).toBe(226); // trunc(2260 / 10)
+    expect(restored.cargo.serialize()).toEqual(blob.cargoOutfits);
+    expect(restored.cargo.get('Silicon')).toBe(10);
+    expect(restored.cargo.get('Lead')).toBe(2);
+
+    // The economy is the caller's to apply (the app's loadGame does the same:
+    // Game.ts applies blob.economy with applySnapshot).
+    const restoredEconomy = syntheticEconomy();
+    restoredEconomy.applySnapshot(decoded!.economy!);
+    expect(restoredEconomy.supply('A', 'Food')).toBe(1234);
+    expect(restoredEconomy.trade('A', 'Food')).toBe(tradePrice(231, 1234));
+    expect(restoredEconomy.supply('B', 'Heavy Metals')).toBe(500);
+    expect(restoredEconomy.pendingPurchases()).toEqual([['A', 'Food', -30]]);
+  });
+
+  it('a blob without the optional blocks loads them empty', () => {
+    // A save from before these fields (or a pilot holding nothing) loads an
+    // empty hold / basis / economy — the fields are optional by design.
+    const player = buildPlayer();
+    const blob = serializePlayer(player, 'space');
+    expect(blob.commodities).toBeUndefined();
+    expect(blob.cargoOutfits).toBeUndefined();
+    expect(blob.costBasis).toBeUndefined();
+    expect(blob.economy).toBeUndefined();
+
+    const decoded = decodeSave(encodeSave(blob));
+    expect(decoded).not.toBeNull();
+    const restored = new PlayerInfo();
+    restore(restored, decoded!);
+    expect(restored.getCommodity('Food')).toBe(0);
+    expect(restored.cargo.isEmpty()).toBe(true);
+    expect(restored.getBasis('Food')).toBe(0);
   });
 
   it('round-trips a resolved mission deadline', () => {

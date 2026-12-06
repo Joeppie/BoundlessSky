@@ -19,8 +19,12 @@
 // sight of reappears in a linked system), or hold station. "Lingering"
 // personalities stay put for a while first.
 //
-// The miner hulls holding at a minable asteroid and harvesting are ours, not
-// the reference's (docs/LIMITS.md): the reference has no mining AI.
+// The miner hulls holding at a minable asteroid are a documented partial
+// (docs/LIMITS.md, src/game/Harvest.ts header): the reference's harvest
+// personality runs AI::DoHarvesting (AI.cpp:3366-3420 — mine a minable,
+// chase the flotsam it drops, collect within cargo bounds), while our
+// traffic miners only hold at the rock (HARVEST_SECONDS) and produce
+// nothing — the harvest chain's flotsam is the player's to collect.
 //
 // Ship given names are the reference's (Fleet.cpp:526-528): each spawned
 // ship draws one from its fleet's `names`/`fighters` phrase
@@ -108,7 +112,8 @@ export interface TrafficShip {
   // True while flying to the hover point over the star.
   hover: boolean;
   // 'cruise' flying on a course, 'landing' easing into a planet, 'mining'
-  // holding at an asteroid and harvesting.
+  // holding at an asteroid (the visual half of the harvest partial — the
+  // ship produces nothing; see the header).
   phase: TrafficPhase;
   phaseCount: number;
   phaseTotal: number;
@@ -525,7 +530,8 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     }
 
     if (ship.phase === 'mining') {
-      // Hold station and harvest.
+      // Hold station over the rock (the visual half of the harvest partial —
+      // no flotsam is produced; AI::DoHarvesting is not modeled).
       ship.phaseCount += STEP_SECONDS;
       ship.state.vx *= 0.9;
       ship.state.vy *= 0.9;

@@ -422,9 +422,11 @@ describe('The visible delta — Delve Intro [2.1 Interceptor] (intro missions.tx
 
     // The mark NEVER gated completion — the gates are the destination
     // Relic + require "Silicon" 5 (:2218) + the on-visit dialog. Before
-    // and after the unmark, the completion answer is the same.
+    // and after the unmark, the completion answer is the same. The gate
+    // reads the outfit holdings (Silicon is the harvest outfit
+    // harvesting.txt:178 defines — measured 2026-12-06).
     expect(mission.canCompleteAt('Relic', player)).toBe(false); // no silicon
-    player.commodities.set('Silicon', 5);
+    player.cargo.add('Silicon', 5, player.today());
     expect(mission.canCompleteAt('Relic', player)).toBe(true);
     expect(mission.canCompleteAt('Procyon', player)).toBe(false); // wrong planet
   });

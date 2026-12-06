@@ -61,6 +61,8 @@ function spec(overrides: Partial<WeaponSpec> = {}): WeaponSpec {
     drag: 0,
     shieldDamage: 5,
     hullDamage: 5,
+    minableDamage: 0,
+    prospecting: 0,
     missileStrength: 0,
     antiMissile: 0,
     tractorBeam: 0,

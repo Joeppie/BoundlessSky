@@ -1,5 +1,5 @@
 // The reference's random-number primitives (endless-sky/source/Random.cpp),
-// the two the job-board mechanics read:
+// the ones the job-board and economy mechanics read:
 //   - Random::Int(upper_bound) (Random.cpp:77-84): a uniform integer in
 //     [0, upper_bound). The reference computes (x * upper_bound) >> 32 from
 //     a uniform 32-bit x; this build's established pattern is the same
@@ -40,4 +40,36 @@ export function polya(rand: () => number, k: number, p: number): number {
     failures += Math.floor(Math.log(u) / logOneMinusP);
   }
   return failures;
+}
+
+// A normally distributed draw — the reference's Random::Normal (Random.cpp:
+// 124-129): sigma × std::normal_distribution<double>() + mean, the defaults
+// mean 0 / sigma 1 (Random.h:47). std::normal_distribution's uniform-to-
+// normal transform is implementation-defined; this uses the Box-Muller
+// transform (the standard one): z = sqrt(-2 ln U1) × cos(2π U2), with the
+// sine partner drawn and discarded (a stateless cache would change how many
+// uniforms a draw consumes — the injected generator's sequence is part of
+// this codebase's determinism contract). The distribution is exact either
+// way: the economy's daily supply drift (System.cpp:1107) reads only its
+// shape, N(0, 1) × 2000.
+export function randomNormal(rand: () => number, mean = 0, sigma = 1): number {
+  const u1 = rand() || Number.MIN_VALUE; // (0, 1]: ln is finite.
+  const u2 = rand();
+  const radius = Math.sqrt(-2 * Math.log(u1));
+  return sigma * (radius * Math.cos(2 * Math.PI * u2)) + mean;
+}
+
+// A binomial draw — the reference's Random::Binomial (Random.cpp:112-119):
+// std::binomial_distribution<uint32_t>(t, p), the number of successes in t
+// independent trials each succeeding with probability p. Sampled as the sum
+// of t Bernoulli draws — exactly the distribution the standard defines (the
+// counts here are small: a minable payload's maxDrops − minDrops runs to a
+// few dozen, Minable.cpp:275).
+export function randomBinomial(rand: () => number, trials: number, p: number): number {
+  if (trials <= 0 || p <= 0) return 0;
+  if (p >= 1) return trials;
+  let successes = 0;
+  for (let i = 0; i < trials; i += 1)
+    if (rand() < p) successes += 1;
+  return successes;
 }

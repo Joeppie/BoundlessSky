@@ -10,11 +10,15 @@
 // versioned JSON blob under one localStorage key — no file I/O, one slot
 // (`boundless-sky:save`).
 //
-// What the blob does NOT carry (nothing to carry yet — Milestone 3+): fleet
-// cargo (commodities), the event machinery, reputations and the economy.
-// Planetary storage and the buy-back stock DO persist — the reference saves
-// them too ("storage" and "stock" blocks, PlayerInfo.cpp:5135-5150,
-// :5179-5185).
+// What the blob does NOT carry (nothing to carry yet — Milestone 3+): the
+// event machinery and reputations. The hold's commodities, the fleet's
+// spare-outfit hold and the cost basis DO persist (the reference's
+// CargoHold::Save + "basis" block, CargoHold.cpp:99-150, PlayerInfo.cpp:
+// 5163-5176), and so does the universe economy's supply state and the
+// deferred purchases (the reference's GameData save blocks, GameData.cpp:
+// 384-415 — the caller applies them). Planetary storage and the buy-back
+// stock persist too (the reference saves them: "storage" and "stock"
+// blocks, PlayerInfo.cpp:5135-5150, :5179-5185).
 //
 // The ship models, the accepted missions and the start scenario are NOT
 // serialized — they are resolved back from the game data at load, the way the
@@ -34,6 +38,7 @@ import type { Ship } from './Ship.ts';
 import { parseShip } from './Ship.ts';
 import type { CargoHoldManifest } from './CargoHold.ts';
 import { CargoHold } from './CargoHold.ts';
+import type { EconomySnapshot } from './Economy.ts';
 import { parseData } from '../data/DataParser.ts';
 import { fetchText } from '../data/fetchText.ts';
 
@@ -143,6 +148,26 @@ export interface SaveBlob {
   // in the reference's separate "stock depreciation" record. Our reduction
   // stores one record day per unit alongside the count. Optional, as above.
   stock?: [string, number[]][];
+  // The hold's commodities — the reference's CargoHold::Save "commodities"
+  // block (CargoHold.cpp:102-116: name → tons, non-zero only). Optional: a
+  // blob without it loads an empty hold (as before this field).
+  commodities?: [string, number][];
+  // The fleet's spare-outfit hold (harvested flotsam, src/game/Harvest.ts) —
+  // the reference's CargoHold::Save "outfits" block (CargoHold.cpp:121-148),
+  // the same manifest shape as the planetary storage above. Optional, as
+  // above.
+  cargoOutfits?: CargoHoldManifest;
+  // The commodity cost-basis record — the reference's "basis" block
+  // (PlayerInfo.cpp:5167-5176 save, :440-444 load): name → the total spent
+  // on the tons still held (non-zero only). Optional, as above.
+  costBasis?: [string, number][];
+  // The universe economy — the reference's GameData save blocks: the
+  // per-system supplies ("system" header + rows, GameData.cpp:400-415) and
+  // the deferred purchases ("purchases", :384-398). The economy is
+  // universe-wide state (GameData), not player state, so the caller applies
+  // it (src/app/Game.ts loadGame) — the blob carries it like the reference
+  // carries it in the same save file. Optional, as above.
+  economy?: EconomySnapshot;
   visitedSystems: string[];
   seenSystems: string[];
   travelPlan: string[];
@@ -208,13 +233,15 @@ export function clearSave(storage?: SaveStorage): void {
 
 // Write the running game into the single slot. Returns false — and changes
 // nothing — when no pilot is loaded or the storage refuses the write (quota,
-// private mode); the caller reports it.
-export function writeSave(player: PlayerInfo, scene: SaveScene, storage?: SaveStorage): boolean {
+// private mode); the caller reports it. The economy snapshot (the universe
+// state the reference's GameData::Save writes into the same file) rides
+// along when the caller has one.
+export function writeSave(player: PlayerInfo, scene: SaveScene, storage?: SaveStorage, economy?: EconomySnapshot): boolean {
   if (!player.isLoaded()) return false;
   try {
     const store = storageOf(storage);
     if (!store) return false;
-    store.setItem(SAVE_KEY, encodeSave(serializePlayer(player, scene)));
+    store.setItem(SAVE_KEY, encodeSave(serializePlayer(player, scene, economy)));
     return true;
   } catch {
     return false;
@@ -233,7 +260,7 @@ function conditionEntries(store: ConditionsStore): Map<string, number> {
   return (store as unknown as { entries: Map<string, number> }).entries;
 }
 
-export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob {
+export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: EconomySnapshot): SaveBlob {
   return {
     v: SAVE_VERSION,
     savedAt: Date.now(),
@@ -328,6 +355,29 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
         if (days.length) entries.push([name, [...days]]);
       return entries.length ? entries : undefined;
     })(),
+    // The hold's commodities (CargoHold.cpp:102-116 — non-zero tons only).
+    commodities: (() => {
+      const entries: [string, number][] = [];
+      for (const [name, tons] of player.commodities)
+        if (tons) entries.push([name, tons]);
+      return entries.length ? entries : undefined;
+    })(),
+    // The fleet's spare-outfit hold (CargoHold.cpp:121-148) — only when it
+    // carries anything.
+    cargoOutfits: (() => {
+      const manifest = player.cargo.serialize();
+      return manifest.length ? manifest : undefined;
+    })(),
+    // The cost-basis record (PlayerInfo.cpp:5167-5176 — non-zero entries).
+    costBasis: (() => {
+      const entries: [string, number][] = [];
+      for (const [name, basis] of player.costBasis)
+        if (basis) entries.push([name, basis]);
+      return entries.length ? entries : undefined;
+    })(),
+    // The universe economy — undefined when the caller has none (the field
+    // is optional; a blob without it loads the economy fresh).
+    economy,
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
     travelPlan: [...player.travelPlan],
@@ -360,6 +410,12 @@ export function decodeSave(json: string): SaveBlob | null {
     // pattern).
     if (blob.storage !== undefined && !Array.isArray(blob.storage)) return null;
     if (blob.stock !== undefined && !Array.isArray(blob.stock)) return null;
+    if (blob.commodities !== undefined && !Array.isArray(blob.commodities)) return null;
+    if (blob.cargoOutfits !== undefined && !Array.isArray(blob.cargoOutfits)) return null;
+    if (blob.costBasis !== undefined && !Array.isArray(blob.costBasis)) return null;
+    if (blob.economy !== undefined
+      && (blob.economy === null || !Array.isArray(blob.economy.supplies)
+        || !Array.isArray(blob.economy.purchases))) return null;
     if (blob.missionTimers !== undefined
       && (blob.missionTimers === null || typeof blob.missionTimers !== 'object')) return null;
     if (blob.availableJobs !== undefined && !Array.isArray(blob.availableJobs)) return null;
@@ -425,6 +481,18 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   player.stock = new Map();
   for (const [name, days] of blob.stock ?? [])
     if (days.length) player.stock.set(name, [...days].sort((a, b) => a - b));
+
+  // The hold's commodities, the fleet's spare-outfit hold and the cost-basis
+  // record (the reference's CargoHold::Load reads the "cargo" block,
+  // CargoHold.cpp:69-93, and the "basis" entries, PlayerInfo.cpp:440-444).
+  // A blob without the fields loads them empty.
+  player.commodities = new Map();
+  for (const [name, tons] of blob.commodities ?? [])
+    if (tons) player.commodities.set(name, tons);
+  player.cargo = blob.cargoOutfits ? CargoHold.deserialize(blob.cargoOutfits) : new CargoHold();
+  player.costBasis = new Map();
+  for (const [name, basis] of blob.costBasis ?? [])
+    if (basis) player.costBasis.set(name, basis);
 
   // The primary conditions, then the derived registrations — the same order
   // as new() (a primary write on a derived name fails silently, and

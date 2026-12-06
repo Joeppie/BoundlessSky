@@ -5,11 +5,13 @@
 // Faithful to the reference's PlanetPanel (endless-sky/source/PlanetPanel.cpp +
 // the "planet" interface): landscape image on top, the description in the
 // center, a left column of service buttons and a right column of buttons —
-// Job Board, Player Info, Shipyard, Outfitter and Depart — with the same
-// visibility rules (Depart active only when the player has a ship;
+// Trading, Job Board, Player Info, Shipyard, Outfitter and Depart — with the
+// same visibility rules (Depart active only when the player has a ship;
 // Shipyard/Outfitter shown for the planet's named shops; Job Board shown for
-// the planet's JobBoard port service). Tabs, the outfit details and the
-// shipyard remain honest: unimplemented panels (Spaceport, Bank, Trading, Hire
+// the planet's JobBoard port service; Trading shown for the planet's Trading
+// port service AND a system that trades — PlanetPanel.cpp:222/:295, the
+// interfaces.txt:1643-1650 "has trade" condition). Tabs, the outfit details
+// and the shipyard remain honest: unimplemented panels (Spaceport, Bank, Hire
 // Crew) are omitted rather than faked; the mission panel opens from the Job
 // Board button (the reference's job-board key, j).
 
@@ -24,9 +26,14 @@ export interface PlanetMenuScreenOptions {
   player: PlayerInfo;
   // A fresh promise each call — the screen loads lazily, like the shipyard.
   loadPlanet: () => Promise<Planet>;
+  // Whether the player's system carries trade lines (the reference's
+  // System::HasTrade, System.cpp:1291-1294 — the Trading button's second
+  // gate). Resolved alongside the planet load.
+  systemHasTrade: () => Promise<boolean>;
   // The shops of the planet that opened the button — never a hardcoded list.
   onShipyard: (planet: Planet) => void;
   onOutfitter: (planet: Planet) => void;
+  onTrade: (planet: Planet) => void;
   onPlayerInfo: () => void;
   onMissions: () => void;
   onDepart: () => void;
@@ -37,13 +44,17 @@ export class PlanetMenuScreen {
   private audio: Audio;
   private player: PlayerInfo;
   private loadPlanet: () => Promise<Planet>;
+  private systemHasTrade: () => Promise<boolean>;
   private onShipyard: (planet: Planet) => void;
   private onOutfitter: (planet: Planet) => void;
+  private onTrade: (planet: Planet) => void;
   private onPlayerInfo: () => void;
   private onMissions: () => void;
   private onDepart: () => void;
 
   private planet: Planet | null = null;
+  // The system-has-trade half of the Trading gate, resolved with the planet.
+  private systemTrades = false;
   private loading = true;
   private failure: string | null = null;
   private destroyed = false;
@@ -52,6 +63,7 @@ export class PlanetMenuScreen {
   private headerEl: HTMLElement;
   private landscapeEl: HTMLImageElement;
   private descriptionEl: HTMLElement;
+  private tradeButton: HTMLButtonElement;
   private playerInfoButton: HTMLButtonElement;
   private missionsButton: HTMLButtonElement;
   private shipyardButton: HTMLButtonElement;
@@ -62,8 +74,10 @@ export class PlanetMenuScreen {
     this.audio = options.audio;
     this.player = options.player;
     this.loadPlanet = options.loadPlanet;
+    this.systemHasTrade = options.systemHasTrade;
     this.onShipyard = options.onShipyard;
     this.onOutfitter = options.onOutfitter;
+    this.onTrade = options.onTrade;
     this.onPlayerInfo = options.onPlayerInfo;
     this.onMissions = options.onMissions;
     this.onDepart = options.onDepart;
@@ -80,6 +94,25 @@ export class PlanetMenuScreen {
 
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'planet-menu-header';
+
+    // The Trading button — the reference's planet panel stacks it above the
+    // Job Board (interfaces.txt:1643-1665 — Trading at y 90, Job Board at
+    // 145), on the trading port service AND a trading system
+    // (PlanetPanel.cpp:222, :295 — the "has trade" condition and the 't'
+    // key). The reputation half of the gate (CanUseServices, PlanetPanel.cpp:
+    // 266) is the app's service-access check, applied when the panel opens —
+    // the same treatment the Job Board button gets.
+    this.tradeButton = document.createElement('button');
+    this.tradeButton.type = 'button';
+    this.tradeButton.className = 'planet-menu-button planet-menu-button--left planet-menu-trade';
+    this.tradeButton.innerHTML = '<span class="menu-key">T</span> Trading';
+    this.tradeButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    this.tradeButton.addEventListener('click', () => {
+      const planet = this.planet;
+      if (!planet) return;
+      this.audio.play('normal');
+      this.onTrade(planet);
+    });
 
     this.playerInfoButton = document.createElement('button');
     this.playerInfoButton.type = 'button';
@@ -144,8 +177,10 @@ export class PlanetMenuScreen {
 
     const leftCol = document.createElement('div');
     leftCol.className = 'planet-menu-col planet-menu-col--left';
-    // The reference's planet panel stacks the job-board button above Player
-    // Info (interfaces.txt:1651-1665 — the same x, Job Board over Player Info).
+    // The reference's planet panel stacks the trade and job-board buttons
+    // above Player Info (interfaces.txt:1643-1665 — the same x, Trading over
+    // Job Board over Player Info).
+    leftCol.appendChild(this.tradeButton);
     leftCol.appendChild(this.missionsButton);
     leftCol.appendChild(this.playerInfoButton);
 
@@ -167,17 +202,20 @@ export class PlanetMenuScreen {
   }
 
   // (Re)load the planet from scratch. A failure renders an error state with a
-  // Retry button — never a silent "Loading…" that never resolves.
+  // Retry button — never a silent "Loading…" that never resolves. The
+  // system-has-trade half of the Trading gate resolves alongside (the
+  // reference reads both at panel draw, PlanetPanel.cpp:222).
   private load(): void {
     if (this.destroyed) return;
     this.loading = true;
     this.failure = null;
     this.planet = null;
     this.render();
-    this.loadPlanet()
-      .then((planet) => {
+    Promise.all([this.loadPlanet(), this.systemHasTrade()])
+      .then(([planet, systemTrades]) => {
         if (this.destroyed) return;
         this.planet = planet;
+        this.systemTrades = systemTrades;
         this.loading = false;
         this.render();
       })
@@ -215,6 +253,7 @@ export class PlanetMenuScreen {
         this.headerEl.appendChild(retry);
       }
       this.descriptionEl.innerHTML = '';
+      this.tradeButton.style.display = 'none';
       this.playerInfoButton.style.display = 'none';
       this.missionsButton.style.display = 'none';
       this.shipyardButton.style.display = 'none';
@@ -266,6 +305,9 @@ export class PlanetMenuScreen {
     }
 
     // Buttons.
+    // The trading button gates on the port's Trading service AND the system's
+    // trade lines (PlanetPanel.cpp:222 — the "has trade" condition).
+    this.tradeButton.style.display = planet.services.has('trading') && this.systemTrades ? '' : 'none';
     this.playerInfoButton.style.display = '';
     this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
     // The job-board button gates on the planet's JobBoard service
@@ -311,6 +353,15 @@ export class PlanetMenuScreen {
     if (canonical === 'j' && !this.loading && !this.failure && this.planet?.services.has('job board')) {
       this.audio.play('normal');
       this.onMissions();
+      return true;
+    }
+    // The reference's planet-panel trading key (PlanetPanel.cpp:293-295: 't'
+    // opens the TradingPanel where hasAccess and the port's Trading service
+    // and the system's trade lines hold; the halves gate as the button does).
+    if (canonical === 't' && !this.loading && !this.failure
+      && this.planet?.services.has('trading') && this.systemTrades) {
+      this.audio.play('normal');
+      this.onTrade(this.planet);
       return true;
     }
     if (canonical === 's' && this.planet && this.planet.shipyards.length > 0) {

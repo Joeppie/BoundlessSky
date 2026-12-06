@@ -42,9 +42,12 @@ export class GameAction {
   specialLogEntries = new Map<string, Map<string, BookEntry>>();
   // The requirements the action puts on the player (`require <name> <count>`,
   // MissionAction.cpp:98-105): the on-complete gate of Intro [2.1 Interceptor]
-  // ("require Silicon 5" — five tons in the hold). A count of 0 is the
-  // reference's "must NOT have". Only commodity requirements are checked —
-  // outfit requirements need the cargo/outfit inventory model (docs/LIMITS.md).
+  // ("require Silicon 5" — five of the Silicon OUTFIT, the harvest item
+  // harvesting.txt:178 defines; the name resolves through the outfit
+  // registry, and the holds are name-keyed here). A count of 0 is the
+  // reference's "must NOT have" (the all-ships path, MissionAction.cpp:
+  // 269-281); a negative count is skipped at parse (MissionAction.cpp:
+  // 100-104). PlayerInfo.meetsRequirements reads these.
   required = new Map<string, number>();
   // The payment the action makes (a mission's `on complete: payment <n>`).
   // The parsed forms (GameAction.cpp:182-190): `payment` bare adds 150 to the
@@ -121,7 +124,15 @@ export class GameAction {
 
     if (key === 'require' && child.getSize() >= 2) {
       // `require <name> [count]` — count defaults to 1; 0 = must not have.
-      this.required.set(child.token(1), child.getSize() >= 3 ? child.value(2) : 1);
+      // The reference skips a negative count with a trace (MissionAction.cpp:
+      // 100-104: `if(count >= 0) ... else PrintTrace`), so none ever reaches
+      // the gate; the same here.
+      const count = child.getSize() >= 3 ? child.value(2) : 1;
+      if (count < 0) {
+        onWarn?.(`skipping invalid "require" count (line ${child.lineNumber})`);
+        return;
+      }
+      this.required.set(child.token(1), count);
       return;
     }
 

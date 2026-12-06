@@ -9,6 +9,7 @@
 
 import type { DataNode } from './DataNode.ts';
 import { loadSystemsRoot } from './SystemData.ts';
+import type { SystemTradeEntry } from '../game/System.ts';
 
 export interface UniverseEntry {
   name: string;
@@ -19,6 +20,11 @@ export interface UniverseEntry {
   // The system's government (the systems.txt "government" line) — the fleet
   // entry choice weighs neighbor governments against the fleet's.
   government: string;
+  // The system's trade lines (the "trade" lines, System.cpp:421-422) — the
+  // economy layer (src/game/Economy.ts) builds every system's supply state
+  // from this index, the way the reference's GameData loads every system at
+  // startup. Empty when the system carries none (185 of the 685).
+  trade: SystemTradeEntry[];
 }
 
 let universePromise: Promise<Map<string, UniverseEntry>> | null = null;
@@ -30,7 +36,7 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
     if (node.tokenOr(0) !== 'system') continue;
     const name = node.tokenOr(1);
     if (!name || entries.has(name)) continue;
-    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [], government: '' };
+    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [], government: '', trade: [] };
     for (const child of node.children) {
       const key = child.tokenOr(0);
       if (key === 'link') {
@@ -38,6 +44,14 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
         if (link && !entry.links.includes(link)) entry.links.push(link);
       } else if (key === 'government') {
         entry.government = child.tokenOr(1);
+      } else if (key === 'trade' && child.getSize() >= 3) {
+        // The system's base prices (System.cpp:421-422) — the economy's
+        // per-system state is built from these (src/game/Economy.ts).
+        const commodity = child.tokenOr(1);
+        const base = child.value(2);
+        const existing = entry.trade.find(t => t.commodity === commodity);
+        if (existing) existing.base = base;
+        else entry.trade.push({ commodity, base });
       } else if (key === 'pos' && child.getSize() >= 3) {
         const x = Number(child.tokenOr(1));
         const y = Number(child.tokenOr(2));

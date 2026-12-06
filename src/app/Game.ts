@@ -46,6 +46,12 @@ import { Phrase, type PhraseRegistry } from '../game/Phrase';
 import { pickMissionOffer } from '../game/MissionPool';
 import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
+import { loadCommodities } from '../data/CommoditiesData';
+import { loadHarvestOutfits, type HarvestOutfit } from '../data/MinablesData';
+import { Economy, type EconomySnapshot } from '../game/Economy';
+import type { OutfitMassLookup } from '../game/CargoHold';
+import { TradingScreen } from '../ui/TradingScreen';
+import { planetHasOutfitter } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
@@ -114,6 +120,13 @@ export class Game {
   // The player's politics — lazily loaded (governments.txt) and memoized; the
   // service gate and the cheats menu share the one instance.
   private politicsPromise: Promise<Politics> | null = null;
+  // The universe economy (the reference's GameData economy state — every
+  // system's trade lines stepped once per date advance, Engine.cpp:1510-1511):
+  // built from the commodity registry and the universe index, memoized; a
+  // failed build yields null (the trading gate and the day step degrade to
+  // no-ops, warned) and never poisons later attempts.
+  private economy: Economy | null = null;
+  private economyPromise: Promise<Economy | null> | null = null;
   // The phrase registry (the reference's GameData::Phrases()) — lazily
   // loaded from the measured phrase files (src/data/PhraseData.ts) and
   // memoized; every ${...} expansion and phrase draw reads it. Null until
@@ -177,8 +190,77 @@ export class Game {
       // The phrase registry loads alongside the game data, so it is ready
       // by the time the intro conversation and the planet menu run.
       void this.ensurePhrases();
+      // The economy and the outfit-mass lookup load alongside too — the
+      // first date advance steps the economy, and the hold's tonnage reads
+      // the mass lookup.
+      void this.ensureEconomy();
+      void this.ensureOutfitMassLookup();
       return data;
     });
+  }
+
+  // The universe economy — the reference's GameData loads every system's
+  // trade lines at startup (System.cpp:421-422); this build's universe
+  // index carries them (src/data/UniverseData.ts) and the Economy builds
+  // the per-system supply state from them. Memoized; a failed attempt does
+  // not poison later ones.
+  private async ensureEconomy(): Promise<Economy | null> {
+    if (this.economy) return this.economy;
+    if (!this.economyPromise) {
+      const promise = (async () => {
+        try {
+          const [commodities, universe] = await Promise.all([
+            loadCommodities((m) => console.warn(m)),
+            loadUniverse((m) => console.warn(m)),
+          ]);
+          this.economy = new Economy(commodities, universe);
+          return this.economy;
+        } catch (err) {
+          console.warn('the economy failed to load', err);
+          return null;
+        }
+      })();
+      // A failed attempt must not poison later ones.
+      promise.then((economy) => { if (!economy) this.economyPromise = null; });
+      this.economyPromise = promise;
+    }
+    return this.economyPromise;
+  }
+
+  // The fleet hold's mass lookup (PlayerInfo.outfitMassOf): the harvest
+  // outfits first (the minerals are not in the human catalog — they are
+  // defined in harvesting.txt), then the catalog. The reference reads
+  // Outfit::Mass off the stored outfit pointer (CargoHold.cpp:224-229).
+  private async ensureOutfitMassLookup(): Promise<void> {
+    try {
+      const [catalog, harvest] = await Promise.all([
+        loadOutfitCatalog((m) => console.warn(m)),
+        loadHarvestOutfits((m) => console.warn(m)),
+      ]);
+      this.injectOutfitMassLookup(catalog, harvest);
+    } catch (err) {
+      console.warn('the outfit mass lookup failed to load', err);
+    }
+  }
+
+  injectOutfitMassLookup(catalog: Map<string, { attributes: Record<string, number> }>, harvest: Map<string, HarvestOutfit>): void {
+    const lookup: OutfitMassLookup = (name) =>
+      harvest.get(name)?.mass ?? catalog.get(name)?.attributes['mass'] ?? 0;
+    this.player.outfitMassOf = lookup;
+  }
+
+  // One day of the universe economy — the reference's Engine::EnterSystem
+  // runs GameData::StepEconomy() right after GameData::SetDate(today)
+  // (Engine.cpp:1510-1511); this build's date advance rides the same hook.
+  // The reference's draws come from the global Random; this uses Math.random
+  // (the economy is universe state, not the player's injected generator).
+  private async stepEconomy(): Promise<void> {
+    try {
+      const economy = await this.ensureEconomy();
+      economy?.step(Math.random);
+    } catch (err) {
+      console.warn('the economy step failed', err);
+    }
   }
 
   // The phrase registry, loaded once (loadPhrases memoizes the fetches).
@@ -284,12 +366,20 @@ export class Game {
         this.player.conditions,
         (m) => console.warn(m),
       ),
+      // The Trading button's system half (the reference's System::HasTrade,
+      // System.cpp:1291-1294): the economy carries every system's trade
+      // lines; a failed economy build reads "no trade" (the button hides).
+      systemHasTrade: async () => {
+        const economy = await this.ensureEconomy();
+        return economy?.hasTrade(this.player.systemName) ?? false;
+      },
       // The shops open through the reference's service gate
       // (Politics::CanUseServices — docs/LIMITS.md): a planet whose government
       // does not allow the player's reputation to use its services opens the
       // shop on a labeled refusal status instead of the stock.
       onShipyard: (planet) => { void this.openShipyard(planet); },
       onOutfitter: (planet) => { void this.openOutfitter(planet); },
+      onTrade: (planet) => { void this.openTrading(planet); },
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
       onMissions: () => this.openMissionScreen(),
       // Depart launches from the planet — the reference's TakeOff plays
@@ -371,6 +461,43 @@ export class Game {
   private async openOutfitter(planet: Planet): Promise<void> {
     const denied = await this.serviceAccessDenied(planet);
     this.showScreen(this.outfitterScreen(planet, denied));
+  }
+
+  // The trading panel (the reference's TradingPanel, opened from the planet
+  // panel's 't' key / Trading button, PlanetPanel.cpp:293-295): the same
+  // service gate as the shops — a refusal reads as a dialog back to the
+  // planet menu (the reference hides the button when CanUseServices fails,
+  // :212-235; this UI shows the refusal the way the shop refusals do).
+  private async openTrading(planet: Planet): Promise<void> {
+    const denied = await this.serviceAccessDenied(planet);
+    if (denied) {
+      this.showScreen(new DialogScreen({
+        title: 'Trading',
+        text: denied,
+        onOk: () => this.enterPlanetMenu(),
+      }));
+      return;
+    }
+    const economy = await this.ensureEconomy();
+    if (!economy) return;
+    try {
+      const [commodities, harvestOutfits] = await Promise.all([
+        loadCommodities((m) => console.warn(m)),
+        loadHarvestOutfits((m) => console.warn(m)),
+      ]);
+      this.showScreen(new TradingScreen({
+        audio: this.audio,
+        player: this.player,
+        systemName: this.player.systemName,
+        economy,
+        commodities,
+        planetHasOutfitter: planetHasOutfitter(planet),
+        harvestOutfits,
+        onBack: () => this.enterPlanetMenu(),
+      }));
+    } catch (err) {
+      console.warn('the trading panel failed to load', err);
+    }
   }
 
   // The flight view — the system the player is in, with the reference's
@@ -589,6 +716,9 @@ export class Game {
     const flagship = this.player.flagship();
     if (!flagship) throw new Error('no flagship to fly');
     const catalog = await loadOutfitCatalog((m) => console.warn(m));
+    // The harvest outfits ride with the scene — the flotsam/cargo path reads
+    // their mass, sprite and "minable" flag (src/game/Harvest.ts).
+    const harvestOutfits = await loadHarvestOutfits((m) => console.warn(m));
     // The flagship's own outfit list — bought outfits are installed on the
     // owned ship, not on the shared model (the reference's Ship::outfits).
     const installed = resolveOwnedOutfits(flagship.outfits, flagship.model.name, catalog, (m) => console.warn(m));
@@ -615,6 +745,8 @@ export class Game {
       hasHyperdrive,
       jumpSpeed,
       scramThreshold,
+      minableDefs: minables,
+      harvestOutfits,
     };
   }
 
@@ -750,6 +882,12 @@ export class Game {
     for (const mission of this.player.checkDeadlines()) {
       console.warn(`You failed to meet the deadline for the mission "${mission.title}".`);
     }
+    // The reference's EnterSystem steps the economy on every date advance
+    // (Engine.cpp:1510-1511 — SetDate then StepEconomy). The step awaits
+    // the memoized economy build, so the first advance (game start, before
+    // the systems fetch has necessarily completed) steps as soon as it is
+    // ready — once per advance, in order.
+    void this.stepEconomy();
   }
 
   // The mission pool for the running pilot — loaded once per conditions
@@ -1287,7 +1425,10 @@ export class Game {
   // unavailable).
   private saveGame(): boolean {
     if (!this.player.isLoaded()) return false;
-    return writeSave(this.player, this.resumeScene);
+    // The economy snapshot rides the blob (the reference's GameData::Save
+    // writes the supplies and the purchases into the same save file,
+    // GameData.cpp:384-415).
+    return writeSave(this.player, this.resumeScene, undefined, this.economy?.snapshot());
   }
 
   // Load the saved game: resolve the blob against the game data (the ship
@@ -1403,6 +1544,15 @@ export class Game {
     // missions — rebuilt from the restored list (the reference persists
     // off-world mission cargo directly, PlayerInfo.cpp:5209-5244).
     this.player.syncMissionCargo();
+
+    // The universe economy resumes as it was saved (the reference's GameData
+    // Load reads the supplies and the "purchases" block back, GameData.cpp:
+    // 352-370) — the saved supplies overwrite the fresh state, the deferred
+    // purchases re-arm.
+    if (blob.economy) {
+      const economy = await this.ensureEconomy();
+      economy?.applySnapshot(blob.economy);
+    }
 
     // Resume at the saved system: the flight view when the player was in
     // space with a ship to fly, else the planet menu (the reference places

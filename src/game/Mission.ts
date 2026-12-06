@@ -58,8 +58,9 @@ import { Date as GameDate } from '../util/Date.ts';
 // structurally. hasSpace is the reference's CanAccept space check
 // (Mission.cpp:1074-1089: the mission's cargo tons fit the free cargo space,
 // its passengers the free bunks); meetsRequirements is the on-complete
-// action's requirement gate (MissionAction.cpp:255-292, reduced to the
-// commodity requirements — outfit requirements need the inventory model).
+// action's requirement gate (MissionAction.cpp:255-292 — the outfit-count
+// resolution: flagship installed + pooled cargo for a positive count, every
+// ship and hold for a count of 0).
 // systemName is the player's current system (the reference's
 // PlayerInfo::GetSystem) — the NPC presence gates read it; empty when the
 // caller has no system (a ship with no system counts as present,

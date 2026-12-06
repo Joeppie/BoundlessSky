@@ -85,6 +85,17 @@ export interface WeaponSpec {
   shieldDamage: number;
   // Hull damage per hit (Weapon.cpp:326-327).
   hullDamage: number;
+  // Minable damage per hit (Weapon.cpp:333-337): the hull damage a hit deals
+  // to a MINABLE — the Mining Laser's 1.9 (data/human/weapons.txt:399). The
+  // reference's DamageProfile picks this over hullDamage for minable
+  // entities (DamageProfile.cpp:117-121); the minable side lives in
+  // src/game/Harvest.ts. (The "relative minable damage" form, Weapon.cpp:
+  // 369-373, is not parsed — no data file uses it.)
+  minableDamage: number;
+  // Prospecting per hit (Weapon.cpp:384-385): the drop-rate boost a mining
+  // hit accumulates on the minable (Minable.cpp:322-326 → the drop rolls,
+  // Minable.cpp:268-271).
+  prospecting: number;
   // Anti-missile strength (Weapon.cpp:232-233) — recorded, never used: no
   // anti-missile fire exists in this milestone.
   missileStrength: number;
@@ -180,6 +191,8 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     drag: num(weaponNode, 'drag'),
     shieldDamage: num(weaponNode, 'shield damage'),
     hullDamage: num(weaponNode, 'hull damage'),
+    minableDamage: num(weaponNode, 'minable damage'),
+    prospecting: num(weaponNode, 'prospecting'),
     missileStrength: num(weaponNode, 'missile strength'),
     // The special-weapon markers (Weapon.cpp:234-237: max(0., value)).
     antiMissile: Math.max(0, num(weaponNode, 'anti-missile')),
@@ -408,8 +421,11 @@ export type WeaponEvent =
   // sound: the view mutes distant traffic fire (a swarm would otherwise be a
   // wall of noise and audio buffers); undefined means audible.
   | { kind: 'fire'; x: number; y: number; aimX: number; aimY: number; spec: WeaponSpec; beamLength: number; audible?: boolean }
-  // A projectile hit a ship or an asteroid at (x, y).
-  | { kind: 'hit'; x: number; y: number; targetId: string | null; spec: WeaponSpec }
+  // A projectile hit a ship or an asteroid at (x, y). `asteroidId` names the
+  // asteroid when the hit was on one that carries an id (the flight view's
+  // minables — Engine.cpp:2501-2502 lets weapons that CanCollideMinables hit
+  // them, and the view applies the minable damage the event reports).
+  | { kind: 'hit'; x: number; y: number; targetId: string | null; spec: WeaponSpec; asteroidId?: string }
   // A ship's hull went below 0 — the reference's ShipEvent::DESTROY
   // (Ship.cpp:4721-4728). `mass`-free: the view picks the explosion tier.
   | { kind: 'destroyed'; x: number; y: number; targetId: string; spec: WeaponSpec }
@@ -427,9 +443,16 @@ export interface WeaponWorld {
   // the flagship never hits itself — CollisionSet.cpp:184-187 skips a ship
   // whose government is not the projectile's enemy and that is not targeted).
   targets: Combatant[];
-  // The asteroid field's rocks (regular asteroids; minables are not hit here —
-  // the reference's CollideMinables path is out of scope).
-  asteroids: readonly { x: number; y: number; radius: number }[];
+  // The asteroid field's rocks — and the system's minables when the world
+  // carries them: the reference's FindCollisions runs CollideMinables for
+  // every weapon that allows it (Engine.cpp:2501-2502; minable collisions
+  // are on by default and only "phasing" / "no minable collisions" turn
+  // them off, Weapon.cpp:55-61/:75-76 — no served weapon carries either,
+  // so every weapon here can hit a minable). An entry with an `id` reports
+  // which body the hit landed on (the view applies the minable damage the
+  // event reports); regular field rocks carry no id and take no damage
+  // (they are scenery the projectile stops on — AsteroidField.cpp:127-155).
+  asteroids: readonly { x: number; y: number; radius: number; id?: string }[];
   // The government/target filter on what a projectile may hit
   // (CollisionSet.cpp:184-187). True = hittable.
   hittable: (target: Combatant) => boolean;
@@ -611,7 +634,7 @@ export class WeaponSystem {
 
       let bestT: number | null = null;
       let bestTarget: Combatant | null = null;
-      let bestAsteroid: { x: number; y: number; radius: number } | null = null;
+      let bestAsteroid: { x: number; y: number; radius: number; id?: string } | null = null;
 
       for (const target of world.targets) {
         if (target.dead || !world.hittable(target)) continue;
@@ -643,6 +666,7 @@ export class WeaponSystem {
         y: hy,
         targetId: bestTarget ? bestTarget.id : null,
         spec: p.spec,
+        asteroidId: bestAsteroid?.id,
       });
       if (bestTarget) {
         const wasDead = bestTarget.dead;
@@ -652,9 +676,11 @@ export class WeaponSystem {
         }
       }
       // Asteroids take no damage in the reference's regular field (they are
-      // scenery the projectile stops on — AsteroidField.cpp:127-155 only
-      // resolves the collision; minables have health and are out of scope).
-      void bestAsteroid;
+      // scenery the projectile stops on — AsteroidField.cpp:127-155); a
+      // minable's damage is the world's to apply — the hit event carries the
+      // body's id when it has one (Engine.cpp:2573-2578 routes the minable
+      // collision through a DamageProfile; src/game/Harvest.ts is that
+      // profile's minable path).
     }
     this.projectiles = this.projectiles.filter(p => !p.dead);
   }

@@ -20,7 +20,8 @@ import type { Outfit } from './Outfit.ts';
 import type { Mission } from './Mission.ts';
 import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
-import { CargoHold } from './CargoHold.ts';
+import { CargoHold, type OutfitMassLookup } from './CargoHold.ts';
+import type { Economy } from './Economy.ts';
 import { SHIP_EVENT } from './NPC.ts';
 import { randomInt } from './Random.ts';
 import { isNumber } from './ConditionSet.ts';
@@ -131,12 +132,40 @@ export class PlayerInfo {
   // reference persists off-world mission cargo, PlayerInfo.cpp:5209-5244).
   missionCargo = new Map<string, { commodity: string; size: number }>();
   missionPassengers = new Map<string, number>();
-  // The commodities in the hold. Nothing adds to it in this build — mining,
-  // harvesting and the trading panel are out of scope — so the only requirement
-  // gate it feeds is Intro [2.1 Interceptor]'s "require Silicon 5", which a
-  // pilot who cannot mine cannot meet (the reference's on-visit dialog then
-  // explains why; docs/LIMITS.md).
+  // The commodities in the hold — the reference's CargoHold commodities map
+  // (CargoHold.h:125). Populated by the trading panel's buys (the reference's
+  // TradingPanel::Buy, TradingPanel.cpp:311-340: Cargo().Add + the account +
+  // the deferred purchase) and drained by its sells. The require gates do
+  // NOT read it — `require <name>` resolves through the outfit registry
+  // (MissionAction.cpp:98-105; measured 2026-12-06: Silicon/Lead are outfits
+  // defined in harvesting.txt, not commodities) — see meetsRequirements.
+  // Commodity space never blocks mission cargo (Mission.cpp:1074-1089: the
+  // HasSpace formula adds CommoditiesSize back to Free()).
   commodities = new Map<string, number>();
+  // The cost-basis record behind the trading panel's profit column (the
+  // reference's PlayerInfo::costBasis, PlayerInfo.cpp:1667-1688): the total
+  // credits spent on each commodity still held, per ton averaged by
+  // getBasis. Saved with the cargo (the reference's "basis" block,
+  // PlayerInfo.cpp:440).
+  costBasis = new Map<string, number>();
+  // The fleet's spare-outfit hold — the reference's PlayerInfo::Cargo()
+  // (CargoHold::Save/Load persist it, PlayerInfo.cpp:5166, :439): the
+  // destination of harvested flotsam (src/game/Harvest.ts) and the pooled
+  // cargo the require gates' CountInCargo reads when landed
+  // (MissionAction.cpp:38-44). The reference keeps one hold per ship and
+  // pools them at the player's planet; this model keeps every ship with the
+  // player (docs/LIMITS.md), so the one hold IS the pool — the per-ship
+  // split has no counterpart. Capacity is the fleet's (cargoSpace minus what
+  // commodities, mission cargo and the hold's own outfits occupy — the
+  // reference's CargoHold::Free(), CargoHold.cpp:175-178); the holds this
+  // module clamps against are the PlayerInfo methods, the CargoHold itself
+  // stays unlimited (src/game/CargoHold.ts header).
+  cargo = new CargoHold();
+  // The mass lookup the fleet hold's tonnage reads (the reference reads
+  // Outfit::Mass off the stored outfit pointer, CargoHold.cpp:224-229). The
+  // app injects the catalog's lookup once it loads (src/app/Game.ts); null
+  // reads 0 — the same skip-and-warn the outfit resolution does.
+  outfitMassOf: OutfitMassLookup | null = null;
   // Planetary storage (the reference's PlayerInfo::planetaryStorage,
   // PlayerInfo.h:516 — one CargoHold per planet, keyed by the planet pointer;
   // here by the planet name). Storage() hands out the current planet's hold
@@ -248,6 +277,8 @@ export class PlayerInfo {
     this.missionCargo = new Map();
     this.missionPassengers = new Map();
     this.commodities = new Map();
+    this.costBasis = new Map();
+    this.cargo = new CargoHold();
     this.planetaryStorage = new Map();
     this.stock = new Map();
     this.visitedSystems = new Set();
@@ -747,6 +778,20 @@ export class PlayerInfo {
     const root = licenseRoot(outfit.name);
     if (root !== null) this.conditions.add(`license: ${root}`, 1);
     return true;
+  }
+
+  // Add harvested outfits to the fleet hold — the reference's
+  // CargoHold::Add(const Outfit*, amount) clamp (CargoHold.cpp:523-537): at
+  // most floor(FreePrecise / mass) fit; a mass-0 outfit fits anything. The
+  // units carry today as their acquisition day (the reference's
+  // Depreciation::Buy records the purchase day; the hold itself is
+  // unlimited — the clamp lives here, src/game/CargoHold.ts header).
+  addHarvestedOutfit(outfit: string, count: number): number {
+    const mass = this.outfitMassOf?.(outfit) ?? 0;
+    let amount = count;
+    if (mass > 0)
+      amount = Math.max(0, Math.min(count, Math.floor(this.freeSpacePrecise() / mass)));
+    return this.cargo.add(outfit, amount, this.today());
   }
 
   // --- licenses ---------------------------------------------------------------
@@ -1313,6 +1358,19 @@ export class PlayerInfo {
     return count;
   }
 
+  // The cargo room a mission's tons compete for — the reference's
+  // Free() + CommoditiesSize() (Mission.cpp:1074-1089 over CargoHold.cpp:
+  // 175-196): Free() subtracts commodities, outfit cargo and the mission
+  // reservations from the fleet's space, and the HasSpace formula adds the
+  // commodity space back — so commodities NEVER block mission cargo, while
+  // the hold's spare outfits (harvested flotsam, src/game/Harvest.ts) and
+  // the reservations do. The mass lookup reads 0 while the app has not
+  // injected one (the skip-and-warn the outfit resolution does).
+  missionCargoRoom(): number {
+    const outfitTonnage = this.outfitMassOf ? this.cargo.outfitsSize(this.outfitMassOf) : 0;
+    return this.cargoSpace() - this.missionCargoSize() - outfitTonnage;
+  }
+
   // Whether the mission's cargo and passengers fit the free space — the
   // reference's HasSpace (Mission.cpp:1074-1089): the cargo tons fit
   // Free() + CommoditiesSize() (the commodity space the mission cargo may
@@ -1320,19 +1378,57 @@ export class PlayerInfo {
   // adds them back, so commodities never block mission cargo), and the
   // passengers fit BunksFree() + excess crew (no crew model → none).
   hasSpace(mission: Mission): boolean {
-    const cargoRoom = this.cargoSpace() - this.missionCargoSize();
+    const cargoRoom = this.missionCargoRoom();
     const bunkRoom = this.bunkSpace() - this.missionPassengerCount();
     return mission.cargoSize <= cargoRoom && mission.passengers <= bunkRoom;
   }
 
-  // Whether the player meets a GameAction's requirements (MissionAction.cpp:
-  // CanBeDone's require gates, :255-292, reduced to commodities): a positive
-  // count needs that many tons in the hold, a count of 0 needs none ("must
-  // NOT have").
+  // Whether the player meets a GameAction's requirements — the reference's
+  // CanBeDone require gates (MissionAction.cpp:255-292). The gates are
+  // OUTFIT checks, not commodity categories (measured 2026-12-06):
+  // `require <name> <count>` resolves the name through GameData::Outfits()
+  // (MissionAction.cpp:98-105), and the data's gates name outfits — the
+  // intro's "Silicon"/"Lead" are the harvest outfits defined in
+  // harvesting.txt:112/:178. This model's holds are keyed by name, so the
+  // resolution is the name itself; the registry lookup only matters for
+  // outfits the data does not define (none of the 28 gates in the tree are
+  // one — measured).
+  //
+  //   - A positive count: the reference counts the flagship's installed
+  //     outfits plus the pooled cargo — boardingShip || !executeWhenLanded
+  //     reads the flagship's hold, otherwise CountInCargo (MissionAction.cpp:
+  //     283-292; CountInCargo :38-53 reads the player's pooled cargo when
+  //     landed, the in-system ships' holds in flight). This model keeps
+  //     every ship with the player and no per-ship holds, so the pool is
+  //     the fleet hold in both cases.
+  //   - A count of 0 ("must NOT have"): every non-destroyed ship's outfits
+  //     AND cargo holds are checked, plus the player's cargo when landed
+  //     (MissionAction.cpp:269-281). Same reduction: the fleet hold plus
+  //     every ship's installed list (nothing here is ever destroyed or
+  //     parked behind the player's back).
+  //   - Negative counts never reach the gate: the reference's parse skips
+  //     them with a trace (MissionAction.cpp:100-104) and src/game/
+  //     GameAction.ts mirrors that.
+  //   - The "map" special case (MissionAction.cpp:257-266: an outfit with a
+  //     "map" attribute represents spatial awareness, not a countable item)
+  //     is documented-and-skipped: the only "map" outfit in the data tree
+  //     is "Local Map" (human/outfits.txt:548-556) and no `require` gate in
+  //     any data file names it (measured 2026-12-06 — the 28 gates name
+  //     Research Laboratory, Jump Drive (Broken), Silicon, Lead, Enforcer
+  //     Confrontation Gear, Enforcer Riot Staff, Jump Drive, Brig,
+  //     Asteroid Weapon Small, Asteroid Jump Drive (Patir 18)).
   meetsRequirements(required: Map<string, number>): boolean {
     for (const [name, count] of required) {
-      const held = this.commodities.get(name) ?? 0;
-      if (count > 0 ? held < count : held !== 0) return false;
+      if (count === 0) {
+        if (this.cargo.get(name) > 0) return false;
+        for (const ship of this.ships)
+          if (this.outfitCount(ship, name) > 0) return false;
+        continue;
+      }
+      const flagship = this.flagship();
+      const installed = flagship ? this.outfitCount(flagship, name) : 0;
+      const available = installed + this.cargo.get(name);
+      if (available < count) return false;
     }
     return true;
   }
@@ -1342,7 +1438,7 @@ export class PlayerInfo {
   // the reference's words ("another bunk", "3 more bunks", "another ton of
   // cargo space", "no additional space").
   capacityText(mission: Mission): string {
-    const cargoNeeded = mission.cargoSize - (this.cargoSpace() - this.missionCargoSize());
+    const cargoNeeded = mission.cargoSize - this.missionCargoRoom();
     const bunksNeeded = mission.passengers - (this.bunkSpace() - this.missionPassengerCount());
     let out = '';
     if (bunksNeeded > 0) out += bunksNeeded === 1 ? 'another bunk' : `${bunksNeeded} more bunks`;
@@ -1350,6 +1446,121 @@ export class PlayerInfo {
     if (cargoNeeded > 0) out += (cargoNeeded === 1 ? 'another ton' : `${cargoNeeded} more tons`) + ' of cargo space';
     if (bunksNeeded <= 0 && cargoNeeded <= 0) out = 'no additional space';
     return out;
+  }
+
+  // --- commodity inventory and trading (the reference's CargoHold commodity
+  // store + TradingPanel::Buy, TradingPanel.cpp:311-340) ----------------------
+
+  // How many tons of a commodity the hold carries (the reference's
+  // CargoHold::Get(const string&), CargoHold.cpp:328-333).
+  getCommodity(name: string): number {
+    return this.commodities.get(name) ?? 0;
+  }
+
+  // The total commodity tons (the reference's CommoditiesSize,
+  // CargoHold.cpp:203-210).
+  commoditiesSize(): number {
+    let size = 0;
+    for (const tons of this.commodities.values()) size += tons;
+    return size;
+  }
+
+  // The hold's free space — the reference's CargoHold::Free()
+  // (CargoHold.cpp:175-178): the fleet's space minus commodities, the hold's
+  // outfit tonnage and the mission reservations. Buying commodities is
+  // bounded by it (CargoHold::Add's clamp, CargoHold.cpp:508-520); the
+  // precise variant keeps the unrounded outfit mass for the flotsam pickup
+  // bound (Flotsam::UnitSize vs FreePrecise, CargoHold.cpp:180-185).
+  freeSpace(): number {
+    const outfitTonnage = this.outfitMassOf ? this.cargo.outfitsSize(this.outfitMassOf) : 0;
+    return this.cargoSpace() - this.commoditiesSize() - outfitTonnage - this.missionCargoSize();
+  }
+
+  freeSpacePrecise(): number {
+    const outfitTonnage = this.outfitMassOf ? this.cargo.outfitsSizePrecise(this.outfitMassOf) : 0;
+    return this.cargoSpace() - this.commoditiesSize() - outfitTonnage - this.missionCargoSize();
+  }
+
+  // Add or remove commodity tons — the reference's CargoHold::Add/Remove
+  // (const string&) (CargoHold.cpp:508-550): a positive amount clamps to the
+  // hold's free space, a negative one to what is held, and the return is
+  // what actually moved (signed). The zero-count entries stay in the map
+  // like the reference's (IsEmpty/Get account for them — CargoHold.cpp:
+  // 288-294).
+  addCommodity(name: string, amount: number): number {
+    if (amount < 0) return -this.removeCommodity(name, -amount);
+    const clamped = Math.max(0, Math.min(amount, this.freeSpace()));
+    this.commodities.set(name, this.getCommodity(name) + clamped);
+    return clamped;
+  }
+
+  removeCommodity(name: string, amount: number): number {
+    if (amount < 0) return this.addCommodity(name, -amount);
+    const removed = Math.min(amount, this.getCommodity(name));
+    this.commodities.set(name, this.getCommodity(name) - removed);
+    return removed;
+  }
+
+  // The cost-basis record (the reference's PlayerInfo::AdjustBasis /
+  // GetBasis, PlayerInfo.cpp:1667-1688): the total spent on the commodity
+  // still held; getBasis averages it per ton over the tons held (the
+  // reference's total sums the fleet hold AND every ship's hold — this
+  // model's ships carry no commodity holds, docs/LIMITS.md, so the fleet
+  // hold is the whole). The C++ integer division truncates toward zero —
+  // Math.trunc mirrors it.
+  adjustBasis(name: string, adjustment: number): void {
+    this.costBasis.set(name, (this.costBasis.get(name) ?? 0) + adjustment);
+  }
+
+  getBasis(name: string, tons = 1): number {
+    const total = this.getCommodity(name);
+    if (!total) return 0;
+    const basis = this.costBasis.get(name) ?? 0;
+    return Math.trunc((basis * tons) / total);
+  }
+
+  // Buy commodity tons at the system's current price — the reference's
+  // TradingPanel::Buy positive branch (TradingPanel.cpp:322-330): the amount
+  // clamps to the free space AND the credits (integer division), the basis
+  // record takes amount × price, Cargo().Add clamps once more and reports
+  // what moved, the account pays for it, and GameData::AddPurchase takes the
+  // signed amount — a BUY records nothing (AddPurchase ignores non-negative
+  // tons, GameData.cpp:461-466), so buying never moves the price mid-day.
+  // A system that does not trade the commodity (price 0) refuses (the
+  // panel's `if(!price) return;`, TradingPanel.cpp:319). Returns the tons
+  // moved and the price, or null when the system does not trade it.
+  buyCommodity(economy: Economy, system: string, commodity: string, amount: number): { tons: number; price: number } | null {
+    const price = economy.trade(system, commodity);
+    if (!price) return null;
+    const affordable = Math.trunc(this.account.credits / price);
+    const wanted = Math.min(amount, Math.min(this.freeSpace(), affordable));
+    if (wanted > 0) this.adjustBasis(commodity, wanted * price);
+    const moved = this.addCommodity(commodity, wanted);
+    this.account.credits -= moved * price;
+    economy.addPurchase(system, commodity, moved);
+    return { tons: moved, price };
+  }
+
+  // Sell commodity tons — the reference's TradingPanel::Buy negative branch
+  // (TradingPanel.cpp:331-339): the amount never exceeds what is held
+  // (max(amount, -Get)), the cost basis of the sold tons leaves the record
+  // (a negative adjustment), Cargo().Add removes and reports, the account
+  // is credited, and AddPurchase records the negative tons — the deferred
+  // supply RAISE that lands at the next day step (Economy.step's phase 1).
+  // Returns the tons moved (negative) and the price, or null when the
+  // system does not trade it.
+  sellCommodity(economy: Economy, system: string, commodity: string, amount: number): { tons: number; price: number } | null {
+    const price = economy.trade(system, commodity);
+    if (!price) return null;
+    const wanted = Math.max(amount, -this.getCommodity(commodity));
+    if (wanted < 0) {
+      const basis = this.getBasis(commodity, wanted);
+      this.adjustBasis(commodity, basis);
+    }
+    const moved = this.addCommodity(commodity, wanted);
+    this.account.credits -= moved * price;
+    economy.addPurchase(system, commodity, moved);
+    return { tons: moved, price };
   }
 
   // Re-derive the mission cargo/passenger reservations from the accepted list

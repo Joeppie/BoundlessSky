@@ -608,6 +608,8 @@ const CALM_SPEC = {
   drag: 0,
   shieldDamage: 0,
   hullDamage: 0,
+  minableDamage: 0,
+  prospecting: 0,
   missileStrength: 0,
   antiMissile: 0,
   tractorBeam: 0,

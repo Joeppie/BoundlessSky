@@ -117,7 +117,20 @@ import {
   type JumpContext,
   NO_INPUT,
 } from '../game/FlightSim';
+import {
+  createMinableStates,
+  applyMinableHit,
+  rollPayloadDrops,
+  spawnFlotsam,
+  stepFlotsam,
+  canPickUp,
+  transferFlotsam,
+  type MinableInstance,
+  type FlotsamItem,
+} from '../game/Harvest';
+import type { MinableInfo, HarvestOutfit } from '../data/MinablesData';
 import { contentUrl } from '../util/content';
+import { MassString } from '../util/Format';
 
 // A landable planet — a named world in the current system, with its spec. The
 // spec is null only for the synthetic center spawn of a system with no planets
@@ -141,6 +154,11 @@ export interface FlightScene {
   // reference's IsReadyToJump inputs.
   jumpSpeed: number;
   scramThreshold: number;
+  // The harvesting definitions (harvesting.txt): the minables' hull/payload
+  // state the mining hits read (src/game/Harvest.ts) and the harvest outfits
+  // the flotsam carries (mass, sprite, the "minable" sell filter).
+  minableDefs: Map<string, import('../data/MinablesData').MinableInfo>;
+  harvestOutfits: Map<string, import('../data/MinablesData').HarvestOutfit>;
 }
 
 export interface FlightScreenOptions {
@@ -205,6 +223,12 @@ const MAX_STEPS_PER_FRAME = 8;
 // default zoom, an asteroid sprite ~35×35.
 const SHIP_RADIUS = 16;
 const ASTEROID_RADIUS = 17.5;
+// The flotsam box's world radius — the 30px box sprite at the reference's
+// half-size draw (SPRITE_WORLD_SCALE). The pickup bound adds the reference's
+// radius-5 collection circle around the box (Engine.cpp:2689: the ship
+// collision masks swept against a circle of 5 at the flotsam's position).
+const FLOTSAM_BOX_RADIUS = 7.5;
+const FLOTSAM_PICKUP_MARGIN = 5;
 // Distant traffic fire is silent: a swarm would otherwise be a wall of noise
 // and audio buffers. The reference attenuates by distance; this gate is the
 // labeled stand-in (docs/LIMITS.md).
@@ -301,6 +325,21 @@ export class FlightScreen {
   // The asteroid elements, paired with their scene instances so the step loop
   // can update their transforms (the reference animates the whole field).
   private asteroidEls: { el: SVGImageElement; instance: AsteroidInstance; last: string }[] = [];
+  // --- the harvest chain (src/game/Harvest.ts) --------------------------------
+  // The placed minables' damageable state, keyed by their scene instance —
+  // built when the scene arrives (the reference's Minable instances carry
+  // their hull; Minable.cpp:225-229). A depleted minable leaves the field:
+  // its element hides, it drops out of the collision list and the miners'
+  // targets, and its payload has dropped as flotsam.
+  private minableStates = new Map<AsteroidInstance, MinableInstance>();
+  // The harvesting definitions the scene carried (FlightScene): the minable
+  // hull/payload state and the harvest outfits' mass/sprite/"minable" flag.
+  private minableDefs: Map<string, MinableInfo> = new Map();
+  private harvestOutfits: Map<string, HarvestOutfit> = new Map();
+  // The drifting flotsam boxes and their sprite elements.
+  private flotsamItems: FlotsamItem[] = [];
+  private flotsamEls: { el: SVGImageElement; item: FlotsamItem; last: string }[] = [];
+  private flotsamGroup: SVGGElement | null = null;
   private speedText: HTMLElement | null = null;
   private maxSpeedText: HTMLElement | null = null;
   private warpButton: HTMLButtonElement | null = null;
@@ -569,6 +608,9 @@ export class FlightScreen {
         this.hasHyperdrive = scene.hasHyperdrive;
         this.jumpSpeed = scene.jumpSpeed;
         this.scramThreshold = scene.scramThreshold;
+        this.minableDefs = scene.minableDefs;
+        this.harvestOutfits = scene.harvestOutfits;
+        this.initMinableStates();
         this.spawnShip();
         this.initPlayerCombat();
         // The weapon specs load alongside the scene (the outfit catalog's
@@ -815,6 +857,11 @@ export class FlightScreen {
     const scene = this.scene;
     svg.innerHTML = '';
     this.asteroidEls = [];
+    // A system visit starts with a clean field (the reference's EnterSystem
+    // clears the flotsam, Engine.cpp:1601).
+    this.flotsamItems = [];
+    this.flotsamEls = [];
+    this.flotsamGroup = null;
 
     this.worldGroup = document.createElementNS(SVG_NS, 'g');
     this.worldGroup.setAttribute('class', 'flight-world');
@@ -883,6 +930,13 @@ export class FlightScreen {
       this.asteroidEls.push({ el: img.el, instance, last: '' });
     }
     this.worldGroup.appendChild(asteroids);
+
+    // The flotsam layer — the drifting harvest boxes (src/game/Harvest.ts),
+    // over the rocks and under the ships.
+    const flotsam = document.createElementNS(SVG_NS, 'g');
+    flotsam.setAttribute('class', 'flight-flotsam');
+    this.worldGroup.appendChild(flotsam);
+    this.flotsamGroup = flotsam;
 
     // Friendly in-system traffic — ships flying the system on the player's
     // physics (the reference's fleets, AI::MoveIndependent).
@@ -1110,6 +1164,146 @@ export class FlightScreen {
     return { el: img };
   }
 
+  // --- the harvest chain (view side of src/game/Harvest.ts) -------------------
+
+  // Build the placed minables' damageable states — the reference's Minable
+  // instances initialize their hull at placement (Minable.cpp:225-229: the
+  // hull attribute, default 1000, plus Random::Real() × the random hull).
+  // The scene's live positions feed the drops; the states carry the hull and
+  // the accumulated prospecting.
+  private initMinableStates(): void {
+    this.minableStates.clear();
+    if (!this.scene) return;
+    const instances = this.scene.asteroids.filter(a => a.minable);
+    const states = createMinableStates(
+      instances.map(a => ({ type: a.name, x: a.x, y: a.y })),
+      this.minableDefs,
+      Math.random,
+    );
+    instances.forEach((instance, i) => this.minableStates.set(instance, states[i]));
+  }
+
+  // One weapon hit on a minable — the reference's collision path
+  // (Engine.cpp:2573-2578 routes the minable collision through a
+  // DamageProfile; the minable's hull damage is the weapon's "minable
+  // damage", DamageProfile.cpp:117-121, and the prospecting accumulates,
+  // Minable.cpp:322-326). A destroyed minable (hull < 0, Minable.cpp:251)
+  // drops its payload as flotsam at its live position and leaves the field.
+  // The reference adds the minable's orbital velocity to the drift
+  // (Flotsam.cpp:79-80); the scene's minables re-place along their ellipses
+  // without a velocity vector, so the boxes start at rest here (documented).
+  private damageMinable(index: number, spec: { minableDamage: number; prospecting: number }): void {
+    if (!this.scene) return;
+    const instance = this.scene.asteroids[index];
+    if (!instance || !instance.minable) return;
+    const state = this.minableStates.get(instance);
+    if (!state || state.depleted) return;
+    const destroyed = applyMinableHit(state, spec.minableDamage, spec.prospecting);
+    if (!destroyed) return;
+    const def = this.minableDefs.get(state.type);
+    const drops = def
+      ? rollPayloadDrops(def.payloads, state.prospecting, Math.random)
+      : [];
+    this.flotsamItems.push(...spawnFlotsam(drops, instance.x, instance.y, 0, 0, Math.random));
+    // The minable leaves the field: its element hides (the collision list
+    // and the miners' targets filter depleted instances).
+    for (const entry of this.asteroidEls)
+      if (entry.instance === instance) entry.el.style.display = 'none';
+    // The reference's explosion effects (Minable.cpp:254-264 — the minable's
+    // `explode` lines); one explosion stands in for them.
+    this.effects?.addExplosion(instance.x, instance.y, 0.8);
+  }
+
+  // One step of flotsam drift — the reference moves the flotsam after the
+  // ships and before the collision pass (Engine.cpp:1849-1853).
+  private stepFlotsamDrift(): void {
+    if (!this.flotsamItems.length) return;
+    stepFlotsam(this.flotsamItems);
+  }
+
+  // The collection pass — Engine::DoCollection (Engine.cpp:2683-2758): a box
+  // within the pickup bound of the player's ship that CanPickUp (Ship.cpp:
+  // 4424-4431 — the hold's free space covers one unit's size) transfers into
+  // the hold (Flotsam::TransferTo, :196-212) and posts the pickup message.
+  // Only the player's flagship collects: the traffic harvest personality's
+  // flotsam-chasing AI (AI.cpp:3366-3420 DoHarvesting) is the documented
+  // partial (src/game/Harvest.ts header).
+  private collectFlotsam(): void {
+    if (!this.flotsamItems.length) return;
+    const pickupRadius = SHIP_RADIUS + FLOTSAM_BOX_RADIUS + FLOTSAM_PICKUP_MARGIN;
+    for (const item of this.flotsamItems) {
+      if (item.dead) continue;
+      const distance = Math.hypot(item.x - this.state.x, item.y - this.state.y);
+      if (distance > pickupRadius) continue;
+      const unitSize = this.harvestUnitSize(item.outfit);
+      if (!canPickUp(this.player.freeSpace(), unitSize)) continue;
+      const amount = transferFlotsam(
+        item,
+        (outfit, count) => this.player.addHarvestedOutfit(outfit, count),
+        this.state.vx,
+        this.state.vy,
+      );
+      if (amount > 0) this.reportPickup(item.outfit, amount, unitSize);
+    }
+    this.flotsamItems = this.flotsamItems.filter(it => !it.dead);
+  }
+
+  // One harvested unit's tonnage — Flotsam::UnitSize (Flotsam.cpp:180-183:
+  // the outfit's mass).
+  private harvestUnitSize(outfit: string): number {
+    return this.harvestOutfits.get(outfit)?.mass
+      ?? this.player.outfitMassOf?.(outfit)
+      ?? 0;
+  }
+
+  // The pickup message — the reference's harvestable description
+  // (Engine.cpp:2775-2795): "You picked up 5 tons of silicon. (15 tons of
+  // free space remaining.)" — the tons form, the fleet-total clause dropped
+  // when the free space IS the fleet's (this build keeps one pooled hold).
+  private reportPickup(outfit: string, amount: number, unitSize: number): void {
+    const name = this.harvestOutfits.get(outfit)?.name ?? outfit;
+    const tons = amount * unitSize;
+    this.setStatusMessage(
+      `You picked up ${MassString(tons)} of ${name.toLowerCase()}. `
+      + `(${MassString(this.player.freeSpace())} of free space remaining.)`,
+    );
+  }
+
+  // Sync the flotsam elements: a box gains its sprite when it spawns, a dead
+  // box's element leaves, and the live boxes follow their positions. The
+  // sprite is the outfit's "flotsam sprite" (Flotsam.cpp:88-93) or the
+  // effect/box default; the box's frame animation (Flotsam.cpp:94) draws
+  // frame 0 here.
+  private syncFlotsamElements(): void {
+    if (!this.flotsamGroup) return;
+    this.flotsamEls = this.flotsamEls.filter(entry => {
+      if (entry.item.dead) {
+        entry.el.remove();
+        return false;
+      }
+      return true;
+    });
+    for (const item of this.flotsamItems) {
+      if (this.flotsamEls.some(entry => entry.item === item)) continue;
+      const el = document.createElementNS(SVG_NS, 'image');
+      const sprite = this.harvestOutfits.get(item.outfit)?.flotsamSprite;
+      el.setAttribute('href', contentUrl(sprite ? `images/${sprite}.png` : 'images/effect/box-0.png'));
+      el.setAttribute('x', String(-FLOTSAM_BOX_RADIUS));
+      el.setAttribute('y', String(-FLOTSAM_BOX_RADIUS));
+      el.setAttribute('width', String(FLOTSAM_BOX_RADIUS * 2));
+      el.setAttribute('height', String(FLOTSAM_BOX_RADIUS * 2));
+      el.setAttribute('class', 'flight-flotsam-box');
+      this.flotsamGroup.appendChild(el);
+      this.flotsamEls.push({ el, item, last: '' });
+    }
+    for (const entry of this.flotsamEls) {
+      const transform = `translate(${entry.item.x.toFixed(1)}, ${entry.item.y.toFixed(1)})`;
+      if (transform === entry.last) continue;
+      entry.el.setAttribute('transform', transform);
+      entry.last = transform;
+    }
+  }
+
   // Push every asteroid's new position/rotation into the DOM — change
   // detected, so a still object costs nothing.
   // --- friendly traffic ------------------------------------------------------
@@ -1214,10 +1408,13 @@ export class FlightScreen {
     }).catch((err) => console.warn('fleet data failed to load', err));
   }
 
-  // The minable asteroids' current positions — miners fly to and hold at these.
+  // The minable asteroids' current positions — miners fly to and hold at
+  // these. A depleted minable has left the field (src/game/Harvest.ts).
   private trafficMinables(): TrafficMinable[] {
     if (!this.scene) return [];
-    return this.scene.asteroids.filter((a) => a.minable).map((a) => ({ x: a.x, y: a.y }));
+    return this.scene.asteroids
+      .filter((a) => a.minable && !this.minableStates.get(a)?.depleted)
+      .map((a) => ({ x: a.x, y: a.y }));
   }
 
   // --- mission NPCs (src/game/NPC.ts) ----------------------------------------
@@ -1822,11 +2019,20 @@ export class FlightScreen {
       }
     }
 
-    // The asteroid field's rocks (regular asteroids; minables are not hit —
-    // the reference's CollideMinables path is out of scope).
-    const asteroids = this.scene
-      ? this.scene.asteroids.filter(a => !a.minable).map(a => ({ x: a.x, y: a.y, radius: ASTEROID_RADIUS }))
-      : [];
+    // The asteroid field's rocks and the system's minables — the minables
+    // carry an id so the hit event reports which body was struck (the
+    // reference's CollideMinables path, Engine.cpp:2501-2502); a depleted
+    // minable has left the field and is not hittable.
+    const asteroids: { x: number; y: number; radius: number; id?: string }[] = [];
+    if (this.scene) {
+      this.scene.asteroids.forEach((a, index) => {
+        if (a.minable && this.minableStates.get(a)?.depleted) return;
+        const entry: { x: number; y: number; radius: number; id?: string } =
+          { x: a.x, y: a.y, radius: ASTEROID_RADIUS };
+        if (a.minable) entry.id = String(index);
+        asteroids.push(entry);
+      });
+    }
 
     const result = this.weaponSystem.step({
       shooter: {
@@ -1930,6 +2136,13 @@ export class FlightScreen {
           // hit" effect (effects.txt:246-252); the blaster/laser impact
           // effects are sprite-only (weapons.txt:131, :308).
           if (event.spec.hitEffect === 'missile hit') this.audio.play('missileHit');
+          // A minable struck: the mining damage and the prospecting land on
+          // it (the reference's DamageProfile minable path, DamageProfile.cpp:
+          // 117-121 + Minable.cpp:322-326); a destroyed one drops its
+          // payload. Only the player's weapons carry the ids — the traffic
+          // combat world passes no asteroids.
+          if (event.asteroidId !== undefined)
+            this.damageMinable(Number(event.asteroidId), event.spec);
           break;
         }
         case 'destroyed': {
@@ -2223,9 +2436,14 @@ export class FlightScreen {
     stepTraffic(this.traffic, ctx);
     this.drainTrafficVisuals();
     const t1 = this.perfTiming ? performance.now() : 0;
+    // The flotsam drifts after the ships moved and before the collision pass
+    // (Engine.cpp:1849-1853), and the collection pass runs after the
+    // collisions (Engine.cpp:1912-1914).
+    this.stepFlotsamDrift();
     // The weapons step rides the same engine step (the reference fires, moves
     // projectiles and resolves collisions in Engine::Advance).
     this.stepWeapons();
+    this.collectFlotsam();
     // Mission timers step once per engine step, after the weapons — the
     // reference's frame order (MainPanel::Step: engine.Step() then
     // player.StepMissionTimers, MainPanel.cpp:127-130), so the peaceful
@@ -2622,6 +2840,7 @@ export class FlightScreen {
     this.refreshShipTransform();
     this.updateCamera();
     this.updateAsteroidTransforms();
+    this.syncFlotsamElements();
     this.updatePlanetTransforms();
     this.updateTrafficTransforms();
     this.refreshWeaponHud();

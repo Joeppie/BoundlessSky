@@ -11,7 +11,7 @@ import { parseData } from './DataParser.ts';
 import { indexPlanetsToSystems, planRoute, type UniverseEntry } from './UniverseData.ts';
 
 function entry(name: string, links: string[]): UniverseEntry {
-  return { name, pos: { x: 0, y: 0 }, links, government: '' };
+  return { name, pos: { x: 0, y: 0 }, links, government: '', trade: [] };
 }
 
 function galaxy(): Map<string, UniverseEntry> {

@@ -1096,6 +1096,189 @@ button { font-family: inherit; }
   }
 }
 
+/* --- the trading screen (the reference's TradingPanel) ---------------------- */
+
+.trading-screen {
+  display: grid;
+  place-items: center;
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+}
+
+.trading-inner {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.9rem;
+  width: min(1080px, 100%);
+  height: min(720px, 100%);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.35), 0 20px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05);
+  backdrop-filter: blur(8px);
+  padding: clamp(0.9rem, 2vw, 1.4rem);
+  overflow: hidden;
+  position: relative;
+}
+
+.trading-kicker {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+}
+
+.trading-title {
+  margin: 0.15rem 0 0;
+  font-size: 1.4rem;
+}
+
+.trading-multiplier {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.85rem;
+  margin-top: 0.15rem;
+}
+
+.trading-table {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.trading-row {
+  display: grid;
+  grid-template-columns: 1.4fr 0.7fr 0.9fr 0.7fr 0.8fr 0.8fr 0.7fr;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.trading-row:hover {
+  border-color: var(--border);
+}
+
+.trading-row.is-selected {
+  background: rgba(127, 212, 255, 0.12);
+  border-color: var(--accent);
+}
+
+.trading-row--head {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.1em;
+  font-size: 0.8rem;
+  cursor: default;
+}
+
+.trading-row--head:hover {
+  border-color: transparent;
+}
+
+.trading-cell--price,
+.trading-cell--level,
+.trading-cell--profit,
+.trading-cell--hold {
+  font-variant-numeric: tabular-nums;
+}
+
+.trading-cell--level {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.8rem;
+}
+
+.trading-trade-button {
+  padding: 0.25rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(127, 212, 255,0.16), rgba(6, 16, 28,0.85));
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.trading-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.trading-info {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.85rem;
+}
+
+.trading-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.trading-button {
+  padding: 0.55rem 1.1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(127, 212, 255,0.2), rgba(6, 16, 28,0.85));
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.trading-button.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.trading-confirm {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 16px;
+}
+
+.trading-confirm-box {
+  display: grid;
+  gap: 0.9rem;
+  max-width: 80%;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.1rem 1.3rem;
+}
+
+.trading-confirm-text {
+  white-space: pre-line;
+  font-size: 0.95rem;
+}
+
+.trading-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+@media (max-width: 720px) {
+  .trading-row {
+    grid-template-columns: 1.3fr 0.6fr 0.8fr 0.6fr 0.7fr 0.7fr 0.6fr;
+    gap: 0.3rem;
+    font-size: 0.85rem;
+  }
+  .trading-trade-button {
+    padding: 0.2rem 0.4rem;
+    font-size: 0.7rem;
+  }
+}
+
 .conversation-inner {
   display: grid;
   grid-template-columns: minmax(240px, 0.9fr) 1.15fr;

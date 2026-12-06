@@ -102,6 +102,10 @@ export interface MoonPlacement {
 export interface AsteroidInstance {
   // The full sprite name, e.g. "asteroid/small rock/spin".
   sprite: string;
+  // The system file's own name: "small rock" for a regular asteroid, the
+  // minable's name ("copper") for a minable — the harvest layer resolves the
+  // minable's hull/payload definitions through it (src/game/Harvest.ts).
+  name: string;
   // Placement in world units (clock orientation).
   x: number;
   y: number;
@@ -268,6 +272,7 @@ export function buildScene(
         const radius = orbitScale / (1 + e * Math.cos(theta));
         asteroids.push({
           sprite: asteroid.sprite,
+          name: asteroid.name,
           x: radius * Math.cos(theta + rotation),
           y: radius * Math.sin(theta + rotation),
           minable: true,
@@ -295,6 +300,7 @@ export function buildScene(
         const speed = rand() * asteroid.energy * CALM_DRIFT;
         asteroids.push({
           sprite: asteroid.sprite,
+          name: asteroid.name,
           x,
           y,
           minable: false,

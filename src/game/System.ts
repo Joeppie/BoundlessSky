@@ -1,10 +1,10 @@
 // The system — a milestone-scoped subset of the reference's System (endless-sky/
 // source/System.h/.cpp): the name, government, the stars, the map position,
-// the jump neighbors, the departure distances, the belt radius, the
-// asteroid/minable definitions, and the objects the system contains (the
-// planets and their moons). Planet specs themselves come from map planets.txt
-// via the existing Planet parser — this module only maps what the system
-// carries.
+// the jump neighbors, the departure distances, the belt radius, the trade
+// lines, the asteroid/minable definitions, and the objects the system
+// contains (the planets and their moons). Planet specs themselves come from
+// map planets.txt via the existing Planet parser — this module only maps what
+// the system carries.
 //
 // The object model follows the reference's StellarObject rules
 // (System::LoadObjectHelper):
@@ -94,6 +94,17 @@ export interface SystemRaidFleet {
   minAttraction: number;
 }
 
+// One `trade "<commodity>" <base>` line (System.cpp:421-422: the line sets the
+// commodity's base price, Price::SetBase, System.cpp:1297-1301 — the live
+// price is base + int(-100·erf(supply/LIMIT)), System.cpp:1305-1308, read
+// through the economy layer, src/game/Economy.ts). The system's trade map is
+// what System::HasTrade tests (System.cpp:1291-1294 — the trading button's
+// second gate, PlanetPanel.cpp:222/:295).
+export interface SystemTradeEntry {
+  commodity: string;
+  base: number;
+}
+
 export interface System {
   name: string;
   government: string;
@@ -124,6 +135,11 @@ export interface System {
   belt: number;
   // Regular and minable asteroids, in file order.
   asteroids: SystemAsteroid[];
+  // The system's trade lines, in file order (the reference's trade map —
+  // System.cpp:421-422). Empty when the system carries none: 480 of the 685
+  // systems do (measured 2026-12-06), each with its 10 ranged commodities.
+  // HasTrade() is the reference's System::HasTrade (System.cpp:1291-1294).
+  trade: SystemTradeEntry[];
 }
 
 export interface ParseSystemOptions {
@@ -168,6 +184,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     planets: [],
     belt: DEFAULT_BELT,
     asteroids: [],
+    trade: [],
   };
 
   for (const child of node.children) {
@@ -285,7 +302,20 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       // Distance-0 objects stay at the system center (the reference keeps
       // them); so do the named and scenery planets alike.
       system.planets.push({ name: objectName, sprite, distance, offset, period, moons });
-    } else if (key === 'trade' || key === 'hazard' || key === 'haze'
+    } else if (key === 'trade') {
+      // `trade "Food" 231` — the commodity and its base price
+      // (System.cpp:421-422, Size >= 3; a shorter line is skipped silently,
+      // as the reference's condition does). A repeated commodity resets its
+      // base like the reference's map assignment (trade[value].SetBase —
+      // System.cpp:1297-1301).
+      if (child.getSize() >= 3) {
+        const commodity = child.tokenOr(1);
+        const base = child.value(2);
+        const existing = system.trade.find(entry => entry.commodity === commodity);
+        if (existing) existing.base = base;
+        else system.trade.push({ commodity, base });
+      }
+    } else if (key === 'hazard' || key === 'haze'
       || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
       || key === 'starfield' || key === 'arrival' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.

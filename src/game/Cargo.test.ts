@@ -16,6 +16,10 @@ import { PlayerInfo } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
 import { StartConditions } from './StartConditions.ts';
 import { parseShip } from './Ship.ts';
+import { Economy } from './Economy.ts';
+import { tradePrice } from './Erf.ts';
+import type { UniverseEntry } from '../data/UniverseData.ts';
+import type { Commodity } from '../data/CommoditiesData.ts';
 
 const INTRO_FILE = 'endless-sky/data/human/intro missions.txt';
 const SHIPS_FILE = 'endless-sky/data/human/ships.txt';
@@ -183,6 +187,147 @@ describe('Mission cargo and passenger reservations (CargoHold::AddMissionCargo)'
   });
 });
 
+describe('The commodity inventory (CargoHold\'s commodity store + TradingPanel::Buy)', () => {
+  // u1 = 1/4, u2 = 1/4: Box-Muller's cos(π/2) ≈ 6e-17 — the day-step's drift
+  // term lands at ~1e-13 tons (Economy.test.ts carries the same generator).
+  const ZERO_DRIFT = () => 0.25;
+
+  const FOOD: Commodity = { name: 'Food', special: false, low: 100, high: 600 };
+
+  function tradingEconomy(supply: number): Economy {
+    const universe = new Map<string, UniverseEntry>([
+      ['A', {
+        name: 'A', pos: { x: 0, y: 0 }, links: [], government: '',
+        trade: [{ commodity: 'Food', base: 231 }],
+      }],
+    ]);
+    const economy = new Economy([FOOD], universe);
+    economy.setSupply('A', 'Food', supply);
+    return economy;
+  }
+
+  it('commodities eat the free space but never block mission cargo', () => {
+    // The reference's Free() + CommoditiesSize() cancellation
+    // (Mission.cpp:1074-1089 over CargoHold.cpp:175-196): the HasSpace
+    // formula adds the commodity space back, so the mission tons compete
+    // with the EMPTY hold — commodities and the fleet hold's spare outfits
+    // do not.
+    const player = freshPilot();
+    player.grantShip(shipModel('Clipper'), 'Hold'); // 70 tons
+    const mk = (cargo: number): Mission =>
+      parseMission(parseData(`mission "Test Cargo"\n\tcargo "iron" ${cargo}\n`).children.find(n => n.tokenOr(0) === 'mission')!, player.conditions);
+    const mission = mk(20);
+
+    expect(player.addCommodity('Food', 50)).toBe(50);
+    expect(player.freeSpace()).toBe(20); // the commodities eat the free space
+    expect(player.missionCargoRoom()).toBe(70); // ...but not the mission room
+    expect(player.hasSpace(mission)).toBe(true);
+    expect(player.capacityText(mission)).toBe('no additional space');
+
+    // The fleet hold's spare outfits DO eat the mission room (the harvest
+    // chain's flotsam, src/game/Harvest.ts).
+    player.outfitMassOf = () => 1;
+    player.cargo.add('TestOutfit', 10, player.today());
+    expect(player.missionCargoRoom()).toBe(60);
+    expect(player.hasSpace(mk(60))).toBe(true);
+    expect(player.hasSpace(mk(61))).toBe(false);
+  });
+
+  it('add/remove clamp to the hold (CargoHold.cpp:508-550)', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Shuttle'), 'Testbed'); // 20 tons
+    // A positive amount clamps to the free space and reports what moved.
+    expect(player.addCommodity('Food', 30)).toBe(20);
+    expect(player.getCommodity('Food')).toBe(20);
+    expect(player.addCommodity('Food', 5)).toBe(0); // the hold is full
+    // A negative amount removes and reports signed.
+    expect(player.addCommodity('Food', -5)).toBe(-5);
+    expect(player.getCommodity('Food')).toBe(15);
+    // Removal clamps to what is held.
+    expect(player.removeCommodity('Food', 25)).toBe(15);
+    expect(player.getCommodity('Food')).toBe(0);
+    expect(player.commoditiesSize()).toBe(0);
+  });
+
+  it('the cost basis averages per ton with the C++ truncation', () => {
+    // PlayerInfo.cpp:1667-1688: the basis is the total spent on the tons
+    // still held; GetBasis divides by the total and the C++ integer division
+    // truncates toward zero.
+    const player = freshPilot();
+    player.grantShip(shipModel('Shuttle'), 'Testbed'); // the free space to hold in
+    player.adjustBasis('Food', 1005);
+    player.addCommodity('Food', 10);
+    expect(player.getBasis('Food')).toBe(100); // trunc(1005 / 10)
+    expect(player.getBasis('Food', 5)).toBe(502); // trunc(1005 × 5 / 10)
+    expect(player.getBasis('Metal')).toBe(0); // holds none
+  });
+
+  it('buying moves credits and the hold, records no supply shift', () => {
+    // TradingPanel.cpp:322-330: the amount clamps to the free space AND the
+    // credits (integer division); AddPurchase ignores non-negative tons
+    // (GameData.cpp:461-466) — buying never moves the price mid-day.
+    const player = freshPilot();
+    player.grantShip(shipModel('Shuttle'), 'Testbed'); // 20 tons
+    player.account.credits = 10_000;
+    const economy = tradingEconomy(1000);
+    const price = economy.trade('A', 'Food'); // supply 1000 → 226
+    expect(price).toBe(tradePrice(231, 1000));
+
+    const bought = player.buyCommodity(economy, 'A', 'Food', 10);
+    expect(bought).toEqual({ tons: 10, price });
+    expect(player.getCommodity('Food')).toBe(10);
+    expect(player.account.credits).toBe(10_000 - 10 * price);
+    expect(player.getBasis('Food')).toBe(price);
+    // The supply does not move, and nothing is recorded for the next step.
+    expect(economy.supply('A', 'Food')).toBe(1000);
+    expect(economy.pendingPurchases()).toEqual([]);
+
+    // The credits clamp: trunc(credits / price) tons at most.
+    player.account.credits = 500;
+    const small = player.buyCommodity(economy, 'A', 'Food', 10);
+    expect(small!.tons).toBe(Math.trunc(500 / price));
+
+    // The free-space clamp.
+    player.account.credits = 10_000;
+    expect(player.buyCommodity(economy, 'A', 'Food', 100)!.tons).toBe(8); // 20 − 10 − 2 left
+
+    // A system that does not trade the commodity refuses (price 0).
+    expect(player.buyCommodity(economy, 'B', 'Food', 1)).toBeNull();
+  });
+
+  it('selling credits the account and raises the supply at the next step', () => {
+    // TradingPanel.cpp:331-339 + GameData.cpp:461-466: the signed (negative)
+    // amount is recorded; the supply RAISE lands at the next day step.
+    const player = freshPilot();
+    player.grantShip(shipModel('Shuttle'), 'Testbed');
+    player.account.credits = 10_000;
+    const economy = tradingEconomy(1000);
+    const price = economy.trade('A', 'Food');
+    player.buyCommodity(economy, 'A', 'Food', 10);
+    player.account.credits = 0; // isolate the sale's credit
+
+    const sold = player.sellCommodity(economy, 'A', 'Food', -10);
+    expect(sold).toEqual({ tons: -10, price });
+    expect(player.getCommodity('Food')).toBe(0);
+    expect(player.account.credits).toBe(10 * price);
+    // The basis of the sold tons left the record.
+    expect(player.getBasis('Food')).toBe(0);
+    // The deferred purchase is on the books.
+    expect(economy.pendingPurchases()).toEqual([['A', 'Food', -10]]);
+    // The supply has NOT moved yet.
+    expect(economy.supply('A', 'Food')).toBe(1000);
+
+    // One day step: phase 1 applies the sale (supply - (-10) = 1010),
+    // phase 2 keeps .89 of it.
+    economy.step(ZERO_DRIFT);
+    expect(economy.supply('A', 'Food')).toBeCloseTo(1010 * 0.89, 6);
+    expect(economy.pendingPurchases()).toEqual([]);
+
+    // A sale never exceeds what is held (max(amount, -Get)).
+    expect(player.sellCommodity(economy, 'A', 'Food', -99)!.tons).toBe(0);
+  });
+});
+
 describe('The require gate (MissionAction.cpp:255-292)', () => {
   it('Intro [2.1 Interceptor] needs five tons of silicon — the visit dialog explains', () => {
     const player = freshPilot();
@@ -206,10 +351,12 @@ describe('The require gate (MissionAction.cpp:255-292)', () => {
     expect(events[0].text).toContain('five tons of silicon');
     expect(player.conditions.get('Intro [2.1 Interceptor]: active')).toBe(1);
 
-    // With the silicon in the hold, the same landing completes it. (Nothing
-    // mines in this build — the hold is fed directly here, as a mining
-    // implementation would; docs/LIMITS.md.)
-    player.commodities.set('Silicon', 5);
+    // With the silicon in the hold, the same landing completes it. The gate
+    // reads the OUTFIT holdings (measured 2026-12-06: `require` resolves
+    // through GameData::Outfits() — Silicon is the harvest outfit
+    // harvesting.txt:178 defines), and the fleet hold is fed directly here —
+    // the mining chain (src/game/Harvest.ts) is what fills it in play.
+    player.cargo.add('Silicon', 5, player.today());
     expect(mining.isSatisfiedNow(player)).toBe(true);
     const done = player.checkLanded('New Sahara');
     expect(done[0].kind).toBe('completed');
@@ -230,18 +377,18 @@ mission "Test Require"
     const mission = parseMission(node, player.conditions);
     player.acceptMission(mission);
     expect(mission.canCompleteAt('B', player)).toBe(true); // holds none
-    player.commodities.set('TestCommodity', 1);
+    player.cargo.add('TestCommodity', 1, player.today());
     expect(mission.canCompleteAt('B', player)).toBe(false); // must NOT have
-    player.commodities.delete('TestCommodity');
+    player.cargo.remove('TestCommodity', 1);
     expect(player.meetsRequirements(mission.onComplete.required)).toBe(true);
   });
 
-  it('a positive require needs the tons in the hold', () => {
+  it('a positive require needs the outfits in the fleet', () => {
     const player = freshPilot();
     expect(player.meetsRequirements(new Map([['Silicon', 5]]))).toBe(false);
-    player.commodities.set('Silicon', 5);
+    player.cargo.add('Silicon', 5, player.today());
     expect(player.meetsRequirements(new Map([['Silicon', 5]]))).toBe(true);
-    player.commodities.set('Silicon', 4);
+    player.cargo.remove('Silicon', 1);
     expect(player.meetsRequirements(new Map([['Silicon', 5]]))).toBe(false);
   });
 });
