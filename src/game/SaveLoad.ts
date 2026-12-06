@@ -67,6 +67,15 @@ export interface SaveShip {
   givenName: string;
   boughtDay: number;
   outfits: { name: string; count: number; boughtDay: number }[];
+  // The ship hold's mission allocations (mission name → tons / passengers).
+  // The reference never saves a hold's mission cargo directly (CargoHold.cpp:
+  // 152-154 — it is repopulated from the missions); it persists the OFF-WORLD
+  // ships' allocations in the "mission cargo"/"mission passengers" blocks
+  // (PlayerInfo.cpp:5209-5244), on-planet ships' being re-derived at load
+  // (:461). This build's ships carry their allocations at all times (placed
+  // at accept), so the blob carries them per ship. Optional: a blob without
+  // it loads empty holds (the missionDeadlines pattern).
+  hold?: { missionCargo: [string, number][]; passengers: [string, number][] };
 }
 
 // One available job in the blob — the name plus the instantiated values
@@ -317,6 +326,15 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
       givenName: s.givenName,
       boughtDay: s.boughtDay,
       outfits: s.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
+      // The ship hold's mission allocations — see SaveShip.hold. Omitted for
+      // an empty hold (the reference skips the empty blocks, :5241-5244).
+      hold: (() => {
+        const missionCargo = s.hold.missionCargoEntries();
+        const passengers = s.hold.passengerEntries();
+        return (missionCargo.length || passengers.length)
+          ? { missionCargo, passengers }
+          : undefined;
+      })(),
     })),
     // Planetary storage — only the planets with a non-empty hold (the
     // reference's Save skips empty holds, PlayerInfo.cpp:5138-5139).

@@ -150,6 +150,11 @@ export function length(x: number, y: number): number {
 export interface PhysicsInputs {
   // Mass with no cargo (the reference's Mass() without carried cargo).
   emptyMass: number;
+  // The cargo term of Mass() (Ship.cpp:3726-3730: carriedMass +
+  // cargo.Used() + attributes.Mass()): the ship's hold contents weigh on the
+  // flight physics — the flagship's mission cargo, placed at accept. Default
+  // 0 (an empty hold — the NPC ships and the displays).
+  cargoMass?: number;
   // Aggregated "drag" (ship attributes + installed outfits).
   drag: number;
   // Aggregated "thrust", "reverse thrust" and "turn".
@@ -196,8 +201,10 @@ export interface ShipPhysics {
 export function makeShipPhysics(inputs: PhysicsInputs): ShipPhysics {
   // The reference divides the mass by the inertia reduction without a guard;
   // keep both denominators positive so a malformed outfit cannot produce a
-  // NaN physics model.
-  const mass = Math.max(inputs.emptyMass, 1) / Math.max(inputs.inertiaReduction, 0.01);
+  // NaN physics model. The numerator is Mass() (Ship.cpp:3726-3729): the
+  // empty mass plus the cargo term — InertialMass() divides that by the
+  // inertia reduction (Ship.cpp:3734-3737).
+  const mass = Math.max(inputs.emptyMass + (inputs.cargoMass ?? 0), 1) / Math.max(inputs.inertiaReduction, 0.01);
   const drag = inputs.drag / Math.max(inputs.dragReduction, 0.01);
   // Ship::Drag(): the drag can be no greater than the (inertial) mass.
   const effectiveDrag = drag >= mass ? mass : drag;

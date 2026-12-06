@@ -54,7 +54,7 @@ import type { OutfitMassLookup } from '../game/CargoHold';
 import { TradingScreen } from '../ui/TradingScreen';
 import { planetHasOutfitter } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
-import { PlayerInfo, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
+import { PlayerInfo, createShipHold, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
   writeSave, readSave, applySaveBlob, applyMissionState, loadShipModels,
@@ -387,10 +387,23 @@ export class Game {
       // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
       // the space view. TakeOff also clears the buy-back stock
       // (PlayerInfo.cpp:1895): outfits sold since landing are buyable back
-      // only while landed.
+      // only while landed — and distributes the fleet cargo, aborting the
+      // missions whose cargo or passengers cannot be placed anywhere
+      // (:1927, :2001-2025). The reference shows those abort lines on the
+      // flight view's message log (Messages::Add, high category); this
+      // build's transient flight surface is out of this run's scope, so the
+      // lines ride the info dialog instead — the same stand-in the app uses
+      // for the deadline-failure messages — only when there are any.
       onDepart: () => {
-        this.player.takeOff();
+        const report = this.player.takeOff();
         this.audio.play('takeoff');
+        if (report.messages.length) {
+          this.showScreen(new DialogScreen({
+            text: report.messages.map(m => m.text),
+            onOk: () => this.showScreen(this.flightScreen()),
+          }));
+          return;
+        }
         this.showScreen(this.flightScreen());
       },
     });
@@ -745,7 +758,12 @@ export class Game {
     // The flagship's own outfit list — bought outfits are installed on the
     // owned ship, not on the shared model (the reference's Ship::outfits).
     const installed = resolveOwnedOutfits(flagship.outfits, flagship.model.name, catalog, (m) => console.warn(m));
-    const info = computeShipInfo(flagship.model, installed);
+    // The cargo term of Ship::Mass() (Ship.cpp:3726-3729): the flagship's
+    // hold contents weigh on the flight physics — the mission cargo placed
+    // at accept (cargo.Used() over the hold; this build's holds carry no
+    // commodities or spare outfits, so the term is the mission tonnage).
+    const cargoMass = flagship.hold.used(this.player.outfitMassOf ?? (() => 0));
+    const info = computeShipInfo(flagship.model, installed, cargoMass);
     // The physics model derives from the ship's aggregated attributes the way
     // the reference's ShipAttributeCache does (inertia reduction, drag
     // reduction, acceleration/turn multipliers included).
@@ -1735,6 +1753,12 @@ export class Game {
         givenName: entry.givenName,
         outfits: entry.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
         boughtDay: entry.boughtDay,
+        // The ship hold's mission allocations re-attach (the reference
+        // distributes the off-world ships' saved allocations at load,
+        // PlayerInfo.cpp:587-588); the reservation maps are rebuilt from the
+        // restored mission list right after (syncMissionCargo, below), which
+        // prunes any allocation the restored missions do not carry.
+        hold: createShipHold(model, entry.hold),
       });
     }
 

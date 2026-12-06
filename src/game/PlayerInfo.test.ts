@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { StartConditions } from './StartConditions.ts';
-import { PlayerInfo } from './PlayerInfo.ts';
+import { PlayerInfo, createShipHold } from './PlayerInfo.ts';
 import { PilotProfile, DEFAULT_GAMERULES } from './PilotProfile.ts';
 import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
@@ -235,7 +235,10 @@ describe('PlayerInfo', () => {
     player.buyShip(shuttle, 'Watchful', CATALOG);
 
     const creditsBefore = player.account.credits;
-    expect(player.sellShip({ model: stranger, givenName: 'Other', outfits: [], boughtDay: 0 }, CATALOG)).toBeNull();
+    expect(player.sellShip({
+      model: stranger, givenName: 'Other', outfits: [], boughtDay: 0,
+      hold: createShipHold(stranger),
+    }, CATALOG)).toBeNull();
     expect(player.account.credits).toBe(creditsBefore);
     expect(player.ships).toHaveLength(1);
   });

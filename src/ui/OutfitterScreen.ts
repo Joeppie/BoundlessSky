@@ -12,12 +12,14 @@
 // be removed from elsewhere", so selling needs no stock). The install/sell
 // checks are the reference's (src/game/OutfitShop.ts), messages included.
 //
-// The storage moves: Uninstall moves one installed outfit to the planet's
-// storage without a sale (the reference's 'u' — Ship → Storage; the reference
-// tries fleet cargo first and overflows into storage, but no fleet hold
-// exists in this build, docs/LIMITS.md); Install moves one back from storage
-// (the reference's 'i' — Storage → Ship); 's' sells from storage before the
-// ship, the reference's key order (OutfitterPanel::HandleShortcuts). The
+// The cargo moves: Uninstall moves one installed outfit out of the ship into
+// the fleet cargo hold — the reference's 'u' (Ship → Cargo; the hold takes it
+// while it has room for the mass, the reference overflowing into the
+// planet's storage when it does not, OutfitterPanel.cpp:864-875); Install
+// moves one back from the fleet hold or the storage (the reference's 'i' —
+// Cargo → Ship first, Storage → Ship when cargo holds none,
+// :1473-1478); 's' sells from cargo, then storage, then the ship, the
+// reference's key order (OutfitterPanel::HandleShortcuts, :1449-1456). The
 // quantity stepper is the reference's dropdown (ShopPanel.cpp:103-120:
 // 1/10/100/1000) — every move applies up to the quantity, per the reference's
 // howManyPer loops (OutfitterPanel.cpp:730-980).
@@ -35,9 +37,11 @@
 // UI has no dialog for it, so the screen opens on a labeled status line
 // instead (docs/LIMITS.md).
 //
-// Not modeled (Milestone 3+): fleet cargo — the reference's Cargo location
-// (the 'c' button, cargo overflow on takeoff). Planetary storage works; the
-// Cargo/Storage cross-moves ('c', 'r') have no cargo half to move between.
+// Not modeled (Milestone 3+): the reference's 'c' (load into cargo from
+// storage or the shop) and 'r' (store) buttons — the fleet cargo half of the
+// move flows covers the uninstall/install/sell paths (the Cargo location
+// itself, PlayerInfo.cargo, is live). Planetary storage works; the
+// Cargo/Storage cross-moves have no buttons here.
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -260,6 +264,17 @@ export class OutfitterScreen {
     return sellValue(outfit.cost, newest, this.player.today());
   }
 
+  // The button's one-unit refund for a fleet-cargo unit — the same newest-day
+  // pricing as storageSellRefund (the reference's sale prices at
+  // FleetDepreciation().Value, OutfitterPanel.cpp:955).
+  private cargoSellRefund(outfit: Outfit): number | null {
+    const hold = this.player.cargo;
+    if (hold.get(outfit.name) <= 0) return null;
+    const entries = hold.serialize().find(([name]) => name === outfit.name)?.[1] ?? [];
+    const newest = entries.reduce((max, e) => Math.max(max, e.boughtDay), -Infinity);
+    return sellValue(outfit.cost, newest, this.player.today());
+  }
+
   // The outfit the detail pane shows: the installed-list selection when set,
   // else the storage-list selection, else the grid selection.
   private currentOutfit(): Outfit | null {
@@ -418,12 +433,17 @@ export class OutfitterScreen {
         name.textContent = outfit.name;
         cell.appendChild(name);
         // The reference's tile labels (OutfitterPanel.cpp:255-280): the
-        // installed / in-storage / in-stock counts on the tile. The "in
-        // stock" count only when the planet does not stock the outfit (the
-        // reference's unlimited stock shows no amount, :253-256).
+        // installed / in-cargo / in-storage / in-stock counts on the tile.
+        // The "in stock" count only when the planet does not stock the
+        // outfit (the reference's unlimited stock shows no amount, :253-256);
+        // the cargo count reads player.Cargo().Get (:258) — the reference
+        // combines the parts into its message forms ("cargo+stored: …"), this
+        // grid joins them in the reference's order.
         const parts: string[] = [];
         const installedCount = ship ? this.player.outfitCount(ship, outfit.name) : 0;
         if (installedCount > 0) parts.push(`installed: ${installedCount}`);
+        const cargoCount = this.player.cargo.get(outfit.name);
+        if (cargoCount > 0) parts.push(`in cargo: ${cargoCount}`);
         const storedCount = this.player.storage().get(outfit.name);
         if (storedCount > 0) parts.push(`in storage: ${storedCount}`);
         const stockCount = this.player.stockCount(outfit.name);
@@ -503,6 +523,7 @@ export class OutfitterScreen {
     const ship = this.selectedShip();
     const root = licenseRoot(outfit.name);
     const installedCount = ship ? this.player.outfitCount(ship, outfit.name) : 0;
+    const cargoCount = this.player.cargo.get(outfit.name);
     const storedCount = this.player.storage().get(outfit.name);
     const inStock = this.inStock(outfit.name);
     const inBuyBackStock = this.player.stockCount(outfit.name) > 0;
@@ -584,6 +605,14 @@ export class OutfitterScreen {
       installedLabel.textContent = `installed: ${installedCount}`;
       area.appendChild(installedLabel);
     }
+    // The cargo count rides the same labels (the reference's tile message
+    // reads player.Cargo().Get, OutfitterPanel.cpp:258 — "in cargo: N").
+    if (cargoCount > 0) {
+      const cargoLabel = document.createElement('div');
+      cargoLabel.className = 'outfitter-installed-label';
+      cargoLabel.textContent = `in cargo: ${cargoCount}`;
+      area.appendChild(cargoLabel);
+    }
     if (storedCount > 0) {
       const storedLabel = document.createElement('div');
       storedLabel.className = 'outfitter-installed-label';
@@ -591,8 +620,9 @@ export class OutfitterScreen {
       area.appendChild(storedLabel);
     }
 
-    // --- sell (the reference's 's': Storage → Shop first, then Ship → Shop) ---
-    if (root !== null && (installedCount > 0 || storedCount > 0)) {
+    // --- sell (the reference's 's': Cargo → Shop first, then Storage, then
+    // Ship — HandleShortcuts :1449-1456) ---
+    if (root !== null && (cargoCount > 0 || installedCount > 0 || storedCount > 0)) {
       // The reference: "You cannot sell licenses. Once you obtain one, it is
       // yours permanently." (licenses are never installed or stored here, but
       // a save could carry one.)
@@ -604,6 +634,18 @@ export class OutfitterScreen {
       sell.classList.add('is-disabled');
       area.appendChild(sell);
       area.appendChild(this.buildStatus('You cannot sell licenses. Once you obtain one, it is yours permanently.'));
+    } else if (cargoCount > 0) {
+      // The cargo-first sale (MoveOutfit(Cargo → Shop),
+      // OutfitterPanel.cpp:951-958): no bound checks — the hold carries no
+      // attributes.
+      const refund = this.cargoSellRefund(outfit);
+      const sell = document.createElement('button');
+      sell.type = 'button';
+      sell.className = 'outfitter-sell';
+      sell.innerHTML = `<span class="menu-key">S</span> Sell — ${refund !== null ? refund.toLocaleString('en-US') : '0'} credits`;
+      sell.addEventListener('mouseenter', () => this.audio.play('soft'));
+      sell.addEventListener('click', () => this.doSell(outfit));
+      area.appendChild(sell);
     } else if (storedCount > 0) {
       // The storage-first sale (OutfitterPanel.cpp:946-953): no bound checks —
       // the hold carries no attributes.
@@ -630,12 +672,13 @@ export class OutfitterScreen {
       if (!check.ok) area.appendChild(this.buildStatus(check.errors.join('\n')));
     }
 
-    // --- uninstall (the reference's 'u': Ship → Storage) ---
-    // The reference tries fleet cargo first and overflows into storage when
-    // the hold is full (OutfitterPanel.cpp:865-880); no fleet hold exists in
-    // this build, so the move goes straight to storage. The bound check is
-    // the ship-removal check with the verb swapped (CanMoveOutfit's Ship
-    // source: ShipCanRemove, :415-475).
+    // --- uninstall (the reference's 'u': Ship → Cargo) ---
+    // The fleet hold takes the unit while it has room for its mass, the
+    // reference overflowing into planetary storage when it does not
+    // (OutfitterPanel.cpp:864-875) — the destination decision rides inside
+    // PlayerInfo.uninstallOutfit, including the largest-hold gate
+    // (:680-700). The bound check is the ship-removal check with the verb
+    // swapped (CanMoveOutfit's Ship source: ShipCanRemove, :415-475).
     if (ship && installedCount > 0 && root === null) {
       const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit, 'uninstall');
       const uninstall = document.createElement('button');
@@ -650,10 +693,11 @@ export class OutfitterScreen {
       if (!check.ok) area.appendChild(this.buildStatus(check.errors.join('\n')));
     }
 
-    // --- install (the reference's 'i': Storage → Ship) ---
+    // --- install (the reference's 'i': Cargo → Ship first, then Storage —
+    // HandleShortcuts :1473-1478) ---
     // No money moves (the reference's money check lives in the Shop source
     // case, :511-530); the destination check is the ship install check.
-    if (storedCount > 0 && root === null) {
+    if ((cargoCount > 0 || storedCount > 0) && root === null) {
       const install = document.createElement('button');
       install.type = 'button';
       install.className = 'outfitter-buy';
@@ -965,11 +1009,12 @@ export class OutfitterScreen {
     this.render();
   }
 
-  // Sell — the reference's 's' key order (OutfitterPanel::HandleShortcuts):
-  // cargo, then storage, then the ships. No fleet cargo in this build, so
-  // storage first; the ship sale applies up to the quantity (the reference's
-  // Ship → Shop loop, OutfitterPanel.cpp:840-862), re-checking the removal
-  // bounds each unit (GetShipsToOutfit() — ShipCanRemove).
+  // Sell — the reference's 's' key order (OutfitterPanel::HandleShortcuts,
+  // :1449-1456): cargo, then storage, then the ships. The cargo sale applies
+  // up to the quantity (the reference's Cargo → Shop move,
+  // OutfitterPanel.cpp:951-958); the ship sale likewise (the reference's
+  // Ship → Shop loop, :856-862), re-checking the removal bounds each unit
+  // (GetShipsToOutfit() — ShipCanRemove).
   private doSell(outfit: Outfit): void {
     if (this.destroyed || !this.catalog) return;
     if (licenseRoot(outfit.name) !== null) {
@@ -978,8 +1023,26 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    // The storage-first sale (OutfitterPanel.cpp:946-953): no bound checks —
-    // the hold carries no attributes.
+    // The cargo-first sale (HandleShortcuts' 's': MoveOutfit(Cargo → Shop)
+    // first — the Cargo source refusal at :537-543 falls through to storage
+    // and then the ships, so a hold with none of the outfit moves on).
+    if (this.player.cargo.get(outfit.name) > 0) {
+      const refund = this.player.sellFromCargo(outfit, this.quantity);
+      if (refund === null) {
+        this.status = `You don't have any ${outfit.name}s in cargo to sell.`;
+        this.audio.play('failure');
+        this.render();
+        return;
+      }
+      // The sale is silent and the panel stays open (the reference's flow).
+      this.audio.play('target');
+      this.status = null;
+      this.onPurchase?.();
+      this.render();
+      return;
+    }
+    // The storage sale (OutfitterPanel.cpp:951-958, the Storage source): no
+    // bound checks — the hold carries no attributes.
     if (this.player.storage().get(outfit.name) > 0) {
       const refund = this.player.sellFromStorage(outfit, this.quantity);
       if (refund === null) {
@@ -1040,10 +1103,13 @@ export class OutfitterScreen {
     this.render();
   }
 
-  // Uninstall — the reference's 'u' (Ship → Storage; the reference tries
-  // fleet cargo first and overflows into storage when it is full,
-  // OutfitterPanel.cpp:1000-1004, 865-880 — no fleet cargo in this build).
-  // Up to the quantity, re-checking the removal bounds each unit.
+  // Uninstall — the reference's 'u' (HandleShortcuts, :1480-1488):
+  // MoveOutfit(Ship → Cargo) — the fleet hold takes the units while it has
+  // room for their mass, overrunning into planetary storage when it does not
+  // (OutfitterPanel.cpp:864-875), and an outfit heavier than every hold goes
+  // straight to storage (the Cargo placement gate, :680-700 — the destination
+  // decision rides inside PlayerInfo.uninstallOutfit). Up to the quantity,
+  // re-checking the removal bounds each unit.
   private doUninstall(outfit: Outfit): void {
     if (this.destroyed || !this.catalog) return;
     const ship = this.selectedShip();
@@ -1078,10 +1144,14 @@ export class OutfitterScreen {
     this.render();
   }
 
-  // Install from storage — the reference's 'i' (Storage → Ship; the
-  // reference tries cargo first, OutfitterPanel.cpp:986-990 — no fleet cargo
-  // here). Up to the quantity, re-checking the install check each unit
-  // (GetShipsToOutfit(true), OutfitterPanel.cpp:958-980).
+  // Install — the reference's 'i' (HandleShortcuts, :1473-1478):
+  // MoveOutfit(Cargo → Ship) first; when cargo holds none of the outfit (the
+  // Cargo source gate's canSource, :537-543) the Storage move runs instead
+  // (:1476-1477 — the reference's `!result.canSource` test). Up to the
+  // quantity, re-checking the install check each unit (GetShipsToOutfit(true),
+  // OutfitterPanel.cpp:960-981); a cargo source that runs out mid-quantity
+  // stops the move (the reference's `hold.Get` loop bound, :961 — the
+  // storage move only runs when cargo could not source at all).
   private doInstall(outfit: Outfit): void {
     if (this.destroyed || !this.catalog) return;
     const ship = this.selectedShip();
@@ -1091,9 +1161,10 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    if (this.player.storage().get(outfit.name) <= 0) {
+    const fromCargo = this.player.cargo.get(outfit.name) > 0;
+    if (!fromCargo && this.player.storage().get(outfit.name) <= 0) {
       // The reference's Storage-source refusal (CanMoveOutfit,
-      // OutfitterPanel.cpp:545-553).
+      // OutfitterPanel.cpp:545-553) — the last move the shortcut tries.
       this.status = `You don't have any ${outfit.name}s in storage to install.`;
       this.audio.play('failure');
       this.render();
@@ -1111,13 +1182,16 @@ export class OutfitterScreen {
         }
         break;
       }
-      if (!this.player.installFromStorage(ship, outfit)) break;
+      const moved = fromCargo
+        ? this.player.installFromCargo(ship, outfit)
+        : this.player.installFromStorage(ship, outfit);
+      if (!moved) break;
       ++installed;
     }
     if (installed === 0) return;
     this.audio.play('target');
     this.status = null;
-    if (this.selectedStorageName === outfit.name && this.player.storage().get(outfit.name) === 0)
+    if (!fromCargo && this.selectedStorageName === outfit.name && this.player.storage().get(outfit.name) === 0)
       this.selectedStorageName = null;
     this.onPurchase?.();
     this.render();
@@ -1148,10 +1222,12 @@ export class OutfitterScreen {
     if (this.stock && !this.failure && this.catalog) {
       const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       // The reference's outfitter keys (OutfitterPanel::HandleShortcuts):
-      // 'b' buys and installs, 'u' uninstalls to storage, 's' sells (storage
-      // first, then the ships), 'i' installs from storage. The reference's
-      // 'c' (into cargo) and 'r' (store) moves have no cargo half in this
-      // build (docs/LIMITS.md); 'r' stays the failure state's Retry key.
+      // 'b' buys and installs, 'u' uninstalls (fleet cargo, overflowing into
+      // storage), 's' sells (cargo, then storage, then the ships), 'i'
+      // installs (cargo, then storage). The reference's 'c' (load into
+      // cargo) and 'r' (store) moves stay unimplemented — this build's cargo
+      // half covers the uninstall/install/sell paths; 'r' stays the failure
+      // state's Retry key.
       if (canonical === 'b') {
         const outfit = this.currentOutfit();
         if (outfit) this.doBuy(outfit);

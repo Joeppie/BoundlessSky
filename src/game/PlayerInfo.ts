@@ -75,6 +75,32 @@ export interface TimerMissionFire {
   action: TimerFire['action'];
 }
 
+// One line of the reference's Messages::Add (the in-flight message log) —
+// the takeoff overflow's abort lines carry the "high" category
+// (PlayerInfo.cpp:2009-2020), the excess-cargo report the "normal" one
+// (:2100).
+export interface TakeOffMessage {
+  text: string;
+  category: 'normal' | 'high';
+}
+
+// What the takeoff's cargo distribution and leftover block produced
+// (PlayerInfo.cpp:1927, :2001-2100): the missions aborted because their
+// cargo or passengers could not be placed on any ship, and the message
+// lines the reference pushes with them. The commodity-sale and
+// outfit-store report lines (:2027-2100) have no counterpart in this build:
+// commodities and the spare-outfit hold stay fleet-level (the #2 reduction —
+// the pool is never split onto the ships), so nothing is ever left behind
+// to sell or store there.
+export interface TakeOffReport {
+  // The aborted missions, in the reference's order: the mission-cargo pass
+  // first (:2005-2013), then the passenger pass (:2014-2023); a mission
+  // short of both aborts once (the reference's RemoveMission second pass is
+  // a no-op — the mission already left the list).
+  aborted: { mission: Mission; reason: 'cargo' | 'passengers' }[];
+  messages: TakeOffMessage[];
+}
+
 export interface OwnedOutfit {
   // The outfit name as it appears in the outfit files, e.g. "X1700 Ion
   // Thruster". One entry per acquisition — the reference's Depreciation
@@ -102,6 +128,32 @@ export interface OwnedShip {
   // The day (DaysSinceEpoch) the ship was bought — the depreciation record
   // for the chassis and its default outfits.
   boughtDay: number;
+  // The ship's hold (the reference's Ship::cargo — every Ship has one,
+  // Ship.h): sized to the ship's "cargo space" (Ship.cpp:1136) with bunks −
+  // required crew (DistributeCargo's SetBunks, PlayerInfo.cpp:2133/:2147 —
+  // no hired-crew model here, so the crew is the required crew). Carries the
+  // mission cargo and passengers placed at accept (takeOff's distribution
+  // retries the unplaced shares); commodities and spare outfits stay
+  // fleet-level (PlayerInfo's maps and cargo hold — the #2 reduction).
+  hold: CargoHold;
+}
+
+// The per-ship hold factory: the size is the ship's "cargo space" (the
+// reference reads the aggregated attribute, Ship.cpp:1136 — the named field
+// is the same number for parsed models) and the bunks are bunks − required
+// crew. `saved` re-attaches a blob's mission allocations (a save's ship
+// entry carries them; the reference persists off-world ships' allocations in
+// the "mission cargo"/"mission passengers" blocks, PlayerInfo.cpp:5209-5244).
+export function createShipHold(
+  model: Ship,
+  saved?: { missionCargo?: [string, number][]; passengers?: [string, number][] },
+): CargoHold {
+  const hold = new CargoHold();
+  hold.setSize(model.attributes['cargo space'] ?? model.cargoSpace);
+  hold.setBunks(model.bunks - model.requiredCrew);
+  for (const [name, tons] of saved?.missionCargo ?? []) hold.addMissionCargo(name, tons);
+  for (const [name, count] of saved?.passengers ?? []) hold.addPassengers(name, count);
+  return hold;
 }
 
 export class PlayerInfo {
@@ -160,10 +212,17 @@ export class PlayerInfo {
   // AddMissionCargo, CargoHold.cpp:565-576): the reservation occupies the
   // fleet's free cargo space and bunks, so the next mission's HasSpace
   // (Mission.cpp:1074-1089) and the blocked message's "<capacity>" see it.
-  // Completing, failing or aborting releases it (RemoveMissionCargo, :579-584).
+  // These maps are the FULL fleet-level reservation — the gating and listing
+  // record. The physical placement rides the ships' holds (OwnedShip.hold):
+  // accept places the mission's share through DistributeCargo's sequence
+  // (PlayerInfo.cpp:2130-2155), takeoff retries the unplaced shares and
+  // aborts the missions they cannot (distributeCargoAtTakeOff).
+  // Completing, failing or aborting releases it (RemoveMissionCargo, :579-584
+  // — the fleet hold AND every ship's hold, PlayerInfo.cpp:2868-2872).
   // The reservations are re-derived from the accepted list by
   // syncMissionCargo — a save restore rebuilds them the same way (the
-  // reference persists off-world mission cargo, PlayerInfo.cpp:5209-5244).
+  // reference persists off-world mission cargo, PlayerInfo.cpp:5209-5244;
+  // this build's ship blob carries the per-ship allocations).
   missionCargo = new Map<string, { commodity: string; size: number }>();
   missionPassengers = new Map<string, number>();
   // The commodities in the hold — the reference's CargoHold commodities map
@@ -184,16 +243,19 @@ export class PlayerInfo {
   costBasis = new Map<string, number>();
   // The fleet's spare-outfit hold — the reference's PlayerInfo::Cargo()
   // (CargoHold::Save/Load persist it, PlayerInfo.cpp:5166, :439): the
-  // destination of harvested flotsam (src/game/Harvest.ts) and the pooled
-  // cargo the require gates' CountInCargo reads when landed
-  // (MissionAction.cpp:38-44). The reference keeps one hold per ship and
-  // pools them at the player's planet; this model keeps every ship with the
-  // player (docs/LIMITS.md), so the one hold IS the pool — the per-ship
-  // split has no counterpart. Capacity is the fleet's (cargoSpace minus what
-  // commodities, mission cargo and the hold's own outfits occupy — the
-  // reference's CargoHold::Free(), CargoHold.cpp:175-178); the holds this
-  // module clamps against are the PlayerInfo methods, the CargoHold itself
-  // stays unlimited (src/game/CargoHold.ts header).
+  // destination of harvested flotsam (src/game/Harvest.ts), of an uninstall
+  // with room for it (uninstallOutfit, OutfitterPanel.cpp:864-875) and of a
+  // shop purchase into cargo; the pooled cargo the require gates'
+  // CountInCargo reads when landed (MissionAction.cpp:38-44). The reference
+  // keeps one hold per ship and pools them at the player's planet; this
+  // model keeps every ship with the player (docs/LIMITS.md), so the one hold
+  // IS the pool — the per-ship split of OUTFITS has no counterpart (the
+  // ships' holds carry the mission cargo and passengers only). Capacity is
+  // the fleet's (cargoSpace minus what commodities, mission cargo and the
+  // hold's own outfits occupy — the reference's CargoHold::Free(),
+  // CargoHold.cpp:175-178); the holds this module clamps against are the
+  // PlayerInfo methods, the CargoHold itself stays unlimited (src/game/
+  // CargoHold.ts header).
   cargo = new CargoHold();
   // The mass lookup the fleet hold's tonnage reads (the reference reads
   // Outfit::Mass off the stored outfit pointer, CargoHold.cpp:224-229). The
@@ -203,10 +265,12 @@ export class PlayerInfo {
   // Planetary storage (the reference's PlayerInfo::planetaryStorage,
   // PlayerInfo.h:516 — one CargoHold per planet, keyed by the planet pointer;
   // here by the planet name). Storage() hands out the current planet's hold
-  // (PlayerInfo.cpp:1651-1656). The destination of uninstall-to-storage and
-  // the cargo overflow on landing (OutfitterPanel.cpp:865-940,
-  // PlayerInfo.cpp:2069-2075 — the overflow path has no counterpart here:
-  // nothing fills a fleet hold in this build).
+  // (PlayerInfo.cpp:1651-1656). The destination of an uninstall when the
+  // fleet hold has run out of room or the outfit is heavier than every hold
+  // (OutfitterPanel.cpp:864-875, :680-700), of the sell-hull flow, and of
+  // the reference's takeoff outfit overflow (:2067-2075 — that branch has no
+  // counterpart here: the fleet hold is never split onto the ships, so no
+  // outfit is ever left behind at takeoff).
   planetaryStorage = new Map<string, CargoHold>();
   // The player-level buy-back stock (the reference's PlayerInfo::stock,
   // PlayerInfo.h:578): outfits sold to the shop since landing, buyable back
@@ -217,9 +281,14 @@ export class PlayerInfo {
   // oldest unit is the reference's stock Sell's pick, Depreciation.cpp:302-317
   // isStock branch).
   // A negative count — the reference drives stock below zero by buying
-  // general shop stock (PlayerInfo.cpp:3612-3637) — has no observable reader
-  // here (the buyability test is "shop stock or stock > 0",
-  // OutfitterPanel.cpp:490), so units only exist while in stock.
+  // general shop stock (PlayerInfo.cpp:3612-3637: AddStock's negative path
+  // adds to the count without a unit behind it) — has no observable reader
+  // here (measured 2026-12-06: every stockCount reader is a "> 0" buyability
+  // or label test, OutfitterScreen.ts:429-430/:508/:890/:945, and the
+  // buy-back price walks the unit days — a negative count has no unit to
+  // price), and this build never drives it: buyOutfit takes a stock unit's
+  // day when one exists and today otherwise (takeStockDay), so the count
+  // only ever holds real units. Units exist only while in stock.
   stock = new Map<string, number[]>();
   // The systems the pilot has visited (PlayerInfo::visitedSystems): contents
   // known — planets, government, names (the reference's CanView).
@@ -396,7 +465,8 @@ export class PlayerInfo {
     // installed list, counted by name. Two reductions, documented: the
     // reference validates the name against GameData::Outfits() first (an
     // undefined outfit reads 0 — no gate in the tree names one, measured),
-    // and the per-ship holds fold into the pooled cargo (no per-ship holds).
+    // and the per-ship holds carry no outfits in this build (mission cargo
+    // and passengers only), so the pooled cargo is the whole spare hold.
     this.conditions.providePrefixed('outfit: ', (name) => {
       let total = this.cargo.get(name);
       const storage = this.planetName ? this.planetaryStorage.get(this.planetName) : undefined;
@@ -501,24 +571,207 @@ export class PlayerInfo {
   // available when you are landed"; the reference clears availableMissions
   // and doneMissions in the same lines — this build's offer list is rebuilt
   // per landing by the offer step, so only the job list needs the clear).
-  // The rest of TakeOff (recharge, cargo distribution, the leftover-cargo
-  // sale, PlayerInfo.cpp:1900-2090) has no counterpart here: ships are
-  // always with the player and nothing fills a fleet hold in this build
-  // (docs/LIMITS.md). Planetary storage persists — it is keyed by planet,
-  // not by the visit.
+  //
+  // The cargo half of TakeOff runs here too: DistributeCargo (:1927) retries
+  // the placement of every reservation's unplaced share on the ships' holds,
+  // and the leftover block (:2001-2100) aborts the missions whose cargo or
+  // passengers still do not fit anywhere — the reference's exact messages,
+  // in its order (see distributeCargoAtTakeOff). The rest of TakeOff has no
+  // counterpart: the recharge loop rides fuel (docs/LIMITS.md), the
+  // crew-firing passes (:1930-1957) ride hired crew (no crew model here —
+  // crew is the required crew, so the extra-crew term is always 0), and the
+  // carrier logic (:1960-1999) rides bays (Milestone 2+). Planetary storage
+  // persists — it is keyed by planet, not by the visit.
   //
   // The NPC spawn conditions are re-evaluated here too: the reference
   // updates them on every flight frame before placing the NPCs' ships
   // (Engine.cpp:284-286), and the escort convoys take off behind the player
   // at this moment — the flight view's spawnMissionNpcs places them.
-  takeOff(): void {
+  takeOff(): TakeOffReport {
     this.stock = new Map();
     this.availableJobs = [];
+    const report = this.distributeCargoAtTakeOff();
     // The reference's Engine::Place sets the system entry to TAKE_OFF
     // (Engine.cpp:270) — the flight view's placement after a takeoff. The
     // "entered system by: " condition reads it (:4592-4594).
     this.entry = 'takeoff';
     this.updateMissionNpcs();
+    return report;
+  }
+
+  // The takeoff's cargo distribution and the leftover block
+  // (PlayerInfo.cpp:1927, :2001-2100). Step 1 retries the placement of
+  // every reservation's unplaced share — the reservation maps hold the FULL
+  // fleet-level reservation (the gating and listing record); the ships'
+  // holds carry the placed shares, so the unplaced share is
+  // reservation − placed. Step 2 is the reference's leftover block: a
+  // mission whose cargo or passengers still cannot be placed aborts, with
+  // the reference's messages (visibility-gated, high category); the abort
+  // releases the reservation and every ship's allocation of it (the
+  // reference's RemoveMission, :2868-2872).
+  //
+  // The commodity-sale (:2027-2055) and outfit-store/sell (:2056-2076)
+  // branches have no counterpart: commodities and the spare-outfit hold stay
+  // fleet-level in this build (the #2 reduction — the pool is never split
+  // onto the ships), so there is no leftover of either to sell or store, and
+  // the report line (:2081-2100) never fires. The crew-firing pass between
+  // the distribution and the block (:1930-1957) is inert for the same
+  // reason the reference's is often silent: no hired-crew model — the
+  // extra-crew term (flagship crew − required crew) is always 0.
+  private distributeCargoAtTakeOff(): TakeOffReport {
+    const report: TakeOffReport = { aborted: [], messages: [] };
+    if (!this.ships.length) return report;
+
+    // (1) The retry pass — DistributeCargo (:2130-2155) over every
+    // reservation's unplaced share, in the maps' insertion order (the
+    // accept order, the reference's pool iteration order).
+    const passengerShares: [string, number][] = [];
+    for (const [name, count] of this.missionPassengers) {
+      const unplaced = count - this.placedMissionPassengers(name);
+      if (unplaced > 0) passengerShares.push([name, unplaced]);
+    }
+    const cargoShares: [string, number][] = [];
+    for (const [name, entry] of this.missionCargo) {
+      const unplaced = entry.size - this.placedMissionCargo(name);
+      if (unplaced > 0) cargoShares.push([name, unplaced]);
+    }
+    this.runDistribution(passengerShares, cargoShares);
+
+    // (2) The leftover block (:2001-2025): the missions that still cannot
+    // carry their share abort — the cargo pass first, then the passenger
+    // pass, each message visibility-gated (IsVisible, :2008/:2017).
+    const toRemove: Mission[] = [];
+    for (const [name, entry] of this.missionCargo) {
+      if (entry.size - this.placedMissionCargo(name) <= 0) continue;
+      const mission = this.acceptedMissions.find(m => m.name === name);
+      if (!mission) continue;
+      if (!mission.invisible)
+        report.messages.push({
+          text: `Mission "${mission.title}" aborted because you do not have space for the cargo.`,
+          category: 'high',
+        });
+      report.aborted.push({ mission, reason: 'cargo' });
+      toRemove.push(mission);
+    }
+    for (const [name, count] of this.missionPassengers) {
+      if (count - this.placedMissionPassengers(name) <= 0) continue;
+      const mission = this.acceptedMissions.find(m => m.name === name);
+      if (!mission) continue;
+      if (!mission.invisible)
+        report.messages.push({
+          text: `Mission "${mission.title}" aborted because you do not have enough passenger bunks free.`,
+          category: 'high',
+        });
+      report.aborted.push({ mission, reason: 'passengers' });
+      toRemove.push(mission);
+    }
+    for (const mission of new Set(toRemove)) this.removeMissionAtTakeOff(mission);
+    return report;
+  }
+
+  // The reference's RemoveMission (PlayerInfo.cpp:2857-2874) for the takeoff
+  // aborts: the mission leaves the accepted list and its cargo reservations
+  // are released — the fleet maps (syncMissionCargo rebuilds them) and every
+  // ship's hold (pruneMissionCargo). An already-failed mission takes the
+  // reference's Do(ABORT) early return (Mission.cpp:1284-1285 — no ABORT
+  // conditions or action) but still leaves the list, so the abort path lifts
+  // it directly.
+  private removeMissionAtTakeOff(mission: Mission): void {
+    this.abortMission(mission);
+    if (!this.acceptedMissions.includes(mission)) return;
+    const index = this.acceptedMissions.indexOf(mission);
+    this.acceptedMissions.splice(index, 1);
+    this.syncMissionCargo();
+  }
+
+  // DistributeCargo's sequence (PlayerInfo.cpp:2130-2155) over the given
+  // shares — mission name → unplaced passengers / tons, in the reference's
+  // pass order. The default flagship-space priority is "passengers"
+  // (Preferences.cpp:185-186, index 1): passengers go to the flagship first
+  // (:2135-2138), then each escort takes what fits — TransferAll's order is
+  // passengers, then mission cargo (CargoHold.cpp:481-503) — and the rest
+  // goes to the flagship regardless of the priority (:2151-2153). Every
+  // placement clamps to the destination (Transfer's clamp, :443-444;
+  // TransferPassengers', :466-467), and the source shrinks as placements
+  // land (Transfer moves FROM the source hold, :449-450) — each pass
+  // carries only what the previous ones could not place.
+  //
+  // The reduction the reference's filter carries: it skips parked, disabled
+  // and off-planet ships (:2144) — this build keeps every owned ship with
+  // the player (no parking, docs/LIMITS.md), so the fleet order stands.
+  private runDistribution(
+    passengerShares: [string, number][],
+    cargoShares: [string, number][],
+  ): void {
+    const ships = this.ships;
+    if (!ships.length || (!passengerShares.length && !cargoShares.length)) return;
+    const flagship = ships[0];
+    // The SetBunks calls (:2133 flagship, :2147 escorts): bunks − crew; no
+    // hired-crew model, so the crew is the required crew on every ship.
+    flagship.hold.setBunks(flagship.model.bunks - flagship.model.requiredCrew);
+    const paxLeft = new Map(passengerShares);
+    const cargoLeft = new Map(cargoShares);
+    const pass = (hold: CargoHold, withCargo: boolean): void => {
+      for (const [name, amount] of paxLeft) {
+        const left = this.transferPassengersTo(hold, name, amount);
+        if (left > 0) paxLeft.set(name, left);
+        else paxLeft.delete(name);
+      }
+      if (!withCargo) return;
+      for (const [name, amount] of cargoLeft) {
+        const left = this.transferCargoTo(hold, name, amount);
+        if (left > 0) cargoLeft.set(name, left);
+        else cargoLeft.delete(name);
+      }
+    };
+    // (a) The priority step: the passengers to the flagship first — the
+    // cargo waits for the escorts' pass (:2135-2138).
+    pass(flagship.hold, false);
+    // (b) The escorts in fleet order: TransferAll — passengers, then cargo.
+    for (const ship of ships.slice(1)) {
+      ship.hold.setBunks(ship.model.bunks - ship.model.requiredCrew);
+      pass(ship.hold, true);
+    }
+    // (c) The rest to the flagship, regardless of the priority (:2151-2153).
+    pass(flagship.hold, true);
+  }
+
+  // TransferPassengers' clamp (CargoHold.cpp:458-476): at most the asked
+  // amount, at most the destination's free bunks (`to.bunks >= 0` — a ship
+  // hold's bunks are set at creation). Places what fits, returns what did
+  // not (the share the next destination gets).
+  private transferPassengersTo(hold: CargoHold, name: string, amount: number): number {
+    if (amount <= 0) return amount;
+    const placed = Math.max(0, Math.min(amount, hold.bunksFree()));
+    if (placed > 0) hold.addPassengers(name, placed);
+    return amount - placed;
+  }
+
+  // Transfer's mission-cargo clamp (CargoHold.cpp:431-454): at most the
+  // asked tons, at most the destination's Free() (`to.size >= 0` — a ship
+  // hold's size is its cargo space). "Don't transfer 0 tons unless that's
+  // all that exists" (:445-447): a zero placement leaves no entry.
+  private transferCargoTo(hold: CargoHold, name: string, amount: number): number {
+    if (amount <= 0) return amount;
+    const room = hold.free(this.outfitMassOf ?? (() => 0));
+    const placed = Math.max(0, Math.min(amount, room));
+    if (placed > 0) hold.addMissionCargo(name, placed);
+    return amount - placed;
+  }
+
+  // How much of a mission's cargo the ships' holds carry (the placed share —
+  // the reservation maps hold the full fleet-level reservation).
+  private placedMissionCargo(name: string): number {
+    let placed = 0;
+    for (const ship of this.ships) placed += ship.hold.getMissionCargo(name);
+    return placed;
+  }
+
+  // How much of a mission's passengers the ships' holds carry.
+  private placedMissionPassengers(name: string): number {
+    let placed = 0;
+    for (const ship of this.ships) placed += ship.hold.getPassengers(name);
+    return placed;
   }
 
   // The warp arrival's entry record — the reference's EnterSystem reads the
@@ -768,6 +1021,7 @@ export class PlayerInfo {
       givenName,
       outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
       boughtDay: day,
+      hold: createShipHold(model),
     });
     return true;
   }
@@ -801,8 +1055,12 @@ export class PlayerInfo {
   // count, with the stockDepreciation record taking the fleet days,
   // :1393) — so a sold ship's outfits are buyable back until takeoff, the
   // same as an individually sold outfit. The chassis record also moves to
-  // stock depreciation (:1393); no ship buy-back flow exists in this
-  // milestone, so the chassis record has no reader here and is not kept.
+  // stock depreciation (:1393); measured 2026-12-06 (the audit's XS minor):
+  // the reference's only reader is the shipyard's buy-back pricing
+  // (ShipyardPanel.cpp:338, CanDoBuyButton values the selected ship from
+  // StockDepreciation) — this build's shipyard has no buy-back list (buy
+  // mode is the planet's stock, sell mode the fleet), so the chassis record
+  // has no reader here and is not kept (documented rather than dead code).
   //
   // The reference has no guard against selling the flagship or the last ship
   // (ShipyardPanel::Sell → SellShip checks nothing) — the confirmation dialog
@@ -860,6 +1118,7 @@ export class PlayerInfo {
       givenName: givenName || model.name,
       outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
       boughtDay: day,
+      hold: createShipHold(model),
     };
     this.ships.push(owned);
     return owned;
@@ -1005,15 +1264,19 @@ export class PlayerInfo {
     return hold;
   }
 
-  // Uninstall one outfit from a ship into the current planet's storage — the
-  // reference's MoveOutfit(Ship → Storage) at quantity 1
-  // (OutfitterPanel.cpp:865-880): the ship's bound check (CanMoveOutfit's
-  // Ship source, ShipCanRemove) is the caller's job; the destination takes
-  // anything that can be removed from elsewhere (OutfitterPanel.cpp:700-706).
-  // The acquisition day travels with the entry (see CargoHold.ts). The
-  // reference's Ship → Cargo variant tries the fleet hold first and overflows
-  // into storage when it is full — no fleet hold exists in this build, so
-  // uninstall goes straight to storage. Returns false when the ship has none.
+  // Uninstall one outfit from a ship — the reference's MoveOutfit(Ship →
+  // Cargo) at quantity 1 (OutfitterPanel.cpp:864-875): the fleet hold takes
+  // the unit while it has room for its mass (`FreePrecise() > Mass()`,
+  // :866-867); when it runs out of room the unit goes to the current
+  // planet's storage — the reference switches toLocation to Storage there
+  // and every further unit follows (:870-873). The 'u' gate's largest-hold
+  // condition rides the same method: CanMoveOutfit's Cargo placement refuses
+  // an outfit heavier than every hold (:680-700 — "your fleet's largest
+  // cargo hold only has X"), and HandleShortcuts' 'u' falls back to the
+  // storage move (:1480-1488), so an over-heavy unit never reaches the
+  // cargo attempt. The ship's bound check (ShipCanRemove) is the caller's
+  // job (the screen owns the error messages). The acquisition day travels
+  // with the entry (see CargoHold.ts). Returns false when the ship has none.
   uninstallOutfit(owned: OwnedShip, outfit: Outfit): boolean {
     const entry = this.newestOutfitEntry(owned, outfit.name);
     if (!entry) return false;
@@ -1023,7 +1286,26 @@ export class PlayerInfo {
       const index = owned.outfits.indexOf(entry);
       if (index >= 0) owned.outfits.splice(index, 1);
     }
-    this.storage().add(outfit.name, 1, day);
+    const mass = this.outfitMassOf?.(outfit.name) ?? 0;
+    const room = this.freeSpacePrecise();
+    const fitsAnyHold = mass <= 0 || mass <= this.largestCargoHold();
+    if (fitsAnyHold && room > mass) this.cargo.add(outfit.name, 1, day);
+    else this.storage().add(outfit.name, 1, day);
+    return true;
+  }
+
+  // Install one outfit from the fleet cargo hold onto a ship — the
+  // reference's MoveOutfit(Cargo → Ship) at quantity 1
+  // (OutfitterPanel.cpp:960-981): the hold gives up the unit (hold.Remove
+  // clamps to the held amount, :970-972) and the ship installs it; no money
+  // moves (the reference's money check lives in the Shop source case). The
+  // entry carries the stored acquisition day. The install-feasibility check
+  // (checkCanInstall) is the caller's job. Returns false when the fleet hold
+  // holds none.
+  installFromCargo(owned: OwnedShip, outfit: Outfit): boolean {
+    if (this.cargo.get(outfit.name) <= 0) return false;
+    const [entry] = this.cargo.remove(outfit.name, 1);
+    owned.outfits.push({ name: outfit.name, count: 1, boughtDay: entry.boughtDay });
     return true;
   }
 
@@ -1052,6 +1334,26 @@ export class PlayerInfo {
     const hold = this.storage();
     if (hold.get(outfit.name) <= 0) return null;
     const removed = hold.remove(outfit.name, count);
+    let refund = 0;
+    for (const entry of removed) {
+      refund += sellValue(outfit.cost, entry.boughtDay, this.today()) * entry.count;
+      this.addStock(outfit.name, entry.count, entry.boughtDay);
+    }
+    this.account.credits += refund;
+    return refund;
+  }
+
+  // Sell outfits from the fleet cargo hold back to the shop — the reference's
+  // MoveOutfit(Cargo → Shop) (OutfitterPanel.cpp:951-958): remove up to the
+  // count (hold.Remove), pay FleetDepreciation().Value(outfit, day, count)
+  // and AddStock the removed units. The 's' shortcut tries cargo first, then
+  // storage, then the ships (HandleShortcuts, :1449-1456). Our hold entries
+  // carry the days, so each unit prices at its own day and moves into stock
+  // with it (the sellFromStorage pattern). Returns the refund, or null when
+  // the fleet hold holds none.
+  sellFromCargo(outfit: Outfit, count = 1): number | null {
+    if (this.cargo.get(outfit.name) <= 0) return null;
+    const removed = this.cargo.remove(outfit.name, count);
     let refund = 0;
     for (const entry of removed) {
       refund += sellValue(outfit.cost, entry.boughtDay, this.today()) * entry.count;
@@ -1197,12 +1499,37 @@ export class PlayerInfo {
       (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
       this.conditions,
     );
-    if (!this.acceptedMissions.some(m => m.name === mission.name)) {
+    const alreadyAccepted = this.acceptedMissions.some(m => m.name === mission.name);
+    if (!alreadyAccepted) {
       this.acceptedMissions.push(mission);
     }
     // The reference reserves the mission's cargo and passengers right here
-    // (PlayerInfo::MissionCallback ACCEPT → cargo.AddMissionCargo, :2806-2814).
+    // (PlayerInfo::MissionCallback ACCEPT → cargo.AddMissionCargo, :2806-2814
+    // — the fleet hold, landed; the flagship's hold when accepted in flight,
+    // :2810-2812). This build keeps the reservation in the fleet-level maps
+    // (the gating and listing record) AND places the mission's share on the
+    // ships' holds right here, through DistributeCargo's sequence — the
+    // reference places per-ship at takeoff (:1927); this build's ships carry
+    // their allocation from the moment of accept (takeoff retries whatever
+    // did not fit and aborts the missions it cannot).
     this.syncMissionCargo();
+    if (!alreadyAccepted) this.placeAcceptedMission(mission);
+  }
+
+  // Place a just-accepted mission's share on the ships' holds — the
+  // DistributeCargo sequence (runDistribution) over the mission's own
+  // passengers and cargo tons. AddMissionCargo's order: the cargo tons and
+  // the passengers, an entry existing even at zero tons when the mission
+  // defines a cargo string (CargoHold.cpp:565-576) — the zero-ton entry
+  // rides the reservation map (the listing reads it); the placement itself
+  // transfers nothing at zero (Transfer's "don't transfer 0 tons" rule,
+  // :445-447).
+  private placeAcceptedMission(mission: Mission): void {
+    const passengerShares: [string, number][] =
+      mission.passengers > 0 ? [[mission.name, mission.passengers]] : [];
+    const cargoShares: [string, number][] =
+      mission.cargoName ? [[mission.name, mission.cargoSize]] : [];
+    this.runDistribution(passengerShares, cargoShares);
   }
 
   // Decline a mission: apply the on-decline conditions (": offered" +1,
@@ -1707,21 +2034,37 @@ export class PlayerInfo {
   // --- cargo and passengers (the reference's CargoHold, reduced) -----------
 
   // The fleet's cargo space and bunks — the reference's UpdateCargoCapacities
-  // (PlayerInfo.cpp:1696-1712) sums the ships at the player's planet: each
-  // contributes its "cargo space", and its bunks minus its crew. This model
-  // keeps every owned ship with the player (no parking, no hired crew — the
-  // crew equals the required crew, so each ship contributes bunks − required
-  // crew; docs/LIMITS.md).
+  // (PlayerInfo.cpp:1696-1712) sums the ships AT THE PLAYER'S PLANET, not
+  // parked: each contributes its "cargo space" attribute, and its bunks
+  // minus its crew (the flagship's current crew, the escorts' required
+  // crew). This build keeps every owned ship with the player — no parking,
+  // no in-system split (the #2 reduction, docs/LIMITS.md) — so the sum is
+  // the whole fleet's, read off the per-ship holds: each hold's size is the
+  // model's "cargo space" (Ship.cpp:1136) and its bunks are bunks − required
+  // crew (DistributeCargo's SetBunks, :2133/:2147 — no hired-crew model, so
+  // the flagship's current-crew reading reduces to the required crew too).
   cargoSpace(): number {
     let space = 0;
-    for (const ship of this.ships) space += ship.model.cargoSpace;
+    for (const ship of this.ships) space += ship.hold.size;
     return space;
   }
 
   bunkSpace(): number {
     let bunks = 0;
-    for (const ship of this.ships) bunks += ship.model.bunks - ship.model.requiredCrew;
+    for (const ship of this.ships) bunks += ship.hold.bunks;
     return bunks;
+  }
+
+  // The biggest ship hold — the reference's LargestCargoHold
+  // (PlayerInfo.cpp:1643-1646), tracked by UpdateCargoCapacities
+  // (:1701/:1706). The CanMoveOutfit cargo-placement gate reads it: an
+  // outfit heavier than every hold cannot be loaded into cargo at all
+  // (OutfitterPanel.cpp:683-700), so the uninstall flow routes it straight
+  // to storage (uninstallOutfit).
+  largestCargoHold(): number {
+    let largest = 0;
+    for (const ship of this.ships) largest = Math.max(largest, ship.hold.size);
+    return largest;
   }
 
   // The space the accepted missions' reservations occupy.
@@ -1778,8 +2121,9 @@ export class PlayerInfo {
   //     reads the flagship's hold, otherwise CountInCargo (MissionAction.cpp:
   //     283-292; CountInCargo :38-53 reads the player's pooled cargo when
   //     landed, the in-system ships' holds in flight). This model keeps
-  //     every ship with the player and no per-ship holds, so the pool is
-  //     the fleet hold in both cases.
+  //     every ship with the player, and the ships' holds carry no outfits
+  //     (mission cargo and passengers only), so the pool is the fleet hold
+  //     in both cases.
   //   - A count of 0 ("must NOT have"): every non-destroyed ship's outfits
   //     AND cargo holds are checked, plus the player's cargo when landed
   //     (MissionAction.cpp:269-281). Same reduction: the fleet hold plus
@@ -1946,7 +2290,11 @@ export class PlayerInfo {
   // — the state is a pure function of the missions, so a save restore (which
   // stores missions by name) rebuilds the reservations by calling this once
   // the missions are resolved (the reference persists off-world mission cargo
-  // directly, PlayerInfo.cpp:5209-5244).
+  // directly, PlayerInfo.cpp:5209-5244). The ships' holds are pruned in the
+  // same sweep: a mission that left the accepted list loses its allocation
+  // on every ship (the reference's RemoveMission runs RemoveMissionCargo on
+  // the fleet hold and every ship's hold, PlayerInfo.cpp:2868-2872) —
+  // complete, fail and abort all ride through here.
   syncMissionCargo(): void {
     this.missionCargo = new Map();
     this.missionPassengers = new Map();
@@ -1961,6 +2309,8 @@ export class PlayerInfo {
         this.missionPassengers.set(mission.name, mission.passengers);
       }
     }
+    const accepted = new Set(this.acceptedMissions.map(m => m.name));
+    for (const ship of this.ships) ship.hold.pruneMissionCargo(accepted);
   }
 
   // --- accessors ----------------------------------------------------------

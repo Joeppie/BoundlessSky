@@ -13,7 +13,7 @@ import { parseData } from '../data/DataParser.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
 import { parseShip, type Ship } from './Ship.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
-import { PlayerInfo, type OwnedShip } from './PlayerInfo.ts';
+import { PlayerInfo, createShipHold, type OwnedShip } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
 import { StartConditions } from './StartConditions.ts';
 import { serializePlayer, decodeSave, encodeSave, applySaveBlob } from './SaveLoad.ts';
@@ -106,11 +106,15 @@ describe('buy-back stock (PlayerInfo::stock / AddStock, PlayerInfo.cpp:3612-3637
     expect(owned.outfits.some(o => o.name === 'Energy Blaster')).toBe(true);
   });
 
-  it('takeoff clears the stock but keeps planetary storage (PlayerInfo.cpp:1895)', () => {
+  it('takeoff clears the stock but keeps the persistent stores (PlayerInfo.cpp:1895)', () => {
     const { player, owned } = pilotWithShuttle();
     player.buyOutfit(owned, BLASTER);
     player.buyOutfit(owned, BLASTER);
-    // One into the buy-back stock (sold), one into storage (uninstalled).
+    // One into the buy-back stock (sold), one into the fleet cargo hold —
+    // the reference's Ship → Cargo destination (OutfitterPanel.cpp:864-875).
+    // The hold is filled first (the Shuttle's whole 20 tons), so the
+    // uninstall overruns into planetary storage instead.
+    player.addCommodity('Food', 20);
     player.sellOutfit(owned, BLASTER);
     player.uninstallOutfit(owned, BLASTER);
     expect(player.stockCount('Energy Blaster')).toBe(1);
@@ -120,6 +124,9 @@ describe('buy-back stock (PlayerInfo::stock / AddStock, PlayerInfo.cpp:3612-3637
     expect(player.stockCount('Energy Blaster')).toBe(0);
     expect(player.planetaryStorage.size).toBe(1);
     expect(player.storage().get('Energy Blaster')).toBe(1);
+    // The fleet hold survives takeoff too — commodities are never split
+    // onto the ships in this build (the #2 reduction), so no excess is sold.
+    expect(player.getCommodity('Food')).toBe(20);
   });
 
   it('a sold ship\'s outfits go into the buy-back stock (SellShip, PlayerInfo.cpp:1404-1408)', () => {
@@ -136,30 +143,69 @@ describe('buy-back stock (PlayerInfo::stock / AddStock, PlayerInfo.cpp:3612-3637
 });
 
 describe('planetary storage (planetaryStorage / Storage, PlayerInfo.cpp:1651-1656)', () => {
-  it('uninstall moves the outfit to storage with its purchase day', () => {
+  it('uninstall moves the outfit to the fleet cargo hold with its purchase day', () => {
     const { player, owned } = pilotWithShuttle();
     player.buyOutfit(owned, BLASTER);
     const dayD = player.today();
     player.advanceDate(10);
 
+    // The reference's Ship → Cargo destination (OutfitterPanel.cpp:864-875):
+    // the fleet hold takes the unit while it has room for its mass
+    // (FreePrecise > Mass).
     expect(player.uninstallOutfit(owned, BLASTER)).toBe(true);
     expect(player.outfitCount(owned, 'Energy Blaster')).toBe(0);
-    expect(player.storage().get('Energy Blaster')).toBe(1);
-    const stored = player.storage().serialize().find(([name]) => name === 'Energy Blaster');
-    expect(stored?.[1]).toEqual([{ count: 1, boughtDay: dayD }]);
+    expect(player.cargo.get('Energy Blaster')).toBe(1);
+    const held = player.cargo.serialize().find(([name]) => name === 'Energy Blaster');
+    expect(held?.[1]).toEqual([{ count: 1, boughtDay: dayD }]);
   });
 
-  it('install from storage restores the entry with its day', () => {
+  it('uninstall overruns into planetary storage when the fleet hold has no room', () => {
+    const { player, owned } = pilotWithShuttle();
+    player.buyOutfit(owned, BLASTER);
+    // The hold full: FreePrecise 0 is not > the blaster's 5 tons, so the
+    // reference switches toLocation to Storage (OutfitterPanel.cpp:870-873).
+    player.addCommodity('Food', 20);
+    expect(player.uninstallOutfit(owned, BLASTER)).toBe(true);
+    expect(player.cargo.get('Energy Blaster')).toBe(0);
+    expect(player.storage().get('Energy Blaster')).toBe(1);
+  });
+
+  it('uninstall routes an outfit heavier than every hold straight to storage', () => {
+    const { player, owned } = pilotWithShuttle();
+    player.buyOutfit(owned, BLASTER);
+    // The 'u' gate's Cargo-placement condition (OutfitterPanel.cpp:680-700):
+    // the Shuttle's 20-ton hold is the fleet's largest, so a 25-ton outfit
+    // could not fit any hold — the storage move runs instead (:1480-1488).
+    player.outfitMassOf = (name) => (name === 'Energy Blaster' ? 25 : 0);
+    expect(player.uninstallOutfit(owned, BLASTER)).toBe(true);
+    expect(player.cargo.get('Energy Blaster')).toBe(0);
+    expect(player.storage().get('Energy Blaster')).toBe(1);
+  });
+
+  it('install from the fleet cargo hold restores the entry with its day', () => {
     const { player, owned } = pilotWithShuttle();
     player.buyOutfit(owned, BLASTER);
     const dayD = player.today();
     player.uninstallOutfit(owned, BLASTER);
     player.advanceDate(10);
 
-    expect(player.installFromStorage(owned, BLASTER)).toBe(true);
+    // The reference's Cargo → Ship move (OutfitterPanel.cpp:960-981).
+    expect(player.installFromCargo(owned, BLASTER)).toBe(true);
     expect(player.outfitCount(owned, 'Energy Blaster')).toBe(1);
     const entry = owned.outfits.find(o => o.name === 'Energy Blaster');
     expect(entry!.boughtDay).toBe(dayD);
+    expect(player.cargo.get('Energy Blaster')).toBe(0);
+  });
+
+  it('install from storage restores the entry with its day', () => {
+    const { player, owned } = pilotWithShuttle();
+    player.buyOutfit(owned, BLASTER);
+    // The hold full — the uninstall overruns into storage, the source the
+    // 'i' shortcut falls back to (OutfitterPanel.cpp:1473-1478).
+    player.addCommodity('Food', 20);
+    player.uninstallOutfit(owned, BLASTER);
+    expect(player.installFromStorage(owned, BLASTER)).toBe(true);
+    expect(player.outfitCount(owned, 'Energy Blaster')).toBe(1);
     expect(player.storage().get('Energy Blaster')).toBe(0);
   });
 
@@ -167,11 +213,14 @@ describe('planetary storage (planetaryStorage / Storage, PlayerInfo.cpp:1651-165
     const { player, owned } = pilotWithShuttle();
     expect(player.uninstallOutfit(owned, BLASTER)).toBe(false);
     expect(player.installFromStorage(owned, BLASTER)).toBe(false);
+    expect(player.installFromCargo(owned, BLASTER)).toBe(false);
   });
 
   it('storage is per planet — the current planet\'s hold (Storage())', () => {
     const { player, owned } = pilotWithShuttle();
     player.buyOutfit(owned, BLASTER);
+    // The hold full — the uninstall overruns into storage.
+    player.addCommodity('Food', 20);
     player.uninstallOutfit(owned, BLASTER);
     expect(player.planetName).toBe('New Boston');
 
@@ -185,6 +234,8 @@ describe('planetary storage (planetaryStorage / Storage, PlayerInfo.cpp:1651-165
     const { player, owned } = pilotWithShuttle();
     player.buyOutfit(owned, BLASTER);
     const dayD = player.today();
+    // The hold full — the uninstall overruns into storage.
+    player.addCommodity('Food', 20);
     player.uninstallOutfit(owned, BLASTER);
     player.advanceDate(10);
 
@@ -192,6 +243,22 @@ describe('planetary storage (planetaryStorage / Storage, PlayerInfo.cpp:1651-165
     const refund = player.sellFromStorage(BLASTER, 1);
     expect(refund).toBeLessThan(BLASTER.cost);
     expect(player.storage().get('Energy Blaster')).toBe(0);
+    expect(player.stockCount('Energy Blaster')).toBe(1);
+    expect(player.account.credits).toBe(creditsBefore + refund!);
+  });
+
+  it('selling from the fleet cargo hold pays the stored day\'s depreciation and stocks the units', () => {
+    const { player, owned } = pilotWithShuttle();
+    player.buyOutfit(owned, BLASTER);
+    const dayD = player.today();
+    player.uninstallOutfit(owned, BLASTER); // → the fleet cargo hold
+    player.advanceDate(10);
+
+    const creditsBefore = player.account.credits;
+    // The reference's Cargo → Shop move (OutfitterPanel.cpp:951-958).
+    const refund = player.sellFromCargo(BLASTER, 1);
+    expect(refund).toBeLessThan(BLASTER.cost);
+    expect(player.cargo.get('Energy Blaster')).toBe(0);
     expect(player.stockCount('Energy Blaster')).toBe(1);
     expect(player.account.credits).toBe(creditsBefore + refund!);
   });
@@ -220,7 +287,11 @@ describe('Sell Hull (ShipyardPanel.cpp:404-469, SellShip storeOutfits :1396-1402
 
   it('refuses a ship that is not in the fleet', () => {
     const { player } = pilotWithShuttle();
-    const stranger = { model: shipModel('Sparrow'), givenName: 'Other', outfits: [], boughtDay: 0 };
+    const model = shipModel('Sparrow');
+    const stranger = {
+      model, givenName: 'Other', outfits: [], boughtDay: 0,
+      hold: createShipHold(model),
+    };
     expect(player.sellShipHull(stranger)).toBeNull();
     expect(player.ships).toHaveLength(1);
   });
@@ -238,7 +309,7 @@ describe('outfit tonnage (OutfitsSize → the ship mass, Ship.cpp:3726-3730)', (
     expect(after - before).toBe(5);
   });
 
-  it('stored outfits weigh on the hold (ceil over the total)', () => {
+  it('uninstalled outfits weigh on the fleet hold (ceil over the total)', () => {
     const { player, owned } = pilotWithShuttle();
     // Fractional-mass real outfits: 3 Meteor Missiles (.2 each) are one ton.
     const meteor = CATALOG.get('Meteor Missile')!;
@@ -250,7 +321,10 @@ describe('outfit tonnage (OutfitsSize → the ship mass, Ship.cpp:3726-3730)', (
     player.uninstallOutfit(owned, meteor);
     player.uninstallOutfit(owned, meteor);
     const massOf = (name: string) => CATALOG.get(name)?.attributes['mass'] ?? 0;
-    expect(player.storage().outfitsSize(massOf)).toBe(1);
+    // The uninstall's destination is the fleet cargo hold (the reference's
+    // Ship → Cargo move, OutfitterPanel.cpp:864-875) — the hold's tonnage
+    // reads the same OutfitsSize ceil.
+    expect(player.cargo.outfitsSize(massOf)).toBe(1);
   });
 });
 
@@ -301,7 +375,10 @@ describe('save/load round-trip (storage/planet/cargo + stock, PlayerInfo.cpp:420
     player.buyOutfit(owned, BLASTER);
     const dayD = player.today();
     player.advanceDate(10);
-    // One into storage (uninstalled), one into the buy-back stock (sold).
+    // One into storage (uninstalled — the fleet hold is filled first so the
+    // uninstall overruns into it, OutfitterPanel.cpp:870-873), one into the
+    // buy-back stock (sold).
+    player.addCommodity('Food', 20);
     player.uninstallOutfit(owned, BLASTER);
     player.sellOutfit(owned, BLASTER);
     expect(player.storage().get('Energy Blaster')).toBe(1);

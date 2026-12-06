@@ -54,11 +54,17 @@ describe('OutfitsSize (CargoHold.cpp:217-230)', () => {
     expect(mixed.outfitsSize(massOf)).toBe(2);
   });
 
-  it('used() is the outfit tonnage (commodities and mission cargo are fleet-level here)', () => {
+  it('used() is the outfit tonnage plus the mission cargo', () => {
     const hold = new CargoHold();
     hold.add('X1700 Ion Thruster', 3, 5);
     expect(hold.used(massOf)).toBe(hold.outfitsSize(massOf));
     expect(hold.used(massOf)).toBe(48);
+    // The mission cargo joins the Used() total (CargoHold.cpp:191-194) — the
+    // ship holds carry it (Ship::Mass reads the term, Ship.cpp:3726-3729);
+    // commodities stay fleet-level in this build.
+    hold.addMissionCargo('Test Mission', 7);
+    expect(hold.used(massOf)).toBe(55);
+    expect(hold.missionCargoSize()).toBe(7);
   });
 });
 

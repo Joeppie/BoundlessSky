@@ -3,7 +3,9 @@
 // movement stats, the energy/heat table, capacity free space and the
 // installed outfits, all derived from the ship's base attributes plus the
 // attributes of its installed outfits. Nothing is fabricated: any stat the
-// milestone model does not track (combat, cargo) is omitted.
+// milestone model does not track (combat) is omitted; the hold contents ride
+// the cargo term of Mass() into the physics inputs (computeShipInfo's
+// cargoMass parameter — the display fields stay the no-cargo readings).
 
 import type { Ship } from './Ship.ts';
 import type { Outfit } from './Outfit.ts';
@@ -47,15 +49,20 @@ export function aggregateShipAttributes(ship: Ship, installed: InstalledOutfit[]
 // The movement inputs for FlightSim's makeShipPhysics, derived from the
 // aggregated attributes the same way the reference's ShipAttributeCache
 // (ship/ShipAttributeCache.cpp Misc) derives them: the reductions and
-// multipliers are 1 + the summed attribute.
-export function physicsInputs(ship: Ship, installed: InstalledOutfit[]): PhysicsInputs {
+// multipliers are 1 + the summed attribute. `cargoMass` is the cargo term of
+// Ship::Mass() (Ship.cpp:3726-3729: carriedMass + cargo.Used() +
+// attributes.Mass()) — the ship's hold contents; 0 for an empty hold (the
+// NPC traffic ships and the fleet displays).
+export function physicsInputs(ship: Ship, installed: InstalledOutfit[], cargoMass = 0): PhysicsInputs {
   const aggregated = aggregateShipAttributes(ship, installed);
   const get = (key: string) => aggregated.get(key) ?? 0;
   return {
     // The reference's Mass() is carriedMass + cargo + the aggregated "mass"
-    // attribute; no cargo is modeled here, so the aggregated mass is the
-    // empty mass (falling back to the named field for hand-built ships).
+    // attribute; the installed outfits' mass rides the aggregated attribute
+    // (Outfit::Add sums each numeric attribute), the hold contents ride the
+    // cargo term (falling back to the named field for hand-built ships).
     emptyMass: get('mass') || ship.mass,
+    cargoMass,
     drag: get('drag') || ship.drag,
     thrust: get('thrust'),
     reverseThrust: get('reverse thrust'),
@@ -218,8 +225,14 @@ function groupOutfits(outfits: InstalledOutfit[]): { category: string; entries: 
 // capacity number is derived from the ship's AGGREGATED attributes (base +
 // installed outfits × count), and the movement display applies the reference's
 // inertia reduction, acceleration multiplier and turn multiplier
-// (ShipInfoDisplay.cpp).
-export function computeShipInfo(ship: Ship, installed: InstalledOutfit[]): ShipInfo {
+// (ShipInfoDisplay.cpp). `cargoMass` is the hold contents' tonnage — the
+// cargo term of Mass() (Ship.cpp:3726-3729) — feeding the physics inputs
+// only; the display fields below stay the no-cargo readings (the reference's
+// movement range display divides by the full/empty mass pair,
+// ShipInfoDisplay.cpp:299-303 — its generic "mass:" label reads the current
+// mass including cargo, :236-238, a display reading this build's screens do
+// not carry).
+export function computeShipInfo(ship: Ship, installed: InstalledOutfit[], cargoMass = 0): ShipInfo {
   const aggregated = aggregateShipAttributes(ship, installed);
   const ag = (key: string) => aggregated.get(key) ?? 0;
 
@@ -335,7 +348,7 @@ export function computeShipInfo(ship: Ship, installed: InstalledOutfit[]): ShipI
     inertiaReduction,
     dragReduction: 1 + ag('drag reduction'),
     landingSpeed,
-    physics: physicsInputs(ship, installed),
+    physics: physicsInputs(ship, installed, cargoMass),
     outfitSpace,
     weaponCapacity,
     engineCapacity,

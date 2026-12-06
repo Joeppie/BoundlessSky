@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { StartConditions } from './StartConditions.ts';
-import { PlayerInfo, type OwnedShip } from './PlayerInfo.ts';
+import { PlayerInfo, createShipHold, type OwnedShip } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
 import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
@@ -182,6 +182,9 @@ function restore(player: PlayerInfo, blob: SaveBlob): void {
       givenName: entry.givenName,
       outfits: entry.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
       boughtDay: entry.boughtDay,
+      // The ship hold's mission allocations re-attach the way the app's
+      // loadGame does it (PlayerInfo.cpp:587-588's distribution).
+      hold: createShipHold(model, entry.hold),
     });
   }
   const starts = [loadDefaultScenario()];

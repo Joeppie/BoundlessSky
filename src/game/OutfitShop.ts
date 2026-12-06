@@ -2,11 +2,14 @@
 // CanMoveOutfit (OutfitterPanel.cpp:363-714) at this milestone's scope:
 // buy = buy-and-install onto the selected ship (Shop → Ship, the 'b' button),
 // sell = sell one installed outfit back to the shop (Ship → Shop, the 's'
-// button), uninstall = move one to the planet's storage (Ship → Storage, the
-// 'u' button), install = move one from the planet's storage onto the ship
-// (Storage → Ship, the 'i' button). The reference also moves outfits through
-// fleet cargo (the Cargo location); no fleet hold exists in this build
-// (docs/LIMITS.md), so storage is the only off-ship destination.
+// button), uninstall = move one out of the ship (Ship → Cargo, the 'u'
+// button — the fleet hold takes it while it has room for the mass, the
+// reference overflowing into the planet's storage when it does not,
+// OutfitterPanel.cpp:864-875), install = move one from the fleet cargo hold
+// or the planet's storage onto the ship (Cargo/Storage → Ship, the 'i'
+// button). The checks here are the ship-bound halves (ShipCanAdd /
+// ShipCanRemove); the cargo-vs-storage destination decision rides inside
+// PlayerInfo.uninstallOutfit (the reference's MoveOutfit execution).
 //
 // The messages are the reference's, verbatim. Selling needs no shop stock —
 // "Can sell anything to the shop that can be removed from elsewhere." (the

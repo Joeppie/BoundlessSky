@@ -1,6 +1,6 @@
-// CargoHold — the reference's CargoHold (endless-sky/source/CargoHold.h/.cpp)
-// reduced to the outfit store this milestone needs: the outfits map, the
-// OutfitsSize/Used math, and add/remove/get/transfer.
+// CargoHold — the reference's CargoHold (endless-sky/source/CargoHold.h/.cpp):
+// the outfit store, the size/bunks capacity limits, the mission-cargo and
+// passenger maps, and the OutfitsSize/Used math.
 //
 // The reference semantics mirrored here:
 // - The outfits map is name → count, parsed from "outfits" name/count pairs
@@ -9,21 +9,38 @@
 //   nearest ton, because some outfits have non-integral masses
 //   (CargoHold.cpp:217-230).
 // - Used() = CommoditiesSize() + OutfitsSize() + MissionCargoSize()
-//   (CargoHold.cpp:191-194). The holds this module serves carry outfits only:
-//   commodities and the mission-cargo reservations are fleet-level on
-//   PlayerInfo (src/game/PlayerInfo.ts), so used() here is the outfit tonnage
-//   alone — the fleet capacity path (hasSpace/capacityText) adds the mission
-//   reservations itself, the way the reference's Free() subtracts them.
+//   (CargoHold.cpp:191-194). This build's holds carry outfits + the mission
+//   cargo and passengers placed on them (the per-ship holds a fleet cargo
+//   accept places onto); commodities stay fleet-level on PlayerInfo (the
+//   trading surface reads its map), so used() here is the outfit tonnage +
+//   the mission cargo — the fleet capacity path (hasSpace/capacityText) adds
+//   the mission reservations itself, the way the reference's Free() subtracts
+//   them.
+// - The capacity limits (CargoHold.h:120-122): size (tons) and bunks both
+//   default to -1 = unlimited; Free() = size − Used() (CargoHold.cpp:175-178)
+//   and BunksFree() = bunks − Passengers() (:306-309). The clamps that read
+//   them live with the transfers (Transfer/TransferPassengers, :431-476 —
+//   this build's placement clamps live on PlayerInfo, which owns the fleet
+//   reservation the shares come from); Add itself stays unclamped here, the
+//   way the reference's does for the unlimited holds (planetary storage and
+//   the fleet hold: the reference default-constructs each planet's hold,
+//   PlayerInfo.h:516, and CargoHold's size defaults to -1).
+// - The mission-cargo map is keyed by mission (the reference keys by
+//   Mission*, CargoHold.h:125); this build's missions are identified by name
+//   (the same key the fleet-level reservation maps use). AddMissionCargo
+//   (:565-576) adds the cargo tons first and the passengers second, and an
+//   entry exists even at zero tons when the mission defines a cargo string
+//   (so a listing can show "important documents" — our listing reads the
+//   fleet reservation, which keeps the zero entry). RemoveMissionCargo
+//   (:579-584) erases both maps' entries.
 // - Add/Remove/Get/Transfer (CargoHold.cpp:508-560): Remove clamps to the
 //   held amount and reports what actually moved; Transfer moves up to the
-//   amount. IsEmpty (CargoHold.cpp:288-294) tolerates zero-count entries.
+//   amount. IsEmpty (CargoHold.cpp:288-294) tolerates zero-count entries and
+//   counts the mission maps.
 // - Add's only bound is the capacity clamp (CargoHold.cpp:523-537: when the
 //   hold has a size limit, at most FreePrecise/mass fit). The attribute
 //   bounds (Outfit::CanAdd, Outfit.cpp:659-681) never apply to a hold — they
-//   gate ship install/removal (Ship::AddOutfit). Planetary storage holds have
-//   no limit at all: the reference default-constructs each planet's hold
-//   (PlayerInfo.h:516) and CargoHold's size defaults to -1 = unlimited
-//   (CargoHold.h:121), so the holds here accept any amount.
+//   gate ship install/removal (Ship::AddOutfit).
 //
 // Reductions (documented):
 // - The reference's map is name → count; each unit's acquisition day lives in
@@ -36,8 +53,10 @@
 //   day-agnostic (any unit leaves), while our entries carry days, so the
 //   order is ours — newest first, matching the fleet-record walk that prices
 //   sales (Depreciation.cpp:331, Depreciate's non-stock branch).
-// - No size/clamp parameter: the holds this module serves are planetary
-//   storage (unlimited). The fleet-cargo capacity path lives on PlayerInfo.
+// - Commodities: the reference's per-ship holds carry them (distributed at
+//   takeoff, pooled at landing); this build keeps them fleet-level on
+//   PlayerInfo (the trading surface), so a hold here never carries commodities
+//   and used() drops the CommoditiesSize term.
 
 // One stored acquisition: how many units, and the day they were bought (the
 // depreciation record the reference keeps in its persistent bins).
@@ -57,6 +76,48 @@ export type CargoHoldManifest = [string, { count: number; boughtDay: number }[]]
 
 export class CargoHold {
   private outfits = new Map<string, CargoHoldEntry[]>();
+  // The capacity limits (CargoHold.h:120-122): -1 = unlimited. A ship's hold
+  // is sized to its "cargo space" (Ship.cpp:1136) with bunks − required crew
+  // (DistributeCargo's SetBunks, PlayerInfo.cpp:2133/:2147); the fleet-level
+  // holds stay unlimited and the PlayerInfo methods clamp against them.
+  private sizeLimit = -1;
+  private bunkLimit = -1;
+  // The mission cargo and passengers (CargoHold.h:125-126), keyed by mission
+  // name — the reference keys by Mission* pointer.
+  private missionCargoTons = new Map<string, number>();
+  private passengerCounts = new Map<string, number>();
+
+  // The size limit in tons (Size(), CargoHold.cpp:167-170) and its setter
+  // (SetSize, :159-163).
+  get size(): number {
+    return this.sizeLimit;
+  }
+
+  setSize(tons: number): void {
+    this.sizeLimit = tons;
+  }
+
+  // The bunk limit and its setter (SetBunks, CargoHold.cpp:298-301).
+  get bunks(): number {
+    return this.bunkLimit;
+  }
+
+  setBunks(count: number): void {
+    this.bunkLimit = count;
+  }
+
+  // The free cargo space (Free(), CargoHold.cpp:175-178): the size minus
+  // Used(). Meaningful while the hold has a size limit (size >= 0) — the
+  // unlimited holds never read it for a clamp (the reference checks
+  // `size >= 0` first, CargoHold.cpp:514, :530, :443, :466).
+  free(massOf: OutfitMassLookup): number {
+    return this.sizeLimit - this.used(massOf);
+  }
+
+  // The free bunks (BunksFree(), CargoHold.cpp:306-309).
+  bunksFree(): number {
+    return this.bunkLimit - this.passengersCount();
+  }
 
   // How many of the outfit the hold carries (the reference's
   // CargoHold::Get(const Outfit*), CargoHold.cpp:334-340).
@@ -134,18 +195,96 @@ export class CargoHold {
     return size;
   }
 
-  // The total space used — the reference's Used() (CargoHold.cpp:190-193)
-  // over the outfit store alone: commodities and mission cargo are
-  // fleet-level on PlayerInfo in this build (see the header note).
+  // The total space used — the reference's Used() (CargoHold.cpp:191-194):
+  // commodities + outfits + mission cargo. This build's holds carry no
+  // commodities (the trading surface reads PlayerInfo's fleet-level map), so
+  // the term here is the outfit tonnage + the mission cargo; Ship::Mass()
+  // reads it for the flight physics (Ship.cpp:3726-3729).
   used(massOf: OutfitMassLookup): number {
-    return this.outfitsSize(massOf);
+    return this.outfitsSize(massOf) + this.missionCargoSize();
+  }
+
+  // The mission cargo tons (Get(const Mission*), CargoHold.cpp:343-348).
+  getMissionCargo(name: string): number {
+    return this.missionCargoTons.get(name) ?? 0;
+  }
+
+  // The passengers for the given mission (GetPassengers, CargoHold.cpp:
+  // 352-357).
+  getPassengers(name: string): number {
+    return this.passengerCounts.get(name) ?? 0;
+  }
+
+  // Add the mission's cargo tons — AddMissionCargo's cargo half
+  // (CargoHold.cpp:570-571): the entry exists even at zero tons when the
+  // mission defines a cargo string. The placement clamps live with the
+  // caller (PlayerInfo's distribution, mirroring Transfer's clamp, :443-444).
+  addMissionCargo(name: string, tons: number): void {
+    this.missionCargoTons.set(name, this.getMissionCargo(name) + tons);
+  }
+
+  // Add the mission's passengers — AddMissionCargo's passenger half
+  // (CargoHold.cpp:572-573): the reference adds whenever the mission has
+  // any; a zero count adds nothing observable.
+  addPassengers(name: string, count: number): void {
+    if (count <= 0) return;
+    this.passengerCounts.set(name, this.getPassengers(name) + count);
+  }
+
+  // The total mission cargo tons (the MissionCargoSize term of Used(),
+  // CargoHold.cpp:193).
+  missionCargoSize(): number {
+    let size = 0;
+    for (const tons of this.missionCargoTons.values()) size += tons;
+    return size;
+  }
+
+  // The total passengers (Passengers(), CargoHold.cpp:314-320).
+  passengersCount(): number {
+    let count = 0;
+    for (const n of this.passengerCounts.values()) count += n;
+    return count;
+  }
+
+  // Remove the mission's cargo and passengers (RemoveMissionCargo,
+  // CargoHold.cpp:579-584): both maps' entries go.
+  removeMissionCargo(name: string): void {
+    this.missionCargoTons.delete(name);
+    this.passengerCounts.delete(name);
+  }
+
+  // Drop the mission allocations for every mission the keep set does not
+  // carry — this build's sweep for the reference's per-ship RemoveMissionCargo
+  // (PlayerInfo.cpp:2870-2872 runs it on every ship when a mission leaves).
+  pruneMissionCargo(keep: Set<string>): void {
+    for (const name of [...this.missionCargoTons.keys()])
+      if (!keep.has(name)) this.missionCargoTons.delete(name);
+    for (const name of [...this.passengerCounts.keys()])
+      if (!keep.has(name)) this.passengerCounts.delete(name);
+  }
+
+  // The non-zero mission cargo / passenger entries for serialization — the
+  // reference never saves a hold's mission cargo (CargoHold.cpp:152-154: it
+  // is repopulated from the missions); this build's ship-hold blob fields
+  // carry the allocations, zero entries carrying nothing.
+  missionCargoEntries(): [string, number][] {
+    return [...this.missionCargoTons.entries()].filter(([, tons]) => tons !== 0);
+  }
+
+  passengerEntries(): [string, number][] {
+    return [...this.passengerCounts.entries()].filter(([, count]) => count !== 0);
   }
 
   // Whether the hold carries nothing (the reference's IsEmpty,
-  // CargoHold.cpp:288-294 — zero-count entries do not count).
+  // CargoHold.cpp:288-294 — zero-count entries do not count, and the mission
+  // maps must be empty).
   isEmpty(): boolean {
     for (const entries of this.outfits.values())
       if (entries.some(e => e.count > 0)) return false;
+    for (const tons of this.missionCargoTons.values())
+      if (tons !== 0) return false;
+    for (const count of this.passengerCounts.values())
+      if (count !== 0) return false;
     return true;
   }
 
