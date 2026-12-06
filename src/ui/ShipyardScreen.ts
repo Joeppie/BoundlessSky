@@ -43,6 +43,7 @@ import type { Outfit } from '../game/Outfit';
 import type { Planet } from '../game/Planet';
 import { planetHasOutfitter } from '../game/Planet';
 import type { Shipyard } from '../data/ShipyardData';
+import type { PhraseRegistry } from '../game/Phrase';
 import {
   licenseCost,
   SHIP_LICENSE_REFUSAL,
@@ -67,6 +68,10 @@ export interface ShipyardScreenOptions {
   // outfitters. Absent (or failing) → no stock here → every license-requiring
   // ship is refused, the reference's behavior for a port without an outfitter.
   loadOutfitterStock?: () => Promise<Map<string, Outfit[]>>;
+  // The phrase registry — a blank ship name draws the reference's default,
+  // the "civilian" phrase (ShipyardPanel.cpp:487-491). Absent (or failing) →
+  // the model name, the pre-phrase fallback.
+  loadPhrases?: () => Promise<PhraseRegistry | null>;
   // Set when the planet's services are closed to the player (the reference's
   // Politics::CanUseServices gate — docs/LIMITS.md): the screen opens on the
   // refusal status line instead of the stock.
@@ -79,6 +84,18 @@ export interface ShipyardScreenOptions {
 
 type Mode = 'buy' | 'sell';
 
+// The reference's default ship name (ShipyardPanel.cpp:487-491 —
+// GameData::Phrases().Get("civilian")->Get(), drawn when the buy carries no
+// name). An empty draw (the phrase renders empty) or a registry that does
+// not know the phrase falls back to the given name — the reference's display
+// fallback for an empty given name (Engine.cpp:126-131), folded in here.
+// Exported pure so the tests can walk it against the real name phrases.
+export function shipyardDefaultName(phrases: PhraseRegistry | null, fallback: string): string {
+  const phrase = phrases?.find('civilian');
+  const name = phrase ? phrase.get() : '';
+  return name || fallback;
+}
+
 export class ShipyardScreen {
   readonly element: HTMLElement;
   private audio: Audio;
@@ -87,6 +104,8 @@ export class ShipyardScreen {
   private loadStock: () => Promise<Shipyard>;
   private loadCatalog: () => Promise<Map<string, Outfit>>;
   private loadOutfitterStock: (() => Promise<Map<string, Outfit[]>>) | undefined;
+  private loadPhrases: (() => Promise<PhraseRegistry | null>) | undefined;
+  private phrases: PhraseRegistry | null = null;
   private accessDenied: string | null;
   private stock: Shipyard | null = null;
   private catalog: Map<string, Outfit> | null = null;
@@ -134,6 +153,7 @@ export class ShipyardScreen {
     this.loadStock = options.loadStock;
     this.loadCatalog = options.loadCatalog;
     this.loadOutfitterStock = options.loadOutfitterStock;
+    this.loadPhrases = options.loadPhrases;
     this.accessDenied = options.accessDenied ?? null;
     this.onBuy = options.onBuy;
     this.onFleetChanged = options.onFleetChanged;
@@ -343,11 +363,21 @@ export class ShipyardScreen {
           return new Map<string, Outfit[]>();
         })
       : Promise.resolve(new Map<string, Outfit[]>());
-    Promise.all([this.loadStock(), this.loadCatalog(), outfitterStock])
-      .then(([stock, catalog, outfitterByCategory]) => {
+    // The phrase registry for the default ship name (the reference's
+    // "civilian" phrase, ShipyardPanel.cpp:487-491); a failed load degrades
+    // to the model-name fallback rather than breaking the shipyard.
+    const phrases = this.loadPhrases
+      ? this.loadPhrases().catch((err) => {
+          console.warn('shipyard: phrase registry failed to load — default ship names fall back to the model name', err);
+          return null;
+        })
+      : Promise.resolve(null);
+    Promise.all([this.loadStock(), this.loadCatalog(), outfitterStock, phrases])
+      .then(([stock, catalog, outfitterByCategory, phrases]) => {
         if (this.destroyed) return;
         this.stock = stock;
         this.catalog = catalog;
+        this.phrases = phrases;
         this.licenseStock = new Set();
         for (const list of outfitterByCategory.values()) {
           for (const outfit of list) this.licenseStock.add(outfit.name);
@@ -677,6 +707,15 @@ export class ShipyardScreen {
     this.render();
   }
 
+  // The reference's default ship name (ShipyardPanel.cpp:487-491): the
+  // "civilian" phrase's draw. An empty draw (the phrase renders empty) or a
+  // registry that does not know the phrase falls back to the model name —
+  // the reference's display fallback for an empty given name
+  // (Engine.cpp:126-131), folded in here.
+  private defaultShipName(ship: Ship): string {
+    return shipyardDefaultName(this.phrases, ship.name);
+  }
+
   private confirmName(): void {
     // The name panel is a one-shot action — guard against double-firing (a
     // keydown may bubble through the global router after navigation starts).
@@ -684,9 +723,13 @@ export class ShipyardScreen {
     this.confirmed = true;
     if (!this.stock || !this.catalog) return;
     const ship = this.current();
-    // A blank name falls back to the model's name (the reference uses a random
-    // name here; the reference's weighted-phrase generator is out of scope).
-    const givenName = this.nameInputValue.trim() || ship.name;
+    // A blank name draws the reference's default: the "civilian" phrase
+    // (ShipyardPanel.cpp:487-491 — GameData::Phrases().Get("civilian")->Get(),
+    // drawn at purchase). Our registry is a measured subset of the
+    // reference's whole-tree one (src/data/PhraseData.ts header), so a name
+    // it does not define falls back to the model name — the pre-phrase
+    // behavior this screen had before the phrase loader.
+    const givenName = this.nameInputValue.trim() || this.defaultShipName(ship);
     const licCost = this.shipLicenseCost(ship);
     // A failure re-arms the panel: the one-shot guard exists for navigation,
     // and a refused purchase navigates nowhere.

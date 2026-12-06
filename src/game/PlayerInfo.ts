@@ -846,8 +846,12 @@ export class PlayerInfo {
           if (collectVisits) events.push({ kind: 'completed', mission, ...completion });
           continue;
         }
-        if (collectVisits && mission.destination === planet && mission.onVisitText) {
-          events.push({ kind: 'visited', mission, text: mission.onVisitText });
+        if (collectVisits && mission.destination === planet && (mission.onVisitText || mission.onVisitPhrase)) {
+          // The reference's visit dialog (PlayerInfo.cpp:4936-4947): the
+          // mission's VISIT-action dialog text — inline text or a phrase
+          // (DialogSettings.cpp:132-136). The phrase form is carried by name
+          // and resolved by the app layer (Game.runLandingMissions).
+          events.push({ kind: 'visited', mission, text: mission.onVisitText ?? '' });
         }
       }
     };

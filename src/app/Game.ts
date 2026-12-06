@@ -41,6 +41,8 @@ import { loadGovernments } from '../data/GovernmentData';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
+import { loadPhrases } from '../data/PhraseData';
+import { Phrase, type PhraseRegistry } from '../game/Phrase';
 import { pickMissionOffer } from '../game/MissionPool';
 import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
@@ -112,6 +114,13 @@ export class Game {
   // The player's politics — lazily loaded (governments.txt) and memoized; the
   // service gate and the cheats menu share the one instance.
   private politicsPromise: Promise<Politics> | null = null;
+  // The phrase registry (the reference's GameData::Phrases()) — lazily
+  // loaded from the measured phrase files (src/data/PhraseData.ts) and
+  // memoized; every ${...} expansion and phrase draw reads it. Null until
+  // it loads — then the expansions fall back to the reference's
+  // unknown-phrase rules (bare name in text; hull name for a ship).
+  private phrases: PhraseRegistry | null = null;
+  private phrasesPromise: Promise<PhraseRegistry> | null = null;
   // The cheats menu (F2 — a testing tool, docs/LIMITS.md): created on first
   // open, lives on the body beside the corner HUD, never replaces a screen.
   private cheatMenu: CheatMenuScreen | null = null;
@@ -165,8 +174,34 @@ export class Game {
     if (this.data) return Promise.resolve(this.data);
     return loadGameData(() => {}).then(data => {
       this.data = data;
+      // The phrase registry loads alongside the game data, so it is ready
+      // by the time the intro conversation and the planet menu run.
+      void this.ensurePhrases();
       return data;
     });
+  }
+
+  // The phrase registry, loaded once (loadPhrases memoizes the fetches).
+  // A failed load warns and yields null — the expansions then take the
+  // reference's unknown-phrase fallbacks (Phrase.expandPhrases: the bare
+  // name), never blocking a screen.
+  private async ensurePhrases(): Promise<PhraseRegistry | null> {
+    if (this.phrases) return this.phrases;
+    if (!this.phrasesPromise) {
+      const promise = loadPhrases((m) => console.warn(m)).then(registry => {
+        this.phrases = registry;
+        return registry;
+      });
+      // A failed attempt must not poison later ones.
+      promise.catch(() => { if (this.phrasesPromise === promise) this.phrasesPromise = null; });
+      this.phrasesPromise = promise;
+    }
+    try {
+      return await this.phrasesPromise;
+    } catch (err) {
+      console.warn('phrase registry failed to load', err);
+      return null;
+    }
   }
 
   private startConversation(start: StartConditions): void {
@@ -187,6 +222,10 @@ export class Game {
       {
         mode: 'start',
         conversationNode: conversation ?? null,
+        // The intro conversation carries no ${...} (measured: gap #7), and
+        // the registry may still be loading — expansion degrades to the
+        // reference's unknown-phrase rule until it is.
+        phrases: this.phrases,
         onDone: () => {
           this.starting = false;
           // The reference: MainPanel opens and the planet panel pops up over
@@ -672,6 +711,9 @@ export class Game {
       loadStock: () => loadShipyards(planet.shipyards, (m) => console.warn(m)),
       loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
       loadOutfitterStock: () => loadOutfitterStock(planet.outfitters, (m) => console.warn(m)),
+      // The default ship name draws the "civilian" phrase (the reference's
+      // ShipyardPanel.cpp:487-491); the registry is memoized app-wide.
+      loadPhrases: () => this.ensurePhrases(),
       accessDenied: accessDenied,
       onBuy: (model, givenName) => this.afterBuy(model, givenName),
       onFleetChanged: () => this.refreshHud(),
@@ -707,6 +749,10 @@ export class Game {
 
   private async ensureMissionPool(): Promise<MissionPool> {
     if (this.missionPool && this.missionPoolConditions === this.player.conditions) return this.missionPool;
+    // The phrase registry rides along: the mission display text expands
+    // ${...} through it (Mission.cpp:1783-1786), and the on-visit dialogs
+    // draw their phrase (DialogSettings.cpp:132-136).
+    await this.ensurePhrases();
     const pool = await loadMissionPool(this.player.conditions, (m) => console.warn(m));
     this.missionPool = pool;
     this.missionPoolConditions = this.player.conditions;
@@ -806,6 +852,7 @@ export class Game {
         mission,
         conversationNode,
         substitutions: pool.substitutions,
+        phrases: this.phrases,
         title: this.missionText(mission, mission.title),
         onDone: (endpoint) => this.finishMission(mission, endpoint),
       },
@@ -865,7 +912,10 @@ export class Game {
   // mission conversation uses (<planet>, <destination>, <origin>, <trade>,
   // <while>, plus the player's reserved keys). The mission's own display
   // substitutions (the reference's Instantiate, Mission.cpp:1652-1667) ride
-  // on top: cargo, passengers, payment and the resolved deadline.
+  // on top: cargo, passengers, payment and the resolved deadline. The
+  // reference expands ${...} phrases over the raw text first, then applies
+  // the substitutions (Mission.cpp:1783-1786: Format::Replace(ExpandPhrases
+  // (text), subs)) — this does the same, in the same order.
   private missionText(mission: Mission, text: string): string {
     const subs = new Map<string, string>();
     subs.set('<first>', this.player.firstName);
@@ -895,7 +945,7 @@ export class Game {
       subs.set('<ship>', flag.givenName);
       subs.set('<model>', flag.model.name);
     }
-    return replace(text, subs);
+    return replace(Phrase.expandPhrases(text, this.phrases), subs);
   }
 
   // The mission panel (the reference's MissionPanel): the accepted missions,
@@ -983,7 +1033,18 @@ export class Game {
     };
     for (const event of events) {
       if (event.kind === 'visited') {
-        visitTexts.push(this.missionText(event.mission, event.text));
+        // The reference's visit dialog line (DialogSettings.cpp:132-136):
+        // the phrase draws its text, then ExpandPhrases and the
+        // substitutions run over it. The substitutions ride on missionText
+        // below; its ExpandPhrases pass is a no-op over a drawn phrase —
+        // Phrase.Get already interpolated the ${...} inside word text.
+        let text = event.text;
+        if (!text && event.mission.onVisitPhrase) {
+          const phrase = this.phrases?.find(event.mission.onVisitPhrase);
+          if (phrase) text = phrase.get();
+          else console.warn(`mission "${event.mission.name}": on-visit dialog phrase "${event.mission.onVisitPhrase}" is not in the loaded phrase files — not shown`);
+        }
+        if (text) visitTexts.push(this.missionText(event.mission, text));
         continue;
       }
       flushVisits();
@@ -1034,6 +1095,7 @@ export class Game {
           mission: step.mission,
           conversationNode: step.conversationNode,
           substitutions: pool?.substitutions,
+          phrases: this.phrases,
           title: this.missionText(step.mission, step.mission.title),
           onDone: next,
         },

@@ -32,6 +32,9 @@ function def(overrides: Partial<FleetDefinition> = {}): FleetDefinition {
     government: 'Republic',
     variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 2 }] }],
     personality: [],
+    namesPhrase: '',
+    fighterNames: '',
+    fighterPersonality: null,
     ...overrides,
   };
 }

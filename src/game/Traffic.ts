@@ -22,6 +22,11 @@
 // The miner hulls holding at a minable asteroid and harvesting are ours, not
 // the reference's (docs/LIMITS.md): the reference has no mining AI.
 //
+// Ship given names are the reference's (Fleet.cpp:526-528): each spawned
+// ship draws one from its fleet's `names`/`fighters` phrase
+// (trafficGivenName below). Formations and cargo are not read (separate
+// flight-model work / docs/LIMITS.md).
+//
 // Movement reuses the same physics and MoveTo steering as the player
 // (FlightSim), so traffic obeys normal physics — it steers, accelerates and
 // brakes like everything else.
@@ -56,6 +61,7 @@ import {
 import type { Politics } from './Politics';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import type { FleetEvent, SystemRaidFleet } from './System';
+import type { PhraseRegistry, Rand } from './Phrase';
 import type { TrafficCombatState } from './TrafficCombat';
 
 // A minable asteroid's current position (miners fly to and hold at these).
@@ -68,8 +74,14 @@ export interface TrafficMinable {
 export type TrafficPhase = 'cruise' | 'landing' | 'mining';
 
 export interface TrafficShip {
-  // The hull's model name (as in ships.txt) — also its display name.
+  // The hull's model name (as in ships.txt).
   name: string;
+  // The ship's given name (the reference's Ship::givenName, Ship.h:740): the
+  // fleet's `names`/`fighters` phrase draw at spawn (Fleet.cpp:526-528), or
+  // the hull name when the fleet states no phrase or the phrase renders
+  // empty — the reference's display falls back to the model name then
+  // (Engine.cpp:126-131), folded in here at spawn.
+  givenName: string;
   // The reference ship sprite under images/ship/ (content-relative: the dev
   // middleware serves it at /content/, the Pages build at <site>/content/).
   sprite: string;
@@ -144,6 +156,11 @@ export interface TrafficFleetTick {
   politics: Politics | null;
   governments: Map<string, GovernmentInfo> | null;
   systemGovernment: string;
+  // The phrase registry the traffic ships' given names draw from
+  // (Fleet.cpp:526-528). Null until it loads — then ships spawn with the
+  // hull name as their given name (the reference's empty-given-name display
+  // fallback, Engine.cpp:126-131).
+  phrases: PhraseRegistry | null;
   // The raid fleets this system sends (its own lines, else its government's).
   raidFleets: SystemRaidFleet[];
   // The player's fleet attraction to raiding parties (the cargo-space sum of
@@ -214,6 +231,11 @@ function instantiate(
   const inputs: PhysicsInputs = physicsInputs(model, installed);
   const physics = makeShipPhysics(inputs);
   const rand = ctx.rand;
+  // The reference's Instantiate (Fleet.cpp:524-533): a hull that can be
+  // carried flies by the fighters block's personality when it states one,
+  // the fleet's otherwise.
+  const carried = isCarriableHull(model);
+  const personality = carried && def.fighterPersonality ? def.fighterPersonality : def.personality;
   let x: number;
   let y: number;
   let vx = 0;
@@ -256,19 +278,50 @@ function instantiate(
     vy = Math.sin(angle) * speed;
     facing = rand() * 360;
   }
-  return assembleTrafficShip(
+  const ship = assembleTrafficShip(
     model,
     installed,
     def.government,
-    def.personality,
+    personality,
     x,
     y,
     vx,
     vy,
     facing,
-    isLingering(def.personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
+    isLingering(personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
     null,
   );
+  // The given name (Fleet.cpp:526-528): the fleet's names/fighters phrase.
+  ship.givenName = trafficGivenName(def, model, ctx.tick?.phrases ?? null, rand);
+  return ship;
+}
+
+// The hull categories that can be carried — Ship::CanBeCarried (Ship.cpp
+// :1166, :3917): the ship's category is a "bay type" (categories.txt).
+const BAY_CATEGORIES = new Set(['Drone', 'Fighter', 'Unclassified Minor']);
+
+export function isCarriableHull(model: Ship): boolean {
+  return BAY_CATEGORIES.has(model.category);
+}
+
+// The reference's Fleet::Instantiate given name (Fleet.cpp:524-528): the
+// fighters phrase for a hull that can be carried, else the fleet's names
+// phrase — SetGivenName(phrase->Get()). A fleet that states neither leaves
+// the given name empty and the display falls back to the model name
+// (Engine.cpp:126-131); the same fallback covers our reduction of the
+// reference's whole-tree registry (src/data/PhraseData.ts header): a key the
+// loaded phrase files do not define renders the hull name here, where the
+// reference would have found the phrase in a file we did not load.
+export function trafficGivenName(
+  def: FleetDefinition,
+  model: Ship,
+  phrases: PhraseRegistry | null,
+  rand: Rand,
+): string {
+  const key = isCarriableHull(model) && def.fighterNames ? def.fighterNames : def.namesPhrase;
+  const phrase = key && phrases ? phrases.find(key) : null;
+  const given = phrase ? phrase.get(rand) : '';
+  return given || model.name;
 }
 
 // Assemble one traffic ship from a resolved hull: physics from the hull's
@@ -294,6 +347,10 @@ export function assembleTrafficShip(
   state.speed = Math.hypot(vx, vy);
   return {
     name: model.name,
+    // The spawn intents overwrite this with the fleet's phrase draw
+    // (trafficGivenName); the test swarm and any un-phrased fleet keep the
+    // hull name (the reference's empty-given-name display fallback).
+    givenName: model.name,
     sprite: model.sprite || model.name,
     government,
     personality: [...personality],

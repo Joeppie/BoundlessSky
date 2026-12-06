@@ -33,7 +33,9 @@
 //   - Raiding parties are absent: their attraction reads the player's
 //     reputations (PlayerInfo::RaidFleetAttraction), and this milestone has
 //     neither combat nor reputation.
-//   - Phrase ship names, formations and cargo are not read (no phrase loader).
+//   - Formations and cargo are not read (no formation flying, no cargo —
+//     docs/LIMITS.md); ship given names are (src/game/Traffic.ts —
+//     trafficGivenName, Fleet.cpp:526-528).
 
 import type { FleetDefinition } from '../data/FleetData';
 import type { GovernmentInfo } from '../data/GovernmentData';

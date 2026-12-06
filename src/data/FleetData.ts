@@ -13,8 +13,11 @@
 //   - `personality` — a block of trait lines (lingering, surveillance,
 //     derelict, unrestricted, ...); only the traits that move ships are read;
 //   - `variant <weight>` — a weighted list of hulls and counts;
-//   - `names` / `fighters` / `formation` / `cargo` — phrase names, formations
-//     and cargo: not read (no phrase loader, no formation flying, no cargo).
+//   - `names` / `fighters` — phrase names for the fleet's ships (and its
+//     carried fighters): the phrase key, applied at spawn by the spawner
+//     (Fleet.cpp:89-105, 526-528 — see src/game/Traffic.ts);
+//   - `formation` / `cargo` — formations and cargo: not read (no formation
+//     flying, no cargo — docs/LIMITS.md).
 
 import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
@@ -36,12 +39,25 @@ export interface FleetDefinition {
   variants: FleetVariant[];
   // The personality trait tokens (movement-relevant ones are acted on).
   personality: string[];
+  // The `names` phrase key (Fleet.cpp:89-90): the phrase the traffic ships'
+  // given names draw from ('' when the fleet names none — the reference then
+  // leaves the given name empty, and the display falls back to the model
+  // name, Engine.cpp:126-131).
+  namesPhrase: string;
+  // The `fighters` phrase key (Fleet.cpp:91-105): the phrase the carried
+  // fighters' names draw from — used for a hull that can be carried (its
+  // category is a "bay type", categories.txt) when the fleet states one.
+  fighterNames: string;
+  // The `fighters` block's `personality` (Fleet.cpp:100-101): the traits the
+  // carried fighters fly by instead of the fleet's, when stated (null when
+  // the block carries none — Personality::IsDefined, Personality.cpp:183).
+  fighterPersonality: string[] | null;
 }
 
 // The faction fleet files (every file in the reference data tree that defines
 // fleets — `grep '^fleet ' data/`), and the ship files that complete the
 // catalog a variant's hull names resolve against.
-const FLEET_FILES = [
+export const FLEET_FILES = [
   'data/avgi/avgi fleets.txt',
   'data/bunrodea/bunrodea.txt',
   'data/coalition/coalition.txt',
@@ -132,9 +148,13 @@ export function parseFleetNode(node: DataNode, onWarn?: (message: string) => voi
     government: '',
     variants: [],
     personality: [],
+    namesPhrase: '',
+    fighterNames: '',
+    fighterPersonality: null,
   };
   for (const child of node.children) {
     const key = child.tokenOr(0);
+    const hasValue = child.getSize() >= 2;
     if (key === 'government') {
       def.government = child.tokenOr(1);
     } else if (key === 'personality') {
@@ -162,8 +182,29 @@ export function parseFleetNode(node: DataNode, onWarn?: (message: string) => voi
       // The reference merges variants across files with add/remove; the enum-
       // erated file list loads each fleet once, so there is nothing to merge.
       continue;
+    } else if (key === 'names' && hasValue) {
+      // The fleet's ship-name phrase (Fleet.cpp:89-90).
+      def.namesPhrase = child.tokenOr(1);
+    } else if (key === 'fighters' && (hasValue || child.hasChildren())) {
+      // The carried fighters' name phrase and personality (Fleet.cpp:91-105):
+      // a value key, and/or a block with `names` and `personality` children.
+      if (hasValue) def.fighterNames = child.tokenOr(1);
+      for (const grand of child.children) {
+        const fighterKey = grand.tokenOr(0);
+        if (fighterKey === 'names' && grand.getSize() >= 2) {
+          def.fighterNames = grand.tokenOr(1);
+        } else if (fighterKey === 'personality') {
+          def.fighterPersonality = def.fighterPersonality ?? [];
+          for (const token of grand.tokens) {
+            if (token !== 'personality') def.fighterPersonality.push(token);
+          }
+          for (const inner of grand.children) {
+            for (const token of inner.tokens) def.fighterPersonality.push(token);
+          }
+        }
+      }
     }
-    // names / fighters / formation / cargo: not read (see the header note).
+    // formation / cargo: not read (see the header note).
   }
   if (def.variants.length === 0) {
     onWarn?.(`fleet "${def.name}": contains no variants`);

@@ -18,6 +18,8 @@ import { createScreen } from './Panel';
 import { Conversation } from '../game/Conversation';
 import { replace, MassString } from '../util/Format';
 import { creditString } from '../game/OutfitShop';
+import { Phrase } from '../game/Phrase';
+import type { PhraseRegistry } from '../game/Phrase';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Audio } from '../audio/Audio';
 import type { DataNode } from '../data/DataNode';
@@ -37,6 +39,10 @@ export interface ConversationOptions {
   // GameData text replacements for the file — the base layer under the
   // mission's and the player's substitutions).
   substitutions?: Map<string, string>;
+  // The phrase registry the ${...} expansions read (the reference's
+  // GameData::Phrases(), Conversation.cpp:329). Null/absent until it loads —
+  // then every ${name} falls back to the bare name (Phrase.cpp:43-44).
+  phrases?: PhraseRegistry | null;
   // The header text (kicker + title).
   kicker?: string;
   title?: string;
@@ -59,6 +65,7 @@ export class ConversationScreen {
   private player: PlayerInfo;
   private mission: Mission | null = null;
   private fileSubstitutions: Map<string, string>;
+  private phrases: PhraseRegistry | null;
   private mode: 'start' | 'mission';
   private conversation: Conversation | null = null;
   private node = 0;
@@ -104,6 +111,7 @@ export class ConversationScreen {
     this.mode = options.mode;
     this.mission = options.mode === 'mission' ? (options.mission ?? null) : null;
     this.fileSubstitutions = options.substitutions ?? new Map();
+    this.phrases = options.phrases ?? null;
     this.onDone = options.onDone;
 
     this.element = createScreen('conversation-screen');
@@ -345,8 +353,11 @@ export class ConversationScreen {
   }
 
   private expandedText(raw: string): string {
+    // The reference's Conversation::Instantiate (Conversation.cpp:329):
+    // Format::Replace(Phrase::ExpandPhrases(element.text), subs) — the
+    // ${...} phrases expand first, the substitutions run over them.
     const subs = this.substitutions();
-    return replace(raw, subs);
+    return replace(Phrase.expandPhrases(raw, this.phrases), subs);
   }
 
   private goto(index: number, selectedChoice: number = -1): void {

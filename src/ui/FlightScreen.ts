@@ -81,6 +81,7 @@ import {
   type TrafficCombatState,
 } from '../game/TrafficCombat';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
+import { loadPhrases } from '../data/PhraseData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
 import { loadGovernments } from '../data/GovernmentData';
 import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
@@ -1144,7 +1145,11 @@ export class FlightScreen {
       loadOutfitCatalog((m) => console.warn(m)),
       loadUniverse((m) => console.warn(m)),
       loadGovernments((m) => console.warn(m)),
-    ]).then(([defs, catalog, outfitCatalog, universe, governments]) => {
+      // The phrase registry the traffic ships' given names draw from
+      // (Fleet.cpp:526-528); a failed load degrades to hull-name given
+      // names rather than emptying the sky.
+      loadPhrases((m) => console.warn(m)).catch(() => null),
+    ]).then(([defs, catalog, outfitCatalog, universe, governments, phrases]) => {
       const links: FleetLinkDir[] = [];
       for (const name of system.links) {
         const entry = universe.get(name);
@@ -1168,6 +1173,7 @@ export class FlightScreen {
         politics,
         governments,
         systemGovernment: system.government,
+        phrases,
         raidFleets: raidFleetsFor(system.raidFleets, governments, system.government),
         // The player's fleet attraction to raiding parties: the cargo-space
         // sum of their ships (Ship.cpp:5822-5825).
@@ -1195,7 +1201,7 @@ export class FlightScreen {
       this.setStatusText('No ships in this system to target.');
       return;
     }
-    this.applyShipTarget(best, `Targeted: ${best.name}. H to hail.`);
+    this.applyShipTarget(best, `Targeted: ${best.givenName}. H to hail.`);
   }
 
   // The targeting row's Next — cycle past the current target, nearest first.
@@ -1211,7 +1217,7 @@ export class FlightScreen {
     const current = this.targetShip && !this.targetShip.dead ? this.targetShip : null;
     const idx = current ? ordered.findIndex((entry) => entry.ship === current) : -1;
     const next = ordered[(idx + 1) % ordered.length].ship;
-    this.applyShipTarget(next, `Targeted: ${next.name}. H to hail.`);
+    this.applyShipTarget(next, `Targeted: ${next.givenName}. H to hail.`);
   }
 
   // The targeting row's Enemy — the nearest ship whose government is at war
@@ -1237,7 +1243,7 @@ export class FlightScreen {
       this.setStatusText('No enemies in this system.');
       return;
     }
-    this.applyShipTarget(best, `Targeted enemy: ${best.name}.`);
+    this.applyShipTarget(best, `Targeted enemy: ${best.givenName}.`);
   }
 
   private distanceTo(ship: TrafficShip): number {
@@ -1276,7 +1282,7 @@ export class FlightScreen {
     }
     const line = FRIENDLY_HAILS[Math.floor(Math.random() * FRIENDLY_HAILS.length)];
     this.audio.play('normal');
-    this.setStatusMessage(`${this.targetShip.name}: "${line}"`);
+    this.setStatusMessage(`${this.targetShip.givenName}: "${line}"`);
   }
 
   private refreshShipTargetMarker(): void {
@@ -1326,7 +1332,7 @@ export class FlightScreen {
     img.addEventListener('click', () => {
       this.targetShip = ship;
       this.audio.play('soft');
-      this.setStatusMessage(`Targeted: ${ship.name}. H to hail.`);
+      this.setStatusMessage(`Targeted: ${ship.givenName}. H to hail.`);
       this.refreshShipTargetMarker();
     });
     img.addEventListener('load', () => {
@@ -1724,7 +1730,7 @@ export class FlightScreen {
             }
             // The reference posts no message for an NPC kill; this status line
             // is the milestone's feedback, not a reference string.
-            this.setStatusMessage(`${entry.ship.name} destroyed.`);
+            this.setStatusMessage(`${entry.ship.givenName} destroyed.`);
           }
           const mass = entry?.ship.physics.mass ?? 200;
           const strength = Math.max(0.6, Math.min(2, mass / 200));

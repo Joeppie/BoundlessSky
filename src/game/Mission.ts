@@ -107,8 +107,13 @@ export class Mission {
   // The on-complete conversation, same two forms.
   onCompleteConversation: string | null = null;
   onCompleteConversationNode: DataNode | null = null;
-  // The on-visit dialog: inline text, or a phrase name the game has no phrase
-  // loader for (docs/LIMITS.md) — the phrase form is carried, never shown.
+  // The on-visit dialog, in the reference's two DialogSettings line forms
+  // (DialogSettings.cpp:132-136 — text or phrase): inline text, or the name
+  // of a phrase. The phrase form is rendered through the registry when the
+  // mission is visited (PlayerInfo.checkLanded fires the visit event; the
+  // app layer resolves the phrase name and shows it — a name the loaded
+  // phrase files do not define is warned there, not here: the parse only
+  // carries the key).
   onVisitText: string | null = null;
   onVisitPhrase: string | null = null;
   // The actions each trigger runs.
@@ -435,8 +440,9 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       for (const grand of child.children) {
         if (grand.tokenOr(0) !== 'dialog') continue;
         if (grand.tokenOr(1) === 'phrase' && grand.getSize() >= 3) {
+          // The phrase form (MissionAction.cpp:92-93 dialog): carried by
+          // name; the display path resolves it through the phrase registry.
           mission.onVisitPhrase = grand.token(2);
-          onWarn?.(`mission "${mission.name}": on-visit dialog phrase "${mission.onVisitPhrase}" has no phrase loader — not shown`);
         } else if (grand.getSize() >= 2) {
           mission.onVisitText = grand.tokens.slice(1).join('\n\t');
         }
