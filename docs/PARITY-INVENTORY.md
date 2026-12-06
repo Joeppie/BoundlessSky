@@ -1228,6 +1228,16 @@ NPC model before; one shared memoized politics so mission reputation writes
 reach the traffic side; the reputation save round-trip per the reference's
 "reputation with" block; the NPC.ts block-form personalities parse; 8
 tests).
+UI/feel wave CLOSED 2026-12-06 (the owner's tested-build feedback batch: a
+cleaner game HUD; the star-chart mini-map (MiniMap.cpp) and ship radar
+(Radar.cpp — the reference does have a radar; the owner asked for "both")
+ported faithfully; thruster flames at the parsed engine points (Ship.cpp:
+547-586 — all 500 hulls declare engines, the "Scout has none" premise was
+wrong); planet labels at font 18/14 + ring/leader/fade (PlanetLabel.cpp);
+DrawPointer triangle map markers (MapPanel.cpp:204-211); plus the
+owner-requested additions beyond parity — the fleet-cargo screen, the
+mission-completion toast, and mission destination lines with a view-on-map
+jump). 53 tests.
 
 **Human-audit dynamic gameplay (no test can capture it beyond the
 mechanics):** escort-following and timid-AI feel; formation choreography

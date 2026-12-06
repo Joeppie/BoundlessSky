@@ -155,12 +155,19 @@ orbital positions, animated asteroids.
   (Milestone 4). Every named planet with a loadable spec is landable here.
 - **No cloaking** — the reference has cloaking (cloak speed / disruption); the
   milestone does not.
-- **No full map model** — the flight view renders the system's real contents:
+- **Flight-view map overlays** — the flight view renders the system's real contents:
   the stars, all named and unnamed planets (with their SetDate positions),
   the moons (scenery), the belt ring, the animated regular asteroids and
   minables, a static decorative starfield, the target ring, the camera
-  centered on the ship, and the ship. The reference's full map (star/system
-  map, radar, minimap, routes, side panel) is not modeled.
+  centered on the ship, and the ship — plus two reference HUD overlays
+  (closed 2026-12-06): a translucent star-chart **mini-map** (MiniMap.cpp —
+  system rings/names, jump links, mission pointers with the deadline blink,
+  the jump-target arrow; gated like Preferences::MinimapDisplay, default
+  'always' here since this build has no preferences screen) and a ship
+  **radar** (Radar.cpp — the camera-relative north-up proximity plot, the
+  RadarType ladder and the data's radar colors, interfaces.txt:1281-1288/
+  :139-149). The reference's remaining map surfaces — routes beyond the jump
+  target and the side panel — are still not modeled.
 - **The system's traffic is the fleet port's ships** — fleet events and raiding
   parties (see "In-system fleets"), plus the performance harness's test swarms
   (docs/PERF.md). The reference's per-planet traffic streams and its hazards
@@ -245,8 +252,10 @@ orbital positions, animated asteroids.
 
 ## Player Info / Ship Info
 
-- **Untracked stats are footnoted, never invented** — cargo is not tracked, combat/
-  fleet ratings do not exist. The Ship Info tab shows the reference's stat table
+- **Untracked stats are footnoted, never invented** — cargo and the combat/fleet
+  rating once stood here as untracked; both now have surfaces (the fleet-cargo
+  screen — CargoScreen.ts, an owner-requested addition 2026-12-06; the combat
+  rating — wave 2). The Ship Info tab shows the reference's stat table
   (model, cost, shields, hull, mass, movement, free capacities, energy/heat) computed
   from the real ship and its installed outfits (`src/game/ShipInfo.ts`), with the
   reference's inertia reduction and acceleration/turn multipliers applied to the
@@ -387,7 +396,10 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   absent" above): every owned ship contributes its cargo space and its bunks
   minus its required crew.
 - **The star map carries the mission pointers** — one per accepted mission at
-  its destination system, colored by satisfiability (the reference's
+  its destination system, drawn as the reference's DrawPointer triangles (a
+  black backing triangle with the colored pointer on it, tip toward the
+  system center, MapPanel.cpp:204-211 — the bigger satisfied variant included)
+  rather than plain dots, colored by satisfiability (the reference's
   "active mission" / "blocked mission" colors, interfaces.txt:94-96,
   MapPanel.cpp:1713-1760), angled 30° per mission on the same system and
   labeled with the mission's name. The waypoint-color kinds are present
@@ -405,9 +417,14 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
 - **The mission panel is a list, not the map** — the reference's MissionPanel
   draws the lists over the star map with destination rings and pointers
   (DrawMissionSystem); this app's `MissionScreen` is its own screen and
-  carries the destination as a text route line and what the mission carries
-  (the reservation in the hold), while the star map itself draws the
-  destination pointers (above). The reference's "Missions available here:"
+  carries each entry's destination line and what the mission carries (the
+  reservation in the hold), with a "view on map" action (the `m` key) that
+  opens the star map focused on the destination system, while the star map
+  itself draws the destination pointers (above). Completing a mission surfaces
+  a one-line toast (the mission + the payment) — an owner-requested addition:
+  the reference completes jobs silently (RemoveMission just runs the actions,
+  PlayerInfo.cpp:2857), so story missions keep their on-complete conversation
+  and jobs get the payment line. The reference's "Missions available here:"
   jobs list is implemented (MissionPanel.cpp:294-299): the planet-menu
   "Job Board" button and its `j` key gate on the planet's job-board service
   (PlanetPanel.cpp:317, :218-219 — planet `services` are parsed now), the
@@ -599,12 +616,16 @@ The same honesty rules are in the code, next to the code:
   (no served weapon carries an "arc", so every served turret is
   omnidirectional), the opportunistic sweep (AI.cpp:3905-3925) is not
   ported, and one aim target per ship — no player-side mining-target arm.
-- **Thruster flames are generic** (closed 2026-12-06, reduced): stern flame
-  on forward thrust, bow flame on reverse, side puffs on turn, scaled by
-  the reference's ThrustHeldFrames/FlareCurve math (Ship.cpp:99/:5882-5886,
-  :159-163) — but at generic per-kind positions, because our hull sprites
-  carry no engine points (the ship files' `engine`/`leak` lines are not
-  parsed; DrawFlareSprites draws at per-ship engine points).
+- **Thruster flames draw at engine points** (closed 2026-12-06): the ship
+  files' `engine`/`reverse engine`/`steering engine` lines are parsed (Ship.cpp:
+  547-586, with the base-hull inheritance :951-953) and the flares draw at
+  those points (DrawFlareSprites :173-195/:2206-2220) — stern flame on forward
+  thrust, bow flame on reverse, steering puffs on turn, scaled by the
+  reference's ThrustHeldFrames/FlareCurve math (Ship.cpp:99/:5882-5886,
+  :159-163). All 500 served hulls declare at least one engine line (measured),
+  so the per-kind generic fallback is purely defensive — the reference draws
+  nothing for a kind with no declared engines (Ship.cpp:2206-2220), a
+  documented deviation kept for the owner's feel requirement.
 - **Traffic fights with a labeled port of the reference's attack AI.** Hostile
   traffic (src/game/TrafficCombat.ts) gathers enemies within 1.5× its weapons'
   range (AI.cpp:4204-4210), steers by AI::MoveToAttack (AI.cpp:3014-3044), and

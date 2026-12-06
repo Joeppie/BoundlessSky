@@ -220,7 +220,7 @@ it changes the game's behavior:
 | The hyperspace arrival targets the chosen planet (else the system center), exiting 11000 units out | The reference falls back to the first planet with a spaceport; services are not modeled. | Recorded — docs/LIMITS.md |
 | Regular asteroid fields are placed in a centered square, not the reference's wrapped, tiled field | The ship flies in a bounded region; the same scatter reads. Counts, sprites, energies, placement math and per-step dynamics are the reference's. | Recorded — docs/LIMITS.md + src/game/SystemScene.ts |
 | The in-game date advances +1 day on system entry; daily events/economy do not run | Events/economy are Milestone 4. | Recorded — docs/LIMITS.md |
-| No NPC ships, combat, radar, minimap or side panel in the flight view | The reference simulates the whole system; the milestone simulates the player's ship + the asteroid field. These are Milestones 2–4 items in docs/SCAFFOLD.md. | Recorded — docs/LIMITS.md |
+| Side panel only — NPC ships, combat, the radar and the mini-map are all in the flight view now | The reference simulates the whole system; this build simulates traffic (ships + combat via the fleet/traffic port) and carries the ship radar + star-chart mini-map (closed 2026-12-06). The side panel is still absent. | Updated — docs/LIMITS.md |
 | No AUTOSTEER command | The reference's auto-turn-toward-target command; not yet wired. | Recorded — docs/LIMITS.md |
 
 ## 11. Decision log
