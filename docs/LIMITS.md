@@ -195,11 +195,19 @@ orbital positions, animated asteroids.
 
 - **Fleets arrive on the reference's schedule, not on demand.** A system's sky
   comes from its own `fleet` events in map systems.txt: five seconds' worth
-  placed on entry, then one roll per second per event by its period. Quiet
-  backwater systems (the reference's Rutilicus included) carry few or slow
-  events, so their sky is sparse between arrivals — that is the reference's
-  behavior, not a stub. Busy ports fill because their events are many and
-  short-period.
+  placed on entry, then one roll per STEP per event at 1/period
+  (Engine::SpawnFleets, Engine.cpp:1871/:2057 — 60 rolls per second), with
+  the reference's anti-mob cap: a fleet stops arriving while in-system
+  allies already outnumber its government's enemies 2:1 during a battle
+  (Engine.cpp:2062-2068, strengths per AI::UpdateStrengths AI.cpp:5195-
+  5227). The map carries 3213 fleet events across 591 systems (periods
+  100-90000), and the starter system is busy, not a backwater: Rutilicus
+  carries four events (Small Southern Merchants 600 / Large Southern
+  Merchants 2000 / Small Militia 6000 / Human Miners 3000) — a caravan
+  every ~6 seconds. (An earlier version of this bullet claimed Rutilicus
+  was sparse and the rolls ran per second; both were wrong — the roll was
+  bucketed per second, making every fleet 60× too sparse. Fixed
+  2026-12-06.)
 - **Raiding parties exist, but only part of the reference's arithmetic.**
   Their entry (Engine.cpp:1582-1595) is ported: each raid fleet of the system
   (its own `raid` lines, else its government's) rolls ten times per system
