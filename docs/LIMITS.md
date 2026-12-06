@@ -207,11 +207,14 @@ orbital positions, animated asteroids.
   reference's display fallback). The reference's formation flying and the
   fleet definitions' `cargo` loads are absent.
 - **The mining hold is ours.** Miner hulls (those whose default outfits carry
-  mining equipment) hold at a minable asteroid; the reference's harvesting
-  AI (AI.cpp:3366-3420 DoHarvesting) is not ported — traffic miners produce
-  nothing, and only the player's flagship collects flotsam (closed
-  2026-12-06: the player-side harvest chain is complete; the traffic side is
-  the documented partial, docs/PARITY-INVENTORY.md #1).
+  mining equipment) hold at a minable asteroid; the player-side harvest chain
+  is complete (mining laser -> depletion -> payload drops -> flotsam ->
+  pickup -> hold), and traffic harvesting landed 2026-12-06 (the wave-2 port
+  of AI.cpp:3366-3420 DoHarvesting — the mining gates, the chase, the
+  collection bounds, the harvested-record). Partial by design: the
+  hold-end loop is the expressible half — the reference's traffic sell flow
+  (Ship.cpp:5427-5456) has no counterpart, and the random-walk belt search
+  and catchability gate are documented reductions.
 - **A stuck ship expires.** The reference's ships leave by landing or
   jumping, never by expiring; a 240-second age cap catches a ship that gets
   stuck in the geometry.
@@ -570,12 +573,18 @@ The same honesty rules are in the code, next to the code:
 - **Traffic fights with a labeled port of the reference's attack AI.** Hostile
   traffic (src/game/TrafficCombat.ts) gathers enemies within 1.5× its weapons'
   range (AI.cpp:4204-4210), steers by AI::MoveToAttack (AI.cpp:3014-3044), and
-  fires when a mount is ready inside the aim gate. Deviations: the lead point
+  fires when a mount is ready inside the aim gate. Ships disable instead of
+  dying outright (closed 2026-12-06 — wave 2): hull < minimumHull disables
+  (Ship.cpp:2914-2921, :4660-4677), the disabled ship drifts and cannot act
+  (Ship.cpp:5547-5548) until finished off (hull < 0 destroys,
+  Entity.cpp:237-240); a player-originated disable writes the combat rating
+  (PlayerInfo.cpp:2891-2901, capped at 2e9). Deviations: the lead point
   is one intercept estimate, not the reference's iterative TargetAim solve;
   targets re-pick every 30 steps; no artillery stand-off (the ShipAICache
-  min-safe-distance is not parsed); traffic shields do not regenerate; and
-  because our firing model fires along the facing, the gate is an aim-error
-  cone rather than the reference's aimed projectiles.
+  min-safe-distance is not parsed); traffic shields do not regenerate; the
+  never-disabled ship key is not parsed (story hulls outside ordinary
+  traffic); and because our firing model fires along the facing, the gate
+  is an aim-error cone rather than the reference's aimed projectiles.
 - **Distant fire is silent.** Traffic fire sounds gate on a distance from the
   player (TRAFFIC_FIRE_SOUND_RADIUS); the reference attenuates by distance,
   and a swarm at full volume would be a wall of noise and audio buffers.

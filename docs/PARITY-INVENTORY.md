@@ -99,11 +99,14 @@ outfits (harvesting.txt:112/:178), not commodities, and MissionAction.cpp:
 255-292 resolves positive counts as flagship-installed + pooled cargo, zero/
 negative across every ship; all 28 data gates resolve. Save/load carries
 commodities/cargoOutfits/costBasis/economy. The player-side harvest chain is
-complete end to end (mined silicon → hold → the [2.1] gates pass). Documented
-partials (Harvest.ts:34-48): traffic harvesting (AI.cpp:3366-3420 DoHarvesting)
-not modeled — traffic miners keep their visual hold and produce nothing;
+complete end to end (mined silicon → hold → the [2.1] gates pass). Traffic
+harvesting landed 2026-12-06 (wave 2 — the DoHarvesting loop: gates, chase,
+collection bounds, the harvested-record; partial by design — the hold-end
+loop is the expressible half, the traffic sell flow has no counterpart).
+Remaining partials (Harvest.ts:34-48):
 same-frame destruction vs the reference's next-step; flotsam boxes start at
-rest; the circular pickup bound instead of a swept mask; no harvested-record.
+rest; the circular pickup bound instead of a swept mask (all three pinned by
+ReductionPins.test.ts — accepted reductions).
 60 new tests (Erf/CommoditiesData/Economy/Harvest/Random + Cargo/SaveLoad
 extensions); Silicon/Lead gate tests re-pointed at player.cargo; 695 total
 green.
@@ -1132,19 +1135,18 @@ Engine.cpp:1835-1837); escort re-place vs the jump-gated routing
 app-layer reductions headless-testable.
 
 **Reported — unimplemented parity (deterministic once built; each is a
-scope decision, not a verification gap):** traffic harvesting
-(AI.cpp:3366-3420 — traffic miners produce nothing; M); NPC fleet
+scope decision, not a verification gap):** NPC fleet
 instantiation + on-trigger actions at scale (held/warn today; M); the
 personality catalog beyond intro scale (L, partially human-audit); in-flight
 offer locations (entering/transition parse into the default location; M);
 shipyard/outfitter offer surfaces (S-M); live-outfit recompute for ship
-attributes (S); the WRITE sides of
-combat-rating/event:/language:/reputation: (reads work through plain
-entries — writes need disable events, campaign events, or the reputation
-model; mixed); harvested-record; bay propagation. The chassis-depreciation
+attributes (S); the event:/language:/reputation: WRITE sides (reads work
+through plain entries — writes need campaign events or the reputation
+model; mixed); bay propagation. The chassis-depreciation
 record and the negative stock state were RE-MEASURED 2026-12-06 and stay
 absent by decision (no observable reader in this build — documented in
-code, no dead code).
+code, no dead code). CLOSED since the audit: traffic harvesting + the
+harvested-record + the combat-rating write (wave 2).
 
 **Parity-completion run (owner: "implement the unimplemented parity,
 please") — wave status, 2026-12-06:** wave 1 CLOSED — whole-tree phrase
@@ -1158,10 +1160,22 @@ fleet cargo (per-ship holds, accept placement, the takeoff distribution +
 abort messages PlayerInfo.cpp:2001-2100, the Ship::Mass() cargo term, the
 extended move flows, ship-hold save/load; commodities/spare outfits stay
 fleet-level — the overflow's sell/store branches inert, cited). Wave 2
-queued: traffic harvesting + harvest record + the traffic-combat disable
-state (which unlocks the combat-rating write). Wave 3: NPC fleets/on-
-trigger ‖ in-flight + panel offer surfaces. Wave 4: personality catalog ‖
-live-outfit recompute + reputation wiring. Blocked by absent mechanics,
+CLOSED 2026-12-06 — the traffic-combat disable state (the minimumHull
+boundary Ship.cpp:4660-4677, drift/cannot-act, finish-off; the NPC disable
+objectives and the hostile-disabled hail pool go live), the combat-rating
+write (PlayerInfo.cpp:2891-2901, capped) and traffic harvesting (the
+DoHarvesting loop — partial by design: the hold-end loop, no sell flow);
+26 tests, the never-disabled key + minableDamage default documented as
+divergences needing out-of-scope files. The owner then tested the build and
+reported five flight-control defects + a turret-firing request — the
+defect package (takeoff grace + the click-again speed gate; smart
+deceleration on the reverse key per AI::Stop with the reverse thrusters
+preferred when faster; mouse-hold turn-only + tap-vs-hold + two-finger
+thrust + asteroid clicks + double-click-to-land; thruster flames per
+DrawFlareSprites; turret swivel per AI.cpp AimTurrets) is inserted before
+wave 3. Wave 3: NPC fleets/on-trigger ‖ in-flight + panel offer surfaces.
+Wave 4: personality catalog ‖ live-outfit recompute + reputation wiring.
+Blocked by absent mechanics,
 documented not faked: `event:` writes (campaign events, Milestone 4),
 boarding offers (no ship-boarding), bay propagation (no fighters/bays in
 the flight view).
