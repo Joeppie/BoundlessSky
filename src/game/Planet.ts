@@ -114,3 +114,15 @@ function loadDescription(node: DataNode, conditions: ConditionsStore, onWarn?: (
   // Unconditional — an empty AND set matches everything, like the reference.
   return { text, conditions: new ConditionSet(conditions) };
 }
+
+// Whether the planet has a permanent outfitter — the reference's Planet::
+// HasOutfitter (Planet.cpp:599-602): the outfit sales list non-empty AND the
+// "access outfitter" condition set passing. No planet in the data tree sets
+// an access condition at the pin (the reference's toAccessOutfitter loads
+// from "to access outfitter", Planet.cpp:335-343), so the reduction is the
+// list test alone. The shipyard's "Sell Hull" gates on it: without an
+// outfitter the stored outfits could never be retrieved, so the reference
+// downgrades the move to a plain sale (ShipyardPanel.cpp:412-417).
+export function planetHasOutfitter(planet: Planet): boolean {
+  return planet.outfitters.length > 0;
+}

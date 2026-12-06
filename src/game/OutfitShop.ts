@@ -2,10 +2,11 @@
 // CanMoveOutfit (OutfitterPanel.cpp:363-714) at this milestone's scope:
 // buy = buy-and-install onto the selected ship (Shop → Ship, the 'b' button),
 // sell = sell one installed outfit back to the shop (Ship → Shop, the 's'
-// button). The reference also moves outfits through cargo and planetary
-// storage (the Cargo/Storage buttons); there is no storage in this milestone,
-// so an outfit leaves a ship only by being sold — uninstall-to-storage lands
-// with the cargo model (Milestone 3+).
+// button), uninstall = move one to the planet's storage (Ship → Storage, the
+// 'u' button), install = move one from the planet's storage onto the ship
+// (Storage → Ship, the 'i' button). The reference also moves outfits through
+// fleet cargo (the Cargo location); no fleet hold exists in this build
+// (docs/LIMITS.md), so storage is the only off-ship destination.
 //
 // The messages are the reference's, verbatim. Selling needs no shop stock —
 // "Can sell anything to the shop that can be removed from elsewhere." (the
@@ -150,13 +151,17 @@ export function checkCanBuyAndInstall(
   return { ok: false, errors };
 }
 
-// The sell check (the reference's CanMoveOutfit Ship → Shop + ShipCanRemove):
-// the ship must have the outfit installed, and removing one must not drop any
-// attribute below its lower bound.
+// The sell/uninstall check (the reference's CanMoveOutfit Ship → Shop/Storage
+// + ShipCanRemove): the ship must have the outfit installed, and removing one
+// must not drop any attribute below its lower bound. `actionName` is the
+// reference's verb in the refusal messages ("sell" / "uninstall",
+// OutfitterPanel.cpp:464, 481-486); the bound check itself (Outfit::CanAdd,
+// Outfit.cpp:659-687) is verb-independent.
 export function checkCanSell(
   ship: Ship,
   installed: InstalledOutfit[],
   outfit: Outfit,
+  actionName = 'sell',
 ): OutfitCheck {
   const count = installed
     .filter(i => i.outfit.name === outfit.name)
@@ -164,7 +169,7 @@ export function checkCanSell(
   if (count === 0) {
     // The reference's plural default: the name + "s" (Outfit::Load —
     // "If no plural name has been defined, append an 's' to the name").
-    return { ok: false, errors: [`You don't have any ${outfit.name}s to sell.`] };
+    return { ok: false, errors: [`You don't have any ${outfit.name}s to ${actionName}.`] };
   }
 
   const aggregated = aggregateShipAttributes(ship, installed);
@@ -194,6 +199,21 @@ export function checkCanSell(
   if (details.length === 0)
     details.push('the outfit cannot be removed from this ship');
 
-  const errors = [`You cannot sell this from your ship, because:\n${details.map(d => `- ${d}`).join('\n')}`];
+  const errors = [`You cannot ${actionName} this from your ship, because:\n${details.map(d => `- ${d}`).join('\n')}`];
   return { ok: false, errors };
+}
+
+// The install-from-storage check (the reference's CanMoveOutfit Storage →
+// Ship, OutfitterPanel.cpp:545-553 + 564-676): the storage source check is
+// the caller's (the hold's Get — "You don't have any Xs in storage to
+// install."), and the destination is the same Ship install check as the buy
+// — with no money: the reference's money check lives in the Shop source case
+// (:511-530), and an outfit already owned moves for free.
+export function checkCanInstall(
+  ship: Ship,
+  installed: InstalledOutfit[],
+  outfit: Outfit,
+  credits: number,
+): OutfitCheck {
+  return checkCanBuyAndInstall(ship, installed, outfit, 0, credits);
 }

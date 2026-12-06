@@ -11,6 +11,14 @@
 // The reference has no guard against selling the flagship or the last ship —
 // neither do we; the confirmation dialog is the guard against misclicks.
 //
+// Sell Hull, the reference's third button (ShipyardPanel.cpp:203, keys
+// 'r'/'u' → Sell(storeOutfits = true), :305-328): the hull alone sells and
+// the ship's outfits move to the planet's storage (PlayerInfo::SellShip's
+// storeOutfits branch, PlayerInfo.cpp:1396-1402). The reference gates it on
+// the planet having an outfitter — without one the outfits could not be
+// retrieved, so the move downgrades to the plain sale with a warning
+// (ShipyardPanel.cpp:412-417); planetHasOutfitter carries the gate.
+//
 // License gating is the reference's (ShipyardPanel::CanDoBuyButton:333-372,
 // BuyShip:474-483 over ShopPanel::LicenseCost:738-761): a ship whose licenses
 // cannot be obtained here is refused with the reference's message verbatim;
@@ -24,9 +32,8 @@
 // UI has no dialog for it, so the screen opens on a labeled status line
 // instead (docs/LIMITS.md).
 //
-// Milestone-scoped: no quantity stepper, no "Sell Hull" (the reference stores
-// a sold ship's outfits in planetary storage; there is no storage here, so a
-// sold ship always sells with its outfits — the reference's plain "Sell").
+// Milestone-scoped: no quantity stepper (the shipyard's buy moves one ship;
+// the reference's quantity dropdown applies to the ship lists too).
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -34,6 +41,7 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Ship } from '../game/Ship';
 import type { Outfit } from '../game/Outfit';
 import type { Planet } from '../game/Planet';
+import { planetHasOutfitter } from '../game/Planet';
 import type { Shipyard } from '../data/ShipyardData';
 import {
   licenseCost,
@@ -94,6 +102,9 @@ export class ShipyardScreen {
   private sellSelected = 0;
   private naming = false;
   private confirmingSell = false;
+  // The confirmation is for the hull-only sale (the reference's Sell Hull):
+  // the outfits move to planetary storage instead of selling with the hull.
+  private sellHull = false;
   private confirmed = false;
   private destroyed = false;
   private nameInputValue = '';
@@ -114,6 +125,7 @@ export class ShipyardScreen {
   private confirmPanel: HTMLElement;
   private confirmTextEl: HTMLElement;
   private buyButton: HTMLButtonElement;
+  private sellHullButton: HTMLButtonElement;
 
   constructor(options: ShipyardScreenOptions) {
     this.audio = options.audio;
@@ -255,6 +267,18 @@ export class ShipyardScreen {
     this.buyButton.textContent = 'Buy — Enter';
     this.buyButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.buyButton.addEventListener('click', () => this.primaryAction());
+    // The reference's "Sell Hull" button (ShipyardPanel.cpp:203): the hull
+    // alone sells, the outfits move to planetary storage. Shown in sell mode
+    // only (render); hidden in the services-closed state (renderDenied). Its
+    // own class — the e2e suites select .shipyard-buy and rely on it being
+    // unique — styled with the buy button (style.css).
+    this.sellHullButton = document.createElement('button');
+    this.sellHullButton.type = 'button';
+    this.sellHullButton.className = 'shipyard-sell-hull';
+    this.sellHullButton.innerHTML = '<span class="menu-key">U</span> Sell hull';
+    this.sellHullButton.style.display = 'none';
+    this.sellHullButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    this.sellHullButton.addEventListener('click', () => this.sellSelectedShip(true));
     const leaveButton = document.createElement('button');
     leaveButton.type = 'button';
     leaveButton.className = 'shipyard-leave';
@@ -264,7 +288,7 @@ export class ShipyardScreen {
     leaveButton.innerHTML = '<span class="menu-key">L</span> Leave';
     leaveButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     leaveButton.addEventListener('click', () => { this.audio.play('normal'); this.onLeave(); });
-    footer.append(this.buyButton, leaveButton);
+    footer.append(this.buyButton, this.sellHullButton, leaveButton);
 
     inner.append(header, this.modesEl, this.listEl, this.detailEl, this.namePanel, this.confirmPanel, footer);
     this.element.appendChild(inner);
@@ -293,6 +317,7 @@ export class ShipyardScreen {
     this.buyButton.textContent = 'Unavailable';
     this.buyButton.disabled = true;
     this.buyButton.classList.add('is-disabled');
+    this.sellHullButton.style.display = 'none';
     this.namePanel.style.display = 'none';
     this.confirmPanel.style.display = 'none';
   }
@@ -371,6 +396,7 @@ export class ShipyardScreen {
     this.mode = mode;
     this.naming = false;
     this.confirmingSell = false;
+    this.sellHull = false;
     this.nameInputValue = '';
     this.audio.play('soft');
     this.render();
@@ -439,11 +465,25 @@ export class ShipyardScreen {
     this.confirmPanel.style.display = this.confirmingSell ? '' : 'none';
     if (this.confirmingSell) {
       const owned = this.currentOwned();
-      this.confirmTextEl.textContent = owned
-        ? `Sell the ${owned.givenName} for ${this.player.shipSellValue(owned, this.catalog).toLocaleString('en-US')} credits?`
-        : '';
+      if (this.sellHull && owned && planetHasOutfitter(this.planet)) {
+        // The reference's Sell-Hull confirmation (ShipyardPanel::Sell:421-435,
+        // 463-466): the hull alone sells, the outfits go to storage.
+        this.confirmTextEl.textContent = `Sell the hull of the ${owned.givenName} for ${this.player.shipHullSellValue(owned).toLocaleString('en-US')} credits? Any outfits will be placed in storage.`;
+      } else if (this.sellHull && owned) {
+        // The reference's downgrade (ShipyardPanel.cpp:412-417): a planet
+        // without an outfitter cannot retain the stored outfits, so the hull
+        // move becomes the plain sale with the warning.
+        this.confirmTextEl.textContent = `WARNING: This planet has no Outfitter. There is no way to retain the outfits in storage.\nSell the ${owned.givenName} for ${this.player.shipSellValue(owned, this.catalog).toLocaleString('en-US')} credits?`;
+      } else {
+        this.confirmTextEl.textContent = owned
+          ? `Sell the ${owned.givenName} for ${this.player.shipSellValue(owned, this.catalog).toLocaleString('en-US')} credits?`
+          : '';
+      }
       requestAnimationFrame(() => this.confirmPanel.scrollIntoView({ block: 'nearest' }));
     }
+    // The Sell Hull button belongs to sell mode (the reference's third
+    // shipyard button, ShipyardPanel.cpp:203).
+    this.sellHullButton.style.display = this.mode === 'sell' ? '' : 'none';
   }
 
   // --- buy mode (unchanged flow) --------------------------------------------
@@ -546,6 +586,7 @@ export class ShipyardScreen {
       card.addEventListener('click', () => {
         this.sellSelected = i;
         this.confirmingSell = false;
+        this.sellHull = false;
         this.render();
       });
 
@@ -584,7 +625,15 @@ export class ShipyardScreen {
       shipLine.className = 'shipyard-detail-ship';
       const value = this.player.shipSellValue(owned, this.catalog!);
       shipLine.textContent = `Sale value: ${value.toLocaleString('en-US')} credits (hull + outfits)`;
-      this.detailEl.append(detailName, detailMeta, shipLine);
+      // The hull-only value (the reference's Sell Hull price, ShipyardPanel.cpp
+      // :459: FleetDepreciation().Value(toSell, day, chassisOnly)) and where
+      // its outfits would go.
+      const hullLine = document.createElement('div');
+      hullLine.className = 'shipyard-detail-ship';
+      hullLine.textContent = planetHasOutfitter(this.planet)
+        ? `Hull only: ${this.player.shipHullSellValue(owned).toLocaleString('en-US')} credits — outfits go to storage`
+        : `Hull only: ${this.player.shipHullSellValue(owned).toLocaleString('en-US')} credits — no outfitter here, outfits cannot be retained`;
+      this.detailEl.append(detailName, detailMeta, shipLine, hullLine);
     } else {
       const empty = document.createElement('div');
       empty.className = 'shipyard-detail-meta';
@@ -686,12 +735,15 @@ export class ShipyardScreen {
     this.render();
   }
 
-  // The sell button: open the reference's confirmation dialog.
-  private sellSelectedShip(): void {
+  // The sell buttons: open the reference's confirmation dialog. The hull
+  // button (storeHull) confirms the Sell-Hull move — the reference's
+  // ShipyardPanel::Sell(storeOutfits), ShipyardPanel.cpp:404-469.
+  private sellSelectedShip(storeHull = false): void {
     if (this.confirmingSell || !this.catalog) return;
     const owned = this.currentOwned();
     if (!owned) return;
     this.confirmingSell = true;
+    this.sellHull = storeHull;
     this.audio.play('soft');
     this.render();
   }
@@ -700,7 +752,13 @@ export class ShipyardScreen {
     if (this.destroyed || !this.catalog) return;
     const owned = this.currentOwned();
     if (!owned) { this.cancelSell(); return; }
-    const proceeds = this.player.sellShip(owned, this.catalog);
+    // The reference's Sell-Hull downgrade (ShipyardPanel.cpp:412-417): a
+    // planet without an outfitter cannot retain the stored outfits, so the
+    // hull move becomes the plain sale (the confirmation already says so).
+    const storeOutfits = this.sellHull && planetHasOutfitter(this.planet);
+    const proceeds = storeOutfits
+      ? this.player.sellShipHull(owned)
+      : this.player.sellShip(owned, this.catalog);
     if (proceeds === null) {
       // The ship is no longer in the fleet (it cannot happen without a fleet
       // change from elsewhere — the reference revalidates its selection the
@@ -710,6 +768,7 @@ export class ShipyardScreen {
     }
     this.audio.play('target');
     this.confirmingSell = false;
+    this.sellHull = false;
     this.onFleetChanged?.();
     // The reference's sale is silent and the panel stays open; the selection
     // moves to the first ship still in the system (ShipyardPanel::SellShip).
@@ -719,6 +778,7 @@ export class ShipyardScreen {
 
   private cancelSell(): void {
     this.confirmingSell = false;
+    this.sellHull = false;
     this.audio.play('soft');
     this.render();
   }
@@ -734,6 +794,7 @@ export class ShipyardScreen {
       if (count === 0) return;
       this.sellSelected = (this.sellSelected + delta + count) % count;
       this.confirmingSell = false;
+      this.sellHull = false;
     }
     this.audio.play('soft');
     this.render();
@@ -790,6 +851,13 @@ export class ShipyardScreen {
       this.setMode('sell');
       return true;
     }
+    // The reference's Sell-Hull keys ('r'/'u', ShipyardPanel.cpp:321-326):
+    // in sell mode they open the hull confirmation — the reference's
+    // dialog flow, as above.
+    if ((canonical === 'u' || canonical === 'r') && this.mode === 'sell') {
+      this.sellSelectedShip(true);
+      return true;
+    }
     if (event.key === 'Enter' || event.key === ' ') {
       if (!this.stock) return false;
       event.preventDefault();
@@ -819,6 +887,7 @@ export class ShipyardScreen {
     this.destroyed = true;
     this.naming = false;
     this.confirmingSell = false;
+    this.sellHull = false;
     this.element.classList.remove('is-visible');
   }
 }

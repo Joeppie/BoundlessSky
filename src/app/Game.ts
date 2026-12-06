@@ -249,8 +249,11 @@ export class Game {
       onMissions: () => this.openMissionScreen(),
       // Depart launches from the planet — the reference's TakeOff plays
       // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
-      // the space view.
+      // the space view. TakeOff also clears the buy-back stock
+      // (PlayerInfo.cpp:1895): outfits sold since landing are buyable back
+      // only while landed.
       onDepart: () => {
+        this.player.takeOff();
         this.audio.play('takeoff');
         this.showScreen(this.flightScreen());
       },

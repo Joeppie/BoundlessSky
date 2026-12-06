@@ -4,13 +4,17 @@
 // PlayerInfo::Load (endless-sky/source/PlayerInfo.cpp:5031, 303): the pilot
 // name, the date, the current system and planet, the travel plan, the
 // flagship (by fleet index), every owned ship with its outfits and the
-// purchase days the depreciation reads, the licenses and the primary
-// conditions, the missions, the logbook and the visited systems. This module
-// mirrors that substance in a versioned JSON blob under one localStorage key
-// — no file I/O, one slot (`boundless-sky:save`).
+// purchase days the depreciation reads, the planetary storage and the
+// buy-back stock, the licenses and the primary conditions, the missions, the
+// logbook and the visited systems. This module mirrors that substance in a
+// versioned JSON blob under one localStorage key — no file I/O, one slot
+// (`boundless-sky:save`).
 //
-// What the blob does NOT carry (nothing to carry yet — Milestone 3+): cargo,
-// planetary storage, the event machinery, reputations and the economy.
+// What the blob does NOT carry (nothing to carry yet — Milestone 3+): fleet
+// cargo (commodities), the event machinery, reputations and the economy.
+// Planetary storage and the buy-back stock DO persist — the reference saves
+// them too ("storage" and "stock" blocks, PlayerInfo.cpp:5135-5150,
+// :5179-5185).
 //
 // The ship models, the accepted missions and the start scenario are NOT
 // serialized — they are resolved back from the game data at load, the way the
@@ -28,6 +32,8 @@ import { Mortgage } from './Account.ts';
 import type { StartConditions } from './StartConditions.ts';
 import type { Ship } from './Ship.ts';
 import { parseShip } from './Ship.ts';
+import type { CargoHoldManifest } from './CargoHold.ts';
+import { CargoHold } from './CargoHold.ts';
 import { parseData } from '../data/DataParser.ts';
 import { fetchText } from '../data/fetchText.ts';
 
@@ -84,6 +90,19 @@ export interface SaveBlob {
   // the mission (Mission::Save). Optional: a blob without it loads the
   // missions deadline-free (as before this field).
   missionDeadlines?: Record<string, { day: number; month: number; year: number }>;
+  // Planetary storage — the reference's "storage" block: one "planet" entry
+  // per planet with a non-empty hold, each carrying a "cargo" manifest
+  // (PlayerInfo.cpp:5135-5150 save, :420-429 load). Planet name → the hold's
+  // manifest (outfit name → entries). Our CargoHold entries carry the
+  // acquisition day alongside the count — the reference stores name → count
+  // and keeps the days in its persistent depreciation record. Optional: a
+  // blob without it loads no storage (as before this field).
+  storage?: [string, CargoHoldManifest][];
+  // The buy-back stock — the reference's "stock" block: name → count
+  // (PlayerInfo.cpp:5179-5185 save, :446-451 load); the purchase days live
+  // in the reference's separate "stock depreciation" record. Our reduction
+  // stores one record day per unit alongside the count. Optional, as above.
+  stock?: [string, number[]][];
   visitedSystems: string[];
   seenSystems: string[];
   travelPlan: string[];
@@ -201,6 +220,16 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
       boughtDay: s.boughtDay,
       outfits: s.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
     })),
+    // Planetary storage — only the planets with a non-empty hold (the
+    // reference's Save skips empty holds, PlayerInfo.cpp:5138-5139).
+    storage: (() => {
+      const entries: [string, CargoHoldManifest][] = [];
+      for (const [planet, hold] of player.planetaryStorage) {
+        const manifest = hold.serialize();
+        if (manifest.length) entries.push([planet, manifest]);
+      }
+      return entries.length ? entries : undefined;
+    })(),
     conditions: [...conditionEntries(player.conditions)],
     logbook: player.logbook.map(e => [...e.paragraphs]),
     specialLogs: [...player.specialLogs].map(([category, entries]): [string, [string, string[]][]] => [
@@ -216,6 +245,15 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
         }
       }
       return Object.keys(deadlines).length ? deadlines : undefined;
+    })(),
+    // The buy-back stock — only the names holding units (the reference's
+    // Save writes a name only when its count is nonzero, PlayerInfo.cpp:
+    // 5187-5194).
+    stock: (() => {
+      const entries: [string, number[]][] = [];
+      for (const [name, days] of player.stock)
+        if (days.length) entries.push([name, [...days]]);
+      return entries.length ? entries : undefined;
     })(),
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
@@ -244,6 +282,11 @@ export function decodeSave(json: string): SaveBlob | null {
     if (!Array.isArray(blob.visitedSystems) || !Array.isArray(blob.seenSystems) || !Array.isArray(blob.travelPlan)) return null;
     if (blob.scene !== 'planet' && blob.scene !== 'space') return null;
     if (!blob.account || typeof blob.account.credits !== 'number') return null;
+    // The optional stores: a present-but-malformed field is rejected like any
+    // other shape error (absent fields load as empty, the missionDeadlines
+    // pattern).
+    if (blob.storage !== undefined && !Array.isArray(blob.storage)) return null;
+    if (blob.stock !== undefined && !Array.isArray(blob.stock)) return null;
     return blob;
   } catch {
     return null;
@@ -296,6 +339,16 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
 
   // "What you own" — the fleet (order preserved: ships[0] is the flagship).
   player.ships = resolved.ships;
+
+  // Planetary storage and the buy-back stock (the reference's Load reads
+  // "storage" and "stock", PlayerInfo.cpp:420-429, :446-451). A blob without
+  // the fields loads empty holds — clear() dropped them.
+  player.planetaryStorage = new Map();
+  for (const [planet, manifest] of blob.storage ?? [])
+    player.planetaryStorage.set(planet, CargoHold.deserialize(manifest));
+  player.stock = new Map();
+  for (const [name, days] of blob.stock ?? [])
+    if (days.length) player.stock.set(name, [...days].sort((a, b) => a - b));
 
   // The primary conditions, then the derived registrations — the same order
   // as new() (a primary write on a derived name fails silently, and

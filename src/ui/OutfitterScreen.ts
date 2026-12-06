@@ -5,11 +5,22 @@
 // "your ships" panel.
 //
 // Buy and sell work: Buy installs the selected outfit on the selected ship
-// for its full price (the reference's 'b' — Shop → Ship); Sell removes one
-// installed outfit and pays its depreciated value (the reference's 's' —
-// Ship → Shop; "Can sell anything to the shop that can be removed from
-// elsewhere", so selling needs no stock). The install/sell checks are the
-// reference's (src/game/OutfitShop.ts), messages included.
+// for its buy-back price (the reference's 'b' — Shop → Ship; an outfit in the
+// buy-back stock prices at the day it was sold here, general stock at full
+// price); Sell removes one installed outfit and pays its depreciated value
+// (the reference's 's' — Ship → Shop; "Can sell anything to the shop that can
+// be removed from elsewhere", so selling needs no stock). The install/sell
+// checks are the reference's (src/game/OutfitShop.ts), messages included.
+//
+// The storage moves: Uninstall moves one installed outfit to the planet's
+// storage without a sale (the reference's 'u' — Ship → Storage; the reference
+// tries fleet cargo first and overflows into storage, but no fleet hold
+// exists in this build, docs/LIMITS.md); Install moves one back from storage
+// (the reference's 'i' — Storage → Ship); 's' sells from storage before the
+// ship, the reference's key order (OutfitterPanel::HandleShortcuts). The
+// quantity stepper is the reference's dropdown (ShopPanel.cpp:103-120:
+// 1/10/100/1000) — every move applies up to the quantity, per the reference's
+// howManyPer loops (OutfitterPanel.cpp:730-980).
 //
 // License gating is the reference's (CanMoveOutfit Shop → Ship,
 // OutfitterPanel.cpp:512-531, over ShopPanel::LicenseCost:738-761): the
@@ -24,9 +35,9 @@
 // UI has no dialog for it, so the screen opens on a labeled status line
 // instead (docs/LIMITS.md).
 //
-// Not modeled (Milestone 3+): cargo and planetary storage — the reference's
-// Cargo/Storage/Uninstall/Install moves. Without storage an outfit leaves a
-// ship only by being sold; there is no uninstall-without-a-sale.
+// Not modeled (Milestone 3+): fleet cargo — the reference's Cargo location
+// (the 'c' button, cargo overflow on takeoff). Planetary storage works; the
+// Cargo/Storage cross-moves ('c', 'r') have no cargo half to move between.
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -36,8 +47,9 @@ import type { Outfit } from '../game/Outfit';
 import type { Planet } from '../game/Planet';
 import type { OwnedShip } from '../game/PlayerInfo';
 import { resolveOwnedOutfits, type InstalledOutfit } from '../game/ShipInfo';
-import { checkCanBuyAndInstall, checkCanSell, creditString } from '../game/OutfitShop';
+import { checkCanBuyAndInstall, checkCanInstall, checkCanSell, creditString } from '../game/OutfitShop';
 import { licenseCost, OUTFIT_LICENSE_REFUSAL, outfitLicenseMoneyMessage } from '../game/Licenses';
+import { sellValue } from '../game/Depreciation';
 import { contentUrl } from '../util/content';
 
 export interface OutfitterScreenOptions {
@@ -82,6 +94,13 @@ export class OutfitterScreen {
   // ship's installed list (null: the grid selection).
   private selectedShipIndex = 0;
   private selectedInstalledName: string | null = null;
+  // The outfit selected from the current planet's storage list (null: not a
+  // storage selection). Mutually exclusive with the installed selection.
+  private selectedStorageName: string | null = null;
+  // The move quantity (the reference's selectedQuantity dropdown,
+  // ShopPanel.cpp:103-120 — options 1/10/100/1000): every move applies up to
+  // this many outfits, the reference's howManyPer (OutfitterPanel.cpp:730-731).
+  private quantity = 1;
   // A transaction's message (the reference shows the reason as a dialog when
   // a key presses an inactive button; here it is inline, verbatim). Cleared
   // on the next selection or transaction.
@@ -185,7 +204,7 @@ export class OutfitterScreen {
   private flatList(): Outfit[] {
     if (!this.stock) return [];
     const outfits: Outfit[] = [];
-    for (const list of this.stock.values()) outfits.push(...list);
+    for (const [, list] of this.gridSections()) outfits.push(...list);
     return outfits;
   }
 
@@ -212,8 +231,37 @@ export class OutfitterScreen {
     return resolveOwnedOutfits(ship.outfits, ship.model.name, this.catalog, (m) => console.warn(m));
   }
 
+  // The current planet's storage entries, resolved against the catalog and
+  // merged by name (the reference's Storage() hold listings,
+  // OutfitterPanel.cpp:170-175, 258-259).
+  private storedOutfits(): { outfit: Outfit; count: number }[] {
+    if (!this.catalog) return [];
+    const merged = new Map<string, { outfit: Outfit; count: number }>();
+    for (const [name, entries] of this.player.storage().serialize()) {
+      const outfit = this.catalog.get(name);
+      if (!outfit) {
+        console.warn(`outfitter: storage outfit "${name}" not in the catalog — skipped`);
+        continue;
+      }
+      merged.set(name, { outfit, count: entries.reduce((sum, e) => sum + e.count, 0) });
+    }
+    return [...merged.values()];
+  }
+
+  // The refund one stored outfit sells for — the newest unit first (the
+  // reference's Storage → Shop sale prices with the fleet record walking
+  // newest-first, OutfitterPanel.cpp:946-953 + Depreciation.cpp:320-357; our
+  // storage entries carry the days). Null when the storage holds none.
+  private storageSellRefund(outfit: Outfit): number | null {
+    const hold = this.player.storage();
+    if (hold.get(outfit.name) <= 0) return null;
+    const entries = hold.serialize().find(([name]) => name === outfit.name)?.[1] ?? [];
+    const newest = entries.reduce((max, e) => Math.max(max, e.boughtDay), -Infinity);
+    return sellValue(outfit.cost, newest, this.player.today());
+  }
+
   // The outfit the detail pane shows: the installed-list selection when set,
-  // else the grid selection.
+  // else the storage-list selection, else the grid selection.
   private currentOutfit(): Outfit | null {
     if (this.selectedInstalledName) {
       const installed = this.installedOnSelectedShip();
@@ -221,6 +269,12 @@ export class OutfitterScreen {
       if (found) return found.outfit;
       // The selection fell through (the ship changed or the outfit sold out).
       this.selectedInstalledName = null;
+    }
+    if (this.selectedStorageName) {
+      const stored = this.storedOutfits().find(s => s.outfit.name === this.selectedStorageName);
+      if (stored) return stored.outfit;
+      // The selection fell through (the outfit was installed or sold).
+      this.selectedStorageName = null;
     }
     return this.selectedOutfit();
   }
@@ -281,10 +335,41 @@ export class OutfitterScreen {
     this.renderShipsColumn();
   }
 
+  // The grid's categories: the planet's stock, then the buy-back stock the
+  // planet does not carry — the reference's list shows those too (HasItem's
+  // showForSale && Stock > 0, OutfitterPanel.cpp:163-164: an outfit you sold
+  // here stays listed so you can buy it back).
+  private gridSections(): [string, Outfit[]][] {
+    const sections: [string, Outfit[]][] = [...this.stock!].map(([category, list]) => [category, [...list]]);
+    if (!this.catalog) return sections;
+    const inPlanetStock = new Set<string>();
+    for (const list of this.stock!.values())
+      for (const outfit of list) inPlanetStock.add(outfit.name);
+    const extra = new Map<string, Outfit[]>();
+    for (const name of this.player.stock.keys()) {
+      if (inPlanetStock.has(name)) continue;
+      const outfit = this.catalog.get(name);
+      if (!outfit) continue;
+      const category = outfit.category || 'Other';
+      if (!extra.has(category)) extra.set(category, []);
+      extra.get(category)!.push(outfit);
+    }
+    for (const [category, outfits] of extra) {
+      const existing = sections.find(([c]) => c === category);
+      if (existing) existing[1].push(...outfits);
+      else sections.push([category, outfits]);
+    }
+    return sections;
+  }
+
   // Left: the category-organized stock grid.
   private renderGrid(): void {
     this.listEl.innerHTML = '';
-    for (const [category, outfits] of this.stock!) {
+    const inPlanetStock = new Set<string>();
+    for (const list of this.stock!.values())
+      for (const outfit of list) inPlanetStock.add(outfit.name);
+    const ship = this.selectedShip();
+    for (const [category, outfits] of this.gridSections()) {
       const section = document.createElement('div');
       section.className = 'outfitter-section';
       const heading = document.createElement('div');
@@ -298,11 +383,12 @@ export class OutfitterScreen {
         const cell = document.createElement('button');
         cell.type = 'button';
         cell.className = 'outfitter-cell';
-        if (index === this.selectedIndex && !this.selectedInstalledName) cell.classList.add('is-selected');
+        if (index === this.selectedIndex && !this.selectedInstalledName && !this.selectedStorageName) cell.classList.add('is-selected');
         cell.addEventListener('mouseenter', () => { this.audio.play('soft'); });
         cell.addEventListener('click', () => {
           this.selectedIndex = index;
           this.selectedInstalledName = null;
+          this.selectedStorageName = null;
           this.status = null;
           this.audio.play('soft');
           this.render();
@@ -331,6 +417,23 @@ export class OutfitterScreen {
         name.className = 'outfitter-cell-name';
         name.textContent = outfit.name;
         cell.appendChild(name);
+        // The reference's tile labels (OutfitterPanel.cpp:255-280): the
+        // installed / in-storage / in-stock counts on the tile. The "in
+        // stock" count only when the planet does not stock the outfit (the
+        // reference's unlimited stock shows no amount, :253-256).
+        const parts: string[] = [];
+        const installedCount = ship ? this.player.outfitCount(ship, outfit.name) : 0;
+        if (installedCount > 0) parts.push(`installed: ${installedCount}`);
+        const storedCount = this.player.storage().get(outfit.name);
+        if (storedCount > 0) parts.push(`in storage: ${storedCount}`);
+        const stockCount = this.player.stockCount(outfit.name);
+        if (!inPlanetStock.has(outfit.name) && stockCount > 0) parts.push(`in stock: ${stockCount}`);
+        if (parts.length > 0) {
+          const label = document.createElement('div');
+          label.className = 'outfitter-cell-label';
+          label.textContent = parts.join(', ');
+          cell.appendChild(label);
+        }
         grid.appendChild(cell);
       }
       section.appendChild(grid);
@@ -384,18 +487,34 @@ export class OutfitterScreen {
     this.detailEl.appendChild(detail);
   }
 
-  // The buy/sell action area (replaces the milestone-1 "browsing only" note).
+  // The action area: the quantity stepper and the moves the reference's
+  // buttons and keys drive — 'b' buy & install (Shop → Ship), 'u' uninstall
+  // (Ship → Storage), 's' sell (Storage → Shop first, then Ship → Shop — the
+  // reference's key order, OutfitterPanel::HandleShortcuts), 'i' install
+  // (Storage → Ship).
   private buildActions(outfit: Outfit): HTMLElement {
     const area = document.createElement('div');
     area.className = 'outfitter-actions';
 
     if (this.status) area.appendChild(this.buildStatus(this.status));
 
+    area.appendChild(this.buildQuantityStepper());
+
     const ship = this.selectedShip();
     const root = licenseRoot(outfit.name);
+    const installedCount = ship ? this.player.outfitCount(ship, outfit.name) : 0;
+    const storedCount = this.player.storage().get(outfit.name);
+    const inStock = this.inStock(outfit.name);
+    const inBuyBackStock = this.player.stockCount(outfit.name) > 0;
 
     // --- buy (the reference's 'b': Shop → Ship) ---
-    if (this.inStock(outfit.name)) {
+    // Buyable from the planet's stock or from the buy-back stock
+    // (CanMoveOutfit's Shop source: outfitter.Has || Stock > 0,
+    // OutfitterPanel.cpp:490). The price is the reference's
+    // StockDepreciation().Value (:513): a buy-back unit prices at the day it
+    // was sold here, general stock at full price.
+    if (inStock || inBuyBackStock) {
+      const price = root !== null ? outfit.cost : this.player.stockPrice(outfit);
       const buy = document.createElement('button');
       buy.type = 'button';
       buy.className = 'outfitter-buy';
@@ -411,27 +530,27 @@ export class OutfitterScreen {
           reason = 'You already have one of these licenses, so there is no reason to buy another.';
         }
       } else if (!ship) {
-        buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${outfit.cost.toLocaleString('en-US')} credits`;
+        buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${price.toLocaleString('en-US')} credits`;
         disabled = true;
         reason = 'No ship selected.';
       } else {
-        buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${outfit.cost.toLocaleString('en-US')} credits`;
+        buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${price.toLocaleString('en-US')} credits`;
         // The reference's check order (CanMoveOutfit Shop → Ship,
         // OutfitterPanel.cpp:512-531): the outfit's own price, then the
         // license cost, then license availability, then the install check.
         const credits = this.player.account.credits;
         const licCost = this.outfitLicenseCost(outfit);
-        if (outfit.cost > credits) {
+        if (price > credits) {
           disabled = true;
-          reason = `You don't have enough money to buy this outfit. You need a further ${creditString(outfit.cost - credits)}.`;
-        } else if (licCost >= 0 && outfit.cost + licCost > credits) {
+          reason = `You don't have enough money to buy this outfit. You need a further ${creditString(price - credits)}.`;
+        } else if (licCost >= 0 && price + licCost > credits) {
           disabled = true;
-          reason = outfitLicenseMoneyMessage(outfit.cost, licCost, credits);
+          reason = outfitLicenseMoneyMessage(price, licCost, credits);
         } else if (licCost < 0) {
           disabled = true;
           reason = OUTFIT_LICENSE_REFUSAL;
         } else {
-          const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, credits);
+          const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, price, credits);
           disabled = !check.ok;
           reason = check.ok ? null : check.errors.join('\n');
         }
@@ -443,48 +562,149 @@ export class OutfitterScreen {
       buy.addEventListener('click', () => this.doBuy(outfit));
       area.appendChild(buy);
       if (reason) area.appendChild(this.buildStatus(reason));
+    } else if (root === null && (installedCount > 0 || storedCount > 0)) {
+      // The reference's "shown because you already have one" case
+      // (CanMoveOutfit's Shop source, OutfitterPanel.cpp:490-495): the outfit
+      // is listed (installed / stored / buy-back) but the planet does not
+      // sell it and the buy-back stock is empty.
+      const buy = document.createElement('button');
+      buy.type = 'button';
+      buy.className = 'outfitter-buy';
+      buy.innerHTML = `<span class="menu-key">B</span> Buy &amp; install — ${outfit.cost.toLocaleString('en-US')} credits`;
+      buy.disabled = true;
+      buy.classList.add('is-disabled');
+      area.appendChild(buy);
+      area.appendChild(this.buildStatus(`You cannot buy this outfit here. It is only being shown in the list because you already have one, but this ${planetNoun(this.planet)} does not sell them.`));
     }
 
-    // --- sell (the reference's 's': Ship → Shop) ---
-    if (ship) {
-      const count = this.player.outfitCount(ship, outfit.name);
-      if (count > 0) {
-        const installedLabel = document.createElement('div');
-        installedLabel.className = 'outfitter-installed-label';
-        // The reference's installed-count label (ShopPanel.cpp:240).
-        installedLabel.textContent = `installed: ${count}`;
-        area.appendChild(installedLabel);
+    // --- the counts the reference labels (ShopPanel.cpp:240, tile labels) ---
+    if (ship && installedCount > 0) {
+      const installedLabel = document.createElement('div');
+      installedLabel.className = 'outfitter-installed-label';
+      installedLabel.textContent = `installed: ${installedCount}`;
+      area.appendChild(installedLabel);
+    }
+    if (storedCount > 0) {
+      const storedLabel = document.createElement('div');
+      storedLabel.className = 'outfitter-installed-label';
+      storedLabel.textContent = `in storage: ${storedCount}`;
+      area.appendChild(storedLabel);
+    }
 
-        if (root !== null) {
-          // The reference: "You cannot sell licenses. Once you obtain one, it
-          // is yours permanently." (licenses are never installed here, but a
-          // save could carry one.)
-          const sell = document.createElement('button');
-          sell.type = 'button';
-          sell.className = 'outfitter-sell';
-          sell.innerHTML = '<span class="menu-key">S</span> Sell one';
-          sell.disabled = true;
-          sell.classList.add('is-disabled');
-          area.appendChild(sell);
-          area.appendChild(this.buildStatus('You cannot sell licenses. Once you obtain one, it is yours permanently.'));
-        } else {
-          const refund = this.player.outfitSellValue(ship, outfit);
-          const sell = document.createElement('button');
-          sell.type = 'button';
-          sell.className = 'outfitter-sell';
-          sell.innerHTML = `<span class="menu-key">S</span> Sell one — ${refund !== null ? refund.toLocaleString('en-US') : '0'} credits`;
-          const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit);
-          sell.disabled = !check.ok;
-          sell.classList.toggle('is-disabled', !check.ok);
-          sell.addEventListener('mouseenter', () => this.audio.play('soft'));
-          sell.addEventListener('click', () => this.doSell(outfit));
-          area.appendChild(sell);
-          if (!check.ok) area.appendChild(this.buildStatus(check.errors.join('\n')));
-        }
+    // --- sell (the reference's 's': Storage → Shop first, then Ship → Shop) ---
+    if (root !== null && (installedCount > 0 || storedCount > 0)) {
+      // The reference: "You cannot sell licenses. Once you obtain one, it is
+      // yours permanently." (licenses are never installed or stored here, but
+      // a save could carry one.)
+      const sell = document.createElement('button');
+      sell.type = 'button';
+      sell.className = 'outfitter-sell';
+      sell.innerHTML = '<span class="menu-key">S</span> Sell one';
+      sell.disabled = true;
+      sell.classList.add('is-disabled');
+      area.appendChild(sell);
+      area.appendChild(this.buildStatus('You cannot sell licenses. Once you obtain one, it is yours permanently.'));
+    } else if (storedCount > 0) {
+      // The storage-first sale (OutfitterPanel.cpp:946-953): no bound checks —
+      // the hold carries no attributes.
+      const refund = this.storageSellRefund(outfit);
+      const sell = document.createElement('button');
+      sell.type = 'button';
+      sell.className = 'outfitter-sell';
+      sell.innerHTML = `<span class="menu-key">S</span> Sell — ${refund !== null ? refund.toLocaleString('en-US') : '0'} credits`;
+      sell.addEventListener('mouseenter', () => this.audio.play('soft'));
+      sell.addEventListener('click', () => this.doSell(outfit));
+      area.appendChild(sell);
+    } else if (ship && installedCount > 0) {
+      const refund = this.player.outfitSellValue(ship, outfit);
+      const sell = document.createElement('button');
+      sell.type = 'button';
+      sell.className = 'outfitter-sell';
+      sell.innerHTML = `<span class="menu-key">S</span> Sell one — ${refund !== null ? refund.toLocaleString('en-US') : '0'} credits`;
+      const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit);
+      sell.disabled = !check.ok;
+      sell.classList.toggle('is-disabled', !check.ok);
+      sell.addEventListener('mouseenter', () => this.audio.play('soft'));
+      sell.addEventListener('click', () => this.doSell(outfit));
+      area.appendChild(sell);
+      if (!check.ok) area.appendChild(this.buildStatus(check.errors.join('\n')));
+    }
+
+    // --- uninstall (the reference's 'u': Ship → Storage) ---
+    // The reference tries fleet cargo first and overflows into storage when
+    // the hold is full (OutfitterPanel.cpp:865-880); no fleet hold exists in
+    // this build, so the move goes straight to storage. The bound check is
+    // the ship-removal check with the verb swapped (CanMoveOutfit's Ship
+    // source: ShipCanRemove, :415-475).
+    if (ship && installedCount > 0 && root === null) {
+      const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit, 'uninstall');
+      const uninstall = document.createElement('button');
+      uninstall.type = 'button';
+      uninstall.className = 'outfitter-sell';
+      uninstall.innerHTML = '<span class="menu-key">U</span> Uninstall';
+      uninstall.disabled = !check.ok;
+      uninstall.classList.toggle('is-disabled', !check.ok);
+      uninstall.addEventListener('mouseenter', () => this.audio.play('soft'));
+      uninstall.addEventListener('click', () => this.doUninstall(outfit));
+      area.appendChild(uninstall);
+      if (!check.ok) area.appendChild(this.buildStatus(check.errors.join('\n')));
+    }
+
+    // --- install (the reference's 'i': Storage → Ship) ---
+    // No money moves (the reference's money check lives in the Shop source
+    // case, :511-530); the destination check is the ship install check.
+    if (storedCount > 0 && root === null) {
+      const install = document.createElement('button');
+      install.type = 'button';
+      install.className = 'outfitter-buy';
+      install.innerHTML = '<span class="menu-key">I</span> Install';
+      let disabled = false;
+      let reason: string | null = null;
+      if (!ship) {
+        disabled = true;
+        reason = 'No ship selected.';
+      } else {
+        const check = checkCanInstall(ship.model, this.installedOnSelectedShip(), outfit, this.player.account.credits);
+        disabled = !check.ok;
+        reason = check.ok ? null : check.errors.join('\n');
       }
+      install.disabled = disabled;
+      install.classList.toggle('is-disabled', disabled);
+      install.addEventListener('mouseenter', () => this.audio.play('soft'));
+      install.addEventListener('click', () => this.doInstall(outfit));
+      area.appendChild(install);
+      if (reason) area.appendChild(this.buildStatus(reason));
     }
 
     return area;
+  }
+
+  // The quantity stepper — the reference's selectedQuantity dropdown
+  // (ShopPanel.cpp:103-120): options 1/10/100/1000. Every move applies up to
+  // the quantity, the reference's howManyPer loops (OutfitterPanel.cpp:730-980).
+  private buildQuantityStepper(): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'outfitter-quantity';
+    const label = document.createElement('span');
+    label.className = 'outfitter-quantity-label';
+    label.textContent = 'Quantity';
+    row.appendChild(label);
+    for (const option of [1, 10, 100, 1000]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'outfitter-quantity-option';
+      if (option === this.quantity) button.classList.add('is-selected');
+      button.textContent = String(option);
+      button.addEventListener('mouseenter', () => this.audio.play('soft'));
+      button.addEventListener('click', () => {
+        this.quantity = option;
+        this.status = null;
+        this.audio.play('soft');
+        this.render();
+      });
+      row.appendChild(button);
+    }
+    return row;
   }
 
   private buildStatus(text: string): HTMLElement {
@@ -566,6 +786,7 @@ export class OutfitterScreen {
         row.addEventListener('mouseenter', () => this.audio.play('soft'));
         row.addEventListener('click', () => {
           this.selectedInstalledName = outfit.name;
+          this.selectedStorageName = null;
           this.status = null;
           this.audio.play('soft');
           this.render();
@@ -582,6 +803,45 @@ export class OutfitterScreen {
       }
     }
 
+    // The current planet's storage — clicking one selects it in the detail
+    // pane (the reference's "in storage" listings, OutfitterPanel.cpp:170-
+    // 175): the install/sell source for outfits stored on this planet.
+    const storedHeader = document.createElement('div');
+    storedHeader.className = 'outfitter-fleet-header outfitter-installed-header';
+    storedHeader.textContent = `Storage — ${this.planet.name}`;
+    fleet.appendChild(storedHeader);
+
+    const stored = this.storedOutfits();
+    if (stored.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'outfitter-fleet-empty';
+      empty.textContent = 'Nothing in storage.';
+      fleet.appendChild(empty);
+    }
+    for (const { outfit, count } of stored) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'outfitter-installed-row';
+      if (outfit.name === this.selectedStorageName) row.classList.add('is-selected');
+      row.addEventListener('mouseenter', () => this.audio.play('soft'));
+      row.addEventListener('click', () => {
+        this.selectedStorageName = outfit.name;
+        this.selectedInstalledName = null;
+        this.status = null;
+        this.audio.play('soft');
+        this.render();
+      });
+      const name = document.createElement('div');
+      name.className = 'outfitter-installed-name';
+      name.textContent = count > 1 ? `${outfit.name} ×${count}` : outfit.name;
+      const price = document.createElement('div');
+      price.className = 'outfitter-installed-price';
+      const refund = this.storageSellRefund(outfit);
+      price.textContent = refund !== null ? `sells for ${refund.toLocaleString('en-US')}` : '';
+      row.append(name, price);
+      fleet.appendChild(row);
+    }
+
     const credits = document.createElement('div');
     credits.className = 'outfitter-credits';
     credits.textContent = `You have: ${this.player.account.credits.toLocaleString('en-US')} credits`;
@@ -591,7 +851,11 @@ export class OutfitterScreen {
 
   // --- transactions ----------------------------------------------------------
 
-  // Buy & install (or buy a license) — the reference's 'b'.
+  // Buy & install (or buy a license) — the reference's 'b'. The buy applies
+  // up to the quantity (the reference's Shop → Ship loop, OutfitterPanel.cpp:
+  // 766-790): each unit re-checks stock availability, affordability and the
+  // install check (the reference's GetShipsToOutfit(true) — ShipCanAdd on the
+  // updated attributes), and the loop stops at the first unit that fails.
   private doBuy(outfit: Outfit): void {
     if (this.destroyed || !this.catalog) return;
     const ship = this.selectedShip();
@@ -623,19 +887,30 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    // The reference's check order (CanMoveOutfit Shop → Ship,
-    // OutfitterPanel.cpp:512-531): the outfit's own price, then the license
-    // cost, then license availability — then the install check.
-    const credits = this.player.account.credits;
-    const licCost = this.outfitLicenseCost(outfit);
-    if (outfit.cost > credits) {
-      this.status = `You don't have enough money to buy this outfit. You need a further ${creditString(outfit.cost - credits)}.`;
+    if (!(this.inStock(outfit.name) || this.player.stockCount(outfit.name) > 0)) {
+      // The reference's refusal (CanMoveOutfit's Shop source,
+      // OutfitterPanel.cpp:490-495).
+      this.status = `You cannot buy this outfit here. It is only being shown in the list because you already have one, but this ${planetNoun(this.planet)} does not sell them.`;
       this.audio.play('failure');
       this.render();
       return;
     }
-    if (licCost >= 0 && outfit.cost + licCost > credits) {
-      this.status = outfitLicenseMoneyMessage(outfit.cost, licCost, credits);
+    // The reference's check order (CanMoveOutfit Shop → Ship,
+    // OutfitterPanel.cpp:512-531): the outfit's own price (the buy-back
+    // stock prices at the day it was sold here — StockDepreciation().Value,
+    // :513), then the license cost, then license availability — then the
+    // install check.
+    const price = this.player.stockPrice(outfit);
+    const credits = this.player.account.credits;
+    const licCost = this.outfitLicenseCost(outfit);
+    if (price > credits) {
+      this.status = `You don't have enough money to buy this outfit. You need a further ${creditString(price - credits)}.`;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    if (licCost >= 0 && price + licCost > credits) {
+      this.status = outfitLicenseMoneyMessage(price, licCost, credits);
       this.audio.play('failure');
       this.render();
       return;
@@ -646,7 +921,7 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, outfit.cost, credits);
+    const check = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, price, credits);
     if (!check.ok) {
       this.status = check.errors.join('\n');
       this.audio.play('failure');
@@ -654,15 +929,31 @@ export class OutfitterScreen {
       return;
     }
     // The reference's license step (DoMoveOutfit, OutfitterPanel.cpp:737-743):
-    // the licenses are paid and recorded before the outfit itself.
+    // the licenses are paid and recorded before the outfit itself — once, not
+    // per unit.
     if (licCost > 0 && !this.player.buyLicenses(outfit.licenses, licCost)) {
-      this.status = outfitLicenseMoneyMessage(outfit.cost, licCost, this.player.account.credits);
+      this.status = outfitLicenseMoneyMessage(price, licCost, this.player.account.credits);
       this.audio.play('failure');
       this.render();
       return;
     }
-    if (!this.player.buyOutfit(ship, outfit)) {
-      this.status = `You don't have enough money to buy this outfit. You need a further ${creditString(outfit.cost - this.player.account.credits)}.`;
+    // The quantity loop: the reference re-prices each unit
+    // (StockDepreciation().Value, :786) and stops when the stock or the
+    // money runs out (:771-776).
+    let bought = 0;
+    for (let i = this.quantity; i > 0; --i) {
+      if (!(this.inStock(outfit.name) || this.player.stockCount(outfit.name) > 0)) break;
+      const unitPrice = this.player.stockPrice(outfit);
+      if (unitPrice > this.player.account.credits) break;
+      const unitCheck = checkCanBuyAndInstall(ship.model, this.installedOnSelectedShip(), outfit, unitPrice, this.player.account.credits);
+      if (!unitCheck.ok) break;
+      if (!this.player.buyOutfit(ship, outfit)) break;
+      ++bought;
+    }
+    if (bought === 0) {
+      // Unreachable after the checks above (the state cannot change between
+      // them in one tick); the reference's money message stands in.
+      this.status = `You don't have enough money to buy this outfit. You need a further ${creditString(this.player.stockPrice(outfit) - this.player.account.credits)}.`;
       this.audio.play('failure');
       this.render();
       return;
@@ -674,8 +965,86 @@ export class OutfitterScreen {
     this.render();
   }
 
-  // Sell one installed outfit — the reference's 's'.
+  // Sell — the reference's 's' key order (OutfitterPanel::HandleShortcuts):
+  // cargo, then storage, then the ships. No fleet cargo in this build, so
+  // storage first; the ship sale applies up to the quantity (the reference's
+  // Ship → Shop loop, OutfitterPanel.cpp:840-862), re-checking the removal
+  // bounds each unit (GetShipsToOutfit() — ShipCanRemove).
   private doSell(outfit: Outfit): void {
+    if (this.destroyed || !this.catalog) return;
+    if (licenseRoot(outfit.name) !== null) {
+      this.status = 'You cannot sell licenses. Once you obtain one, it is yours permanently.';
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    // The storage-first sale (OutfitterPanel.cpp:946-953): no bound checks —
+    // the hold carries no attributes.
+    if (this.player.storage().get(outfit.name) > 0) {
+      const refund = this.player.sellFromStorage(outfit, this.quantity);
+      if (refund === null) {
+        this.status = `You don't have any ${outfit.name}s in storage to sell.`;
+        this.audio.play('failure');
+        this.render();
+        return;
+      }
+      // The sale is silent and the panel stays open (the reference's flow).
+      this.audio.play('target');
+      this.status = null;
+      if (this.selectedStorageName === outfit.name && this.player.storage().get(outfit.name) === 0)
+        this.selectedStorageName = null;
+      this.onPurchase?.();
+      this.render();
+      return;
+    }
+    const ship = this.selectedShip();
+    if (!ship) {
+      this.status = 'No ship selected.';
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    let sold = 0;
+    for (let i = this.quantity; i > 0; --i) {
+      const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit);
+      if (!check.ok) {
+        // The first unit's failure is the sale's refusal (the button is
+        // gated by the same check); later units stop the loop silently — the
+        // reference's shipsToOutfit-empty break (OutfitterPanel.cpp:841-845).
+        if (sold === 0) {
+          this.status = check.errors.join('\n');
+          this.audio.play('failure');
+          this.render();
+          return;
+        }
+        break;
+      }
+      const refund = this.player.sellOutfit(ship, outfit);
+      if (refund === null) {
+        if (sold === 0) {
+          this.status = `You don't have any ${outfit.name}s to sell.`;
+          this.audio.play('failure');
+          this.render();
+          return;
+        }
+        break;
+      }
+      ++sold;
+    }
+    if (sold === 0) return;
+    this.audio.play('target');
+    this.status = null;
+    if (this.selectedInstalledName === outfit.name && this.player.outfitCount(ship, outfit.name) === 0)
+      this.selectedInstalledName = null;
+    this.onPurchase?.();
+    this.render();
+  }
+
+  // Uninstall — the reference's 'u' (Ship → Storage; the reference tries
+  // fleet cargo first and overflows into storage when it is full,
+  // OutfitterPanel.cpp:1000-1004, 865-880 — no fleet cargo in this build).
+  // Up to the quantity, re-checking the removal bounds each unit.
+  private doUninstall(outfit: Outfit): void {
     if (this.destroyed || !this.catalog) return;
     const ship = this.selectedShip();
     if (!ship) {
@@ -684,31 +1053,72 @@ export class OutfitterScreen {
       this.render();
       return;
     }
-    if (licenseRoot(outfit.name) !== null) {
-      this.status = 'You cannot sell licenses. Once you obtain one, it is yours permanently.';
-      this.audio.play('failure');
-      this.render();
-      return;
+    let moved = 0;
+    for (let i = this.quantity; i > 0; --i) {
+      const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit, 'uninstall');
+      if (!check.ok) {
+        if (moved === 0) {
+          this.status = check.errors.join('\n');
+          this.audio.play('failure');
+          this.render();
+          return;
+        }
+        break;
+      }
+      if (!this.player.uninstallOutfit(ship, outfit)) break;
+      ++moved;
     }
-    const check = checkCanSell(ship.model, this.installedOnSelectedShip(), outfit);
-    if (!check.ok) {
-      this.status = check.errors.join('\n');
-      this.audio.play('failure');
-      this.render();
-      return;
-    }
-    const refund = this.player.sellOutfit(ship, outfit);
-    if (refund === null) {
-      this.status = `You don't have any ${outfit.name}s to sell.`;
-      this.audio.play('failure');
-      this.render();
-      return;
-    }
-    // The sale is silent and the panel stays open (the reference's flow).
+    if (moved === 0) return;
+    // The uninstall is silent and the panel stays open (the reference's flow).
     this.audio.play('target');
     this.status = null;
     if (this.selectedInstalledName === outfit.name && this.player.outfitCount(ship, outfit.name) === 0)
       this.selectedInstalledName = null;
+    this.onPurchase?.();
+    this.render();
+  }
+
+  // Install from storage — the reference's 'i' (Storage → Ship; the
+  // reference tries cargo first, OutfitterPanel.cpp:986-990 — no fleet cargo
+  // here). Up to the quantity, re-checking the install check each unit
+  // (GetShipsToOutfit(true), OutfitterPanel.cpp:958-980).
+  private doInstall(outfit: Outfit): void {
+    if (this.destroyed || !this.catalog) return;
+    const ship = this.selectedShip();
+    if (!ship) {
+      this.status = 'No ship selected.';
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    if (this.player.storage().get(outfit.name) <= 0) {
+      // The reference's Storage-source refusal (CanMoveOutfit,
+      // OutfitterPanel.cpp:545-553).
+      this.status = `You don't have any ${outfit.name}s in storage to install.`;
+      this.audio.play('failure');
+      this.render();
+      return;
+    }
+    let installed = 0;
+    for (let i = this.quantity; i > 0; --i) {
+      const check = checkCanInstall(ship.model, this.installedOnSelectedShip(), outfit, this.player.account.credits);
+      if (!check.ok) {
+        if (installed === 0) {
+          this.status = check.errors.join('\n');
+          this.audio.play('failure');
+          this.render();
+          return;
+        }
+        break;
+      }
+      if (!this.player.installFromStorage(ship, outfit)) break;
+      ++installed;
+    }
+    if (installed === 0) return;
+    this.audio.play('target');
+    this.status = null;
+    if (this.selectedStorageName === outfit.name && this.player.storage().get(outfit.name) === 0)
+      this.selectedStorageName = null;
     this.onPurchase?.();
     this.render();
   }
@@ -738,15 +1148,28 @@ export class OutfitterScreen {
     if (this.stock && !this.failure && this.catalog) {
       const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       // The reference's outfitter keys (OutfitterPanel::HandleShortcuts):
-      // 'b' buys and installs, 's' sells.
+      // 'b' buys and installs, 'u' uninstalls to storage, 's' sells (storage
+      // first, then the ships), 'i' installs from storage. The reference's
+      // 'c' (into cargo) and 'r' (store) moves have no cargo half in this
+      // build (docs/LIMITS.md); 'r' stays the failure state's Retry key.
       if (canonical === 'b') {
         const outfit = this.currentOutfit();
         if (outfit) this.doBuy(outfit);
         return true;
       }
+      if (canonical === 'u') {
+        const outfit = this.currentOutfit();
+        if (outfit) this.doUninstall(outfit);
+        return true;
+      }
       if (canonical === 's') {
         const outfit = this.currentOutfit();
         if (outfit) this.doSell(outfit);
+        return true;
+      }
+      if (canonical === 'i') {
+        const outfit = this.currentOutfit();
+        if (outfit) this.doInstall(outfit);
         return true;
       }
       const flat = this.flatList();
@@ -756,6 +1179,7 @@ export class OutfitterScreen {
         const delta = (event.key === 'ArrowDown' || event.key === 'ArrowRight') ? 1 : -1;
         this.selectedIndex = (this.selectedIndex + delta + flat.length) % flat.length;
         this.selectedInstalledName = null;
+        this.selectedStorageName = null;
         this.audio.play('soft');
         this.render();
         return true;
@@ -782,6 +1206,16 @@ export class OutfitterScreen {
     this.destroyed = true;
     this.element.classList.remove('is-visible');
   }
+}
+
+// The planet's noun descriptor (the reference's Planet::Noun, Planet.cpp:517-
+// 526): "moon"/"station" when the planet carries the attribute, "planet"
+// otherwise (wormholes are not modeled here). The reference's "you already
+// have one" refusal message uses it (OutfitterPanel.cpp:493-495).
+function planetNoun(planet: Planet): string {
+  for (const attribute of planet.attributes)
+    if (attribute === 'moon' || attribute === 'station') return attribute;
+  return 'planet';
 }
 
 // Friendly stat rows for the selected outfit — only the attributes the file

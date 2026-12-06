@@ -3,9 +3,10 @@
 //
 // Faithful-enough subset of the reference's PlayerInfo (endless-sky/source/
 // PlayerInfo.h/.cpp): the start flow (New()), the logbook + conditions that
-// the dialogue and missions write to, and the fleet (ships) the shipyard buys
-// and the mission conditions read. Cargo, escorts and event machinery remain
-// Milestone 2+.
+// the dialogue and missions write to, the fleet (ships) the shipyard buys
+// and the mission conditions read, the planetary storage and the buy-back
+// stock the outfitter moves outfits through, and the mission cargo
+// reservations. Escorts and event machinery remain Milestone 2+.
 
 import { ConditionsStore } from './ConditionsStore.ts';
 import type { StartConditions } from './StartConditions.ts';
@@ -18,6 +19,7 @@ import type { Outfit } from './Outfit.ts';
 import type { Mission } from './Mission.ts';
 import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
+import { CargoHold } from './CargoHold.ts';
 
 // The reference's OutfitterPanel::IsLicense / LicenseRoot
 // (OutfitterPanel.cpp:87-95): a license outfit is one whose name ends with
@@ -104,6 +106,27 @@ export class PlayerInfo {
   // pilot who cannot mine cannot meet (the reference's on-visit dialog then
   // explains why; docs/LIMITS.md).
   commodities = new Map<string, number>();
+  // Planetary storage (the reference's PlayerInfo::planetaryStorage,
+  // PlayerInfo.h:516 — one CargoHold per planet, keyed by the planet pointer;
+  // here by the planet name). Storage() hands out the current planet's hold
+  // (PlayerInfo.cpp:1651-1656). The destination of uninstall-to-storage and
+  // the cargo overflow on landing (OutfitterPanel.cpp:865-940,
+  // PlayerInfo.cpp:2069-2075 — the overflow path has no counterpart here:
+  // nothing fills a fleet hold in this build).
+  planetaryStorage = new Map<string, CargoHold>();
+  // The player-level buy-back stock (the reference's PlayerInfo::stock,
+  // PlayerInfo.h:578): outfits sold to the shop since landing, buyable back
+  // until takeoff — TakeOff clears it (PlayerInfo.cpp:1895, stock.clear()).
+  // The reference's map is name → count with the purchase days in the
+  // stockDepreciation record (Depreciation::Buy, Depreciation.cpp:202-227);
+  // this reduction keeps one record day per unit in stock, ascending (the
+  // oldest unit is the reference's stock Sell's pick, Depreciation.cpp:302-317
+  // isStock branch).
+  // A negative count — the reference drives stock below zero by buying
+  // general shop stock (PlayerInfo.cpp:3612-3637) — has no observable reader
+  // here (the buyability test is "shop stock or stock > 0",
+  // OutfitterPanel.cpp:490), so units only exist while in stock.
+  stock = new Map<string, number[]>();
   // The systems the pilot has visited (PlayerInfo::visitedSystems): contents
   // known — planets, government, names (the reference's CanView).
   visitedSystems = new Set<string>();
@@ -173,9 +196,24 @@ export class PlayerInfo {
     this.missionCargo = new Map();
     this.missionPassengers = new Map();
     this.commodities = new Map();
+    this.planetaryStorage = new Map();
+    this.stock = new Map();
     this.visitedSystems = new Set();
     this.seenSystems = new Set();
     this.travelPlan = [];
+  }
+
+  // --- takeoff ---------------------------------------------------------------
+
+  // The reference's TakeOff clears the buy-back stock (PlayerInfo.cpp:1895,
+  // stock.clear()): outfits sold since landing are buyable back only while
+  // landed — once the ship leaves, the shop forgets what it bought back. The
+  // rest of TakeOff (recharge, cargo distribution, the leftover-cargo sale,
+  // PlayerInfo.cpp:1900-2090) has no counterpart here: ships are always with
+  // the player and nothing fills a fleet hold in this build (docs/LIMITS.md).
+  // Planetary storage persists — it is keyed by planet, not by the visit.
+  takeOff(): void {
+    this.stock = new Map();
   }
 
   // --- travel ----------------------------------------------------------------
@@ -315,11 +353,11 @@ export class PlayerInfo {
 
   // The sale value of an owned ship — the reference's
   // FleetDepreciation().Value(ship, day): the chassis plus every installed
-  // outfit, each at its depreciated value. There is no storage in this
-  // milestone, so a sold ship always sells with its outfits (the reference's
-  // storeOutfits = false; "Sell" rather than "Sell Hull"). Outfits the
-  // catalog does not define cannot be priced and are left out (the same
-  // skip-and-warn the outfit resolution does).
+  // outfit, each at its depreciated value. This is the plain "Sell" price
+  // (the reference's storeOutfits = false); the "Sell Hull" price is the
+  // chassis alone (shipHullSellValue). Outfits the catalog does not define
+  // cannot be priced and are left out (the same skip-and-warn the outfit
+  // resolution does).
   shipSellValue(owned: OwnedShip, catalog: Map<string, Outfit>): number {
     const day = this.today();
     let value = sellValue(owned.model.cost, owned.boughtDay, day);
@@ -337,6 +375,14 @@ export class PlayerInfo {
   // ships[0], so removing the flagship promotes the next ship the same way.
   // Returns the proceeds, or null when the ship is not in the fleet.
   //
+  // The reference's SellShip(storeOutfits = false) also puts the ship's
+  // outfits in the buy-back stock (PlayerInfo.cpp:1404-1408: stock[outfit] +=
+  // count, with the stockDepreciation record taking the fleet days,
+  // :1393) — so a sold ship's outfits are buyable back until takeoff, the
+  // same as an individually sold outfit. The chassis record also moves to
+  // stock depreciation (:1393); no ship buy-back flow exists in this
+  // milestone, so the chassis record has no reader here and is not kept.
+  //
   // The reference has no guard against selling the flagship or the last ship
   // (ShipyardPanel::Sell → SellShip checks nothing) — the confirmation dialog
   // is the only thing between the player and a stranded fleet, and it is
@@ -345,6 +391,38 @@ export class PlayerInfo {
     const index = this.ships.indexOf(owned);
     if (index < 0) return null;
     const proceeds = this.shipSellValue(owned, catalog);
+    for (const entry of owned.outfits)
+      this.addStock(entry.name, entry.count, entry.boughtDay);
+    this.account.credits += proceeds;
+    this.ships.splice(index, 1);
+    return proceeds;
+  }
+
+  // The hull-only sale value of an owned ship — the reference's
+  // FleetDepreciation().Value(toSell, day, chassisOnly) for the Sell-Hull
+  // flow (ShipyardPanel.cpp:459: the pointer overload values the chassis
+  // alone, Depreciation.h:58).
+  shipHullSellValue(owned: OwnedShip): number {
+    return sellValue(owned.model.cost, owned.boughtDay, this.today());
+  }
+
+  // Sell the hull of a ship, placing its outfits in the current planet's
+  // storage — the reference's ShipyardPanel "Sell Hull" (ShipyardPanel.cpp:
+  // 404-469, keys 'r'/'u') → PlayerInfo::SellShip(storeOutfits = true)
+  // (PlayerInfo.cpp:1379-1416): the hull alone sells, and the ship's outfits
+  // move to Storage() with their entries (:1398-1402). The reference gates
+  // the flow on the planet having an outfitter — without one the outfits
+  // could not be retrieved, so it downgrades to the plain sale with a warning
+  // (ShipyardPanel.cpp:412-417); that gate is the screen's job (it holds the
+  // planet). Returns the hull proceeds, or null when the ship is not in the
+  // fleet.
+  sellShipHull(owned: OwnedShip): number | null {
+    const index = this.ships.indexOf(owned);
+    if (index < 0) return null;
+    const proceeds = this.shipHullSellValue(owned);
+    const storage = this.storage();
+    for (const entry of owned.outfits)
+      storage.add(entry.name, entry.count, entry.boughtDay);
     this.account.credits += proceeds;
     this.ships.splice(index, 1);
     return proceeds;
@@ -395,22 +473,35 @@ export class PlayerInfo {
   }
 
   // Buy and install one outfit on one of the player's ships — the reference's
-  // MoveOutfit(Shop → Ship) at quantity 1: deduct the full cost (stock sells
-  // at full price with no purchase record) and record the purchase day. The
-  // install-feasibility check (checkCanBuyAndInstall) is the caller's job —
-  // it owns the error messages. Returns false (and changes nothing) when the
-  // player cannot pay.
+  // MoveOutfit(Shop → Ship) at quantity 1. The price is the reference's
+  // StockDepreciation().Value (OutfitterPanel.cpp:513, 786): an outfit in the
+  // buy-back stock prices at its record day; general shop stock (no unit sold
+  // here) sells at full price — the stock record's default is full value
+  // (Depreciation::DefaultDepreciation, Depreciation.cpp:381-385). The
+  // reference's AddStock(-1) moves the stock unit's record day into the fleet
+  // record (PlayerInfo.cpp:3630-3635); a general-stock buy has no unit, and
+  // the fleet record takes today (Depreciation::Buy's empty-source path with
+  // a non-stock destination, Depreciation.cpp:202-227). The install-
+  // feasibility check (checkCanBuyAndInstall) is the caller's job — it owns
+  // the error messages. Returns false (and changes nothing) when the player
+  // cannot pay.
   buyOutfit(owned: OwnedShip, outfit: Outfit): boolean {
-    if (this.account.credits < outfit.cost) return false;
-    this.account.credits -= outfit.cost;
-    owned.outfits.push({ name: outfit.name, count: 1, boughtDay: this.today() });
+    const price = this.stockPrice(outfit);
+    if (this.account.credits < price) return false;
+    this.account.credits -= price;
+    const day = this.takeStockDay(outfit.name) ?? this.today();
+    owned.outfits.push({ name: outfit.name, count: 1, boughtDay: day });
     return true;
   }
 
   // Sell one installed outfit back to the shop — the reference's
-  // MoveOutfit(Ship → Shop) at quantity 1: remove one from the newest
-  // acquisition of the name and pay its depreciated value. Returns the
-  // refund, or null when the ship has none installed.
+  // MoveOutfit(Ship → Shop) at quantity 1 (OutfitterPanel.cpp:850-862):
+  // remove one from the newest acquisition of the name (the fleet record
+  // walks newest-first, Depreciation.cpp:320-357), pay its depreciated
+  // value, and put it in the buy-back stock carrying that acquisition's day
+  // (AddStock(+1) → stockDepreciation.Buy takes the fleet record's newest
+  // bin, PlayerInfo.cpp:3621-3626). Returns the refund, or null when the
+  // ship has none installed.
   sellOutfit(owned: OwnedShip, outfit: Outfit): number | null {
     const entry = this.newestOutfitEntry(owned, outfit.name);
     if (!entry) return null;
@@ -419,6 +510,131 @@ export class PlayerInfo {
     if (entry.count <= 0) {
       const index = owned.outfits.indexOf(entry);
       if (index >= 0) owned.outfits.splice(index, 1);
+    }
+    this.addStock(outfit.name, 1, entry.boughtDay);
+    this.account.credits += refund;
+    return refund;
+  }
+
+  // --- buy-back stock and planetary storage -----------------------------------
+
+  // How many of an outfit the buy-back stock holds (the reference's
+  // PlayerInfo::Stock, PlayerInfo.cpp:3603-3608).
+  stockCount(name: string): number {
+    return this.stock.get(name)?.length ?? 0;
+  }
+
+  // The price of buying one outfit — the reference's
+  // StockDepreciation().Value(selectedOutfit, day) (OutfitterPanel.cpp:513,
+  // 786): the oldest unit in stock prices at its record day (the stock
+  // record walks oldest-first, Depreciation::Depreciate isStock branch,
+  // Depreciation.cpp:320-357); no unit in stock → full price (the stock
+  // default, Depreciation.cpp:381-385).
+  stockPrice(outfit: Outfit): number {
+    const days = this.stock.get(outfit.name);
+    if (!days || days.length === 0) return outfit.cost;
+    return sellValue(outfit.cost, days[0], this.today());
+  }
+
+  // Transfer outfits into or out of the buy-back stock — the reference's
+  // PlayerInfo::AddStock (PlayerInfo.cpp:3612-3637). A positive count puts
+  // units in, each carrying the purchase day its transfer is recorded under
+  // (the reference's stockDepreciation.Buy); a negative count takes the
+  // oldest units out (use takeStockDay to consume their days). The reference
+  // resets a negative stock count to zero before adding (the "change your
+  // mind about selling it" case, :3617-3618) — with no negative state here
+  // there is nothing to reset.
+  addStock(name: string, count: number, boughtDay: number): void {
+    if (count <= 0) return;
+    let days = this.stock.get(name);
+    if (!days) {
+      days = [];
+      this.stock.set(name, days);
+    }
+    for (let i = 0; i < count; ++i) days.push(boughtDay);
+    // The reference's bins are day-ordered (Depreciation's map<int, int>);
+    // keep the unit list in the same order so the oldest is first.
+    days.sort((a, b) => a - b);
+  }
+
+  // Consume the oldest unit in stock and return its record day — the
+  // reference's AddStock(-1) → depreciation.Buy(outfit, day,
+  // &stockDepreciation) takes the stock record's oldest bin (Depreciation::
+  // Sell, Depreciation.cpp:302-317, isStock branch) and hands the day to the
+  // fleet record. Null when the stock holds no unit (a general-stock buy —
+  // the fleet record then takes today, Depreciation.cpp:202-227).
+  takeStockDay(name: string): number | null {
+    const days = this.stock.get(name);
+    if (!days || days.length === 0) return null;
+    const day = days.shift()!;
+    if (days.length === 0) this.stock.delete(name);
+    return day;
+  }
+
+  // The current planet's planetary storage — the reference's PlayerInfo::
+  // Storage (PlayerInfo.cpp:1651-1656): one hold per planet, created on
+  // first use. The reference asserts a planet is set ("can't get planetary
+  // storage in-flight"); every flow here runs landed.
+  storage(): CargoHold {
+    let hold = this.planetaryStorage.get(this.planetName);
+    if (!hold) {
+      hold = new CargoHold();
+      this.planetaryStorage.set(this.planetName, hold);
+    }
+    return hold;
+  }
+
+  // Uninstall one outfit from a ship into the current planet's storage — the
+  // reference's MoveOutfit(Ship → Storage) at quantity 1
+  // (OutfitterPanel.cpp:865-880): the ship's bound check (CanMoveOutfit's
+  // Ship source, ShipCanRemove) is the caller's job; the destination takes
+  // anything that can be removed from elsewhere (OutfitterPanel.cpp:700-706).
+  // The acquisition day travels with the entry (see CargoHold.ts). The
+  // reference's Ship → Cargo variant tries the fleet hold first and overflows
+  // into storage when it is full — no fleet hold exists in this build, so
+  // uninstall goes straight to storage. Returns false when the ship has none.
+  uninstallOutfit(owned: OwnedShip, outfit: Outfit): boolean {
+    const entry = this.newestOutfitEntry(owned, outfit.name);
+    if (!entry) return false;
+    const day = entry.boughtDay;
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      const index = owned.outfits.indexOf(entry);
+      if (index >= 0) owned.outfits.splice(index, 1);
+    }
+    this.storage().add(outfit.name, 1, day);
+    return true;
+  }
+
+  // Install one outfit from the current planet's storage onto a ship — the
+  // reference's MoveOutfit(Storage → Ship) at quantity 1
+  // (OutfitterPanel.cpp:958-980): no money moves (the reference's money check
+  // lives in the Shop source case), and the entry carries the stored
+  // acquisition day. The install-feasibility check (checkCanInstall) is the
+  // caller's job. Returns false when the storage holds none.
+  installFromStorage(owned: OwnedShip, outfit: Outfit): boolean {
+    const hold = this.storage();
+    if (hold.get(outfit.name) <= 0) return false;
+    const [entry] = hold.remove(outfit.name, 1);
+    owned.outfits.push({ name: outfit.name, count: 1, boughtDay: entry.boughtDay });
+    return true;
+  }
+
+  // Sell outfits from the current planet's storage back to the shop — the
+  // reference's MoveOutfit(Storage → Shop) (OutfitterPanel.cpp:946-953):
+  // remove up to the count, pay FleetDepreciation().Value(outfit, day, count)
+  // — the fleet record walks newest-first (Depreciation.cpp:320-357) — and
+  // AddStock the removed units. Our storage entries carry the days, so each
+  // unit prices at its own day and moves into stock with it. Returns the
+  // refund, or null when the storage holds none.
+  sellFromStorage(outfit: Outfit, count = 1): number | null {
+    const hold = this.storage();
+    if (hold.get(outfit.name) <= 0) return null;
+    const removed = hold.remove(outfit.name, count);
+    let refund = 0;
+    for (const entry of removed) {
+      refund += sellValue(outfit.cost, entry.boughtDay, this.today()) * entry.count;
+      this.addStock(outfit.name, entry.count, entry.boughtDay);
     }
     this.account.credits += refund;
     return refund;
