@@ -74,6 +74,40 @@ a commodity inventory wired to Free, the Trading panel, the daily supply
 economy, the harvest→flotsam→cargo chain, and re-pointing the 4 mineral
 gates at real outfit cargo.
 
+**Closed 2026-12-06 (the loop lands; traffic harvesting a documented
+partial).** New: `src/game/Erf.ts` (Taylor + erfc continued fraction,
+PRICE_LIMIT 20000, tradePrice with C's truncate-toward-zero; validated
+against a g++ `<cmath>` harness — max erf error 5.55e-16, zero price
+mismatches at 41 supply points × 5 bases including the truncation
+boundaries); `src/data/CommoditiesData.ts` (the 22 commodities, isSpecial =
+Size < 4, Trade.cpp:27-52); `src/game/Economy.ts` (the three-phase StepEconomy
+— deferred purchases GameData.cpp:461-466 (only negative tons recorded —
+buying never moves supply), exports .10 / keep .89 / drift Normal×2000,
+System.cpp:1101-1110, neighbor redistribution, snapshots); `src/game/Harvest.ts`
++ `src/data/MinablesData.ts` (payload parse — 34 minables, 16 harvest outfits;
+hit → depletion → binomial payload drops (Minable.cpp:251-283, Random.cpp:
+112-119) → box-split at TONS_PER_BOX 5 (Flotsam.h:83) → drift (Flotsam.cpp:
+75-118) → circular pickup bound (Ship.cpp:4424-4431) → hold clamp (CargoHold.cpp:
+523-537)); `src/ui/TradingScreen.ts` (the full panel — buy/sell = system.Trade
+per row, buy-all/sell-all, sell minables/outfits + store outfits behind the
+confirm, key set, Panel::Modifier scaling, TradingPanel.cpp:311-340, :217-276).
+Trade lines parsed into the system index (System.ts — 480/685 systems, 4800
+lines); the commodity inventory with Free semantics (commodities never block
+mission cargo, CargoHold.cpp:175-196) and cost basis; the require gates
+re-pointed at the OUTFIT path — measured first: Silicon/Lead are harvest
+outfits (harvesting.txt:112/:178), not commodities, and MissionAction.cpp:
+255-292 resolves positive counts as flagship-installed + pooled cargo, zero/
+negative across every ship; all 28 data gates resolve. Save/load carries
+commodities/cargoOutfits/costBasis/economy. The player-side harvest chain is
+complete end to end (mined silicon → hold → the [2.1] gates pass). Documented
+partials (Harvest.ts:34-48): traffic harvesting (AI.cpp:3366-3420 DoHarvesting)
+not modeled — traffic miners keep their visual hold and produce nothing;
+same-frame destruction vs the reference's next-step; flotsam boxes start at
+rest; the circular pickup bound instead of a swept mask; no harvested-record.
+60 new tests (Erf/CommoditiesData/Economy/Harvest/Random + Cargo/SaveLoad
+extensions); Silicon/Lead gate tests re-pointed at player.cargo; 695 total
+green.
+
 ### #2 Outfit inventory and storage — measured 2026-12-06
 
 **Reference (v0.11.4).** Outfit attachment (`source/Ship.cpp`): the `outfits`
@@ -981,9 +1015,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3, #4 and
-#6 closed (see their reports); the queue serializes by file conflict — #1
-economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3, #4, #6
+and #1 closed (see their reports); only #8 (the coverage hub, riding on all
+of them) remains. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions

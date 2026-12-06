@@ -99,7 +99,9 @@ orbital positions, animated asteroids.
 - **The in-game date advances** +1 day on game start and on every system
   entry (the reference's `Engine::Place`/`EnterSystem` → `AdvanceDate`). The
   reference also runs daily events and the daily economy on each advance —
-  not modeled (Milestone 4).
+  the daily economy steps here (closed 2026-12-06: the supply drift,
+  exports, redistribution and deferred purchases); the daily EVENTS are
+  still not modeled (Milestone 4).
 - **Planets, moons and stars are placed by the reference's
   `CalculatePeriods`/`SetDate`** — explicit `period` lines honored; the
   binary-orbit `offset` added to the angle; multi-star systems sum every
@@ -204,8 +206,11 @@ orbital positions, animated asteroids.
   name, the reference's display fallback). The reference's formation flying
   and cargo loads are absent.
 - **The mining hold is ours.** Miner hulls (those whose default outfits carry
-  mining equipment) hold at a minable asteroid and harvest; the reference has
-  no mining AI to port.
+  mining equipment) hold at a minable asteroid; the reference's harvesting
+  AI (AI.cpp:3366-3420 DoHarvesting) is not ported — traffic miners produce
+  nothing, and only the player's flagship collects flotsam (closed
+  2026-12-06: the player-side harvest chain is complete; the traffic side is
+  the documented partial, docs/PARITY-INVENTORY.md #1).
 - **A stuck ship expires.** The reference's ships leave by landing or
   jumping, never by expiring; a 240-second age cap catches a ship that gets
   stuck in the geometry.
@@ -315,10 +320,7 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   capacity sum counts every owned ship; the reference sums the ships at the
   player's planet, non-parked, with hired crew subtracted — PlayerInfo.cpp:
   1696-1712); outfit `require` gates (a commodity inventory would be needed);
-  a commodity inventory itself — nothing mines, harvests or trades in this
-  build, so Intro [2.1 Interceptor]'s "require Silicon 5" is unattainable and
-  its on-visit dialog fires instead of completing, exactly as the reference
-  behaves for a pilot who cannot mine; the in-flight offer locations
+  the in-flight offer locations
   (boarding/assisting/entering/transition — the offer step routes
   spaceport/landing only, so the invalid-start guards at the shipyard never
   fire); the daily toast messages (a passed deadline is warned and surfaced at
