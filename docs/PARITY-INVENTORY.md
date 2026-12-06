@@ -295,7 +295,11 @@ sweep of unregistered destroys (PlayerInfo.cpp:4884-4890). AI at the intro
 scale: escorts follow (AI.cpp:2264-2298) but re-place rather than jump with
 the flagship (EscortsReadyToJump, :126-143 — documented); plunderers engage
 via the existing politics-based traffic combat; timid flight-from-danger,
-nemesis targeting, plunders-of-non-enemy not modeled — recorded in code.
+nemesis targeting and the plunders target rules landed 2026-12-06 (wave
+4A — ShouldFlee + the flee action, the FindTarget nemesis/merciful/
+disables/plunders branches; the boarding/plunder-theft remainder and the
+NPC.ts block-form personality gap are the honest leftovers, documented in
+code).
 Fleets instantiate and on-triggers dispatch (closed 2026-12-06 — wave 3A:
 the NPC.cpp:663-696 conversion at first placement — the reference converts
 at Instantiate, a documented timing deviation — and the NPC::DoActions
@@ -953,11 +957,11 @@ hyperjumps, entry/previous records, name readers); the knowledge gating
 :3128-3143 — MapScreen's existing hasSeen/knowsName consumption now rides
 faithful rules). The Coalition: Ringworld Workers 1 oracle now offers
 end-to-end (#6's deferral warnings resolved). Documented partials (cited in
-code): ship-attribute
-live-outfit recompute; view-range reduced to direct links; entry jump-vs-
-hyperdrive; the event:/language:/reputation: condition write sides (the
+code): view-range reduced to direct links; entry jump-vs-
+hyperdrive; the event:/language: condition write sides (the
 combat-rating write closed 2026-12-06 — wave 2; the in-flight locations +
-shipyard/outfitter offer surfaces closed 2026-12-06 — wave 3B);
+shipyard/outfitter offer surfaces closed 2026-12-06 — wave 3B; the
+reputation: write side closed 2026-12-06 — wave 4B);
 visit-dialog text only; failMission applies at once vs the reference's
 deferred "when safe" removal (same end state); action conditions apply
 before the fails. 70+ tests across the registry/filters/conditions/knowledge/
@@ -1140,17 +1144,14 @@ Engine.cpp:1835-1837); escort re-place vs the jump-gated routing
 app-layer reductions headless-testable.
 
 **Reported — unimplemented parity (deterministic once built; each is a
-scope decision, not a verification gap):** the
-personality catalog beyond intro scale (L, partially human-audit); live-outfit recompute for ship
-attributes (S); the event:/language:/reputation: WRITE sides (reads work
-through plain entries — writes need campaign events or the reputation
-model; mixed); bay propagation. The chassis-depreciation
+scope decision, not a verification gap):** bay propagation. The chassis-depreciation
 record and the negative stock state were RE-MEASURED 2026-12-06 and stay
 absent by decision (no observable reader in this build — documented in
 code, no dead code). CLOSED since the audit: traffic harvesting + the
 harvested-record + the combat-rating write (wave 2); NPC fleet
 instantiation + on-trigger NPCActions (wave 3A); in-flight offer locations
-+ shipyard/outfitter offer surfaces (wave 3B).
++ shipyard/outfitter offer surfaces (wave 3B); personality catalog +
+live-outfit recompute + the reputation: write side (wave 4).
 
 **Parity-completion run (owner: "implement the unimplemented parity,
 please") — wave status, 2026-12-06:** wave 1 CLOSED — whole-tree phrase
@@ -1197,12 +1198,27 @@ scan asymmetry), the shipyard/outfitter panels run the offer step (the
 surface stays unwired, zero data reach). 45 tests. A pre-existing
 date-aliasing bug was found and reported (PlayerInfo.new binds the scenario
 Date by reference — days-since-start reads 0 forever, gating the shipyard
-guards' real app reach) — queued for wave 4.
-Wave 4: personality catalog ‖ live-outfit recompute + reputation wiring.
-Blocked by absent mechanics,
+guards' real app reach) — FIXED in wave 4B (the value copy per
+PlayerInfo.cpp:271 + the flagship gate on the placement advance per
+Engine.cpp:1472-1478). Wave 4 CLOSED 2026-12-06 — 4A: the personality
+catalog (Personality.cpp/h ported whole — 39 traits, the composite/lookup
+rules, the real-data shapes; reach: 1466 blocks — 239 fleet defs, 1211
+npc, 16 person) + the AI behaviors it drives (FindTarget's modifier
+branches, the nemesis/merciful/disables/plunders rules, ShouldFlee + the
+flee action with the exits, the stay/linger/mining gates, the launch
+traits, the disabled-target fire gate; the feel half is the owner's
+human-audit; the NPC.ts block-form personality gap — 38 of 1249 —
+reported, queued as a follow-up) ‖ 4B: the date-aliasing fix + the
+live-outfit recompute (the live aggregate at every read, the hold resize
+riding all five outfit-change flows; 10 of the Shuttle catalog's 17
+attribute keys move with outfits, 61/74 human ships get their drive only
+from a default outfit) + the reputation: write side (the politics model
+injected, the truncating provider, the assign grammar routed, the
+mission/conversation write sites pinned on real data; event:/language:
+stay blocked). 65 tests. Blocked by absent mechanics,
 documented not faked: `event:` writes (campaign events, Milestone 4),
-boarding offers (no ship-boarding), bay propagation (no fighters/bays in
-the flight view).
+`language:` writes (no language model), boarding offers (no ship-boarding),
+bay propagation (no fighters/bays in the flight view).
 
 **Human-audit dynamic gameplay (no test can capture it beyond the
 mechanics):** escort-following and timid-AI feel; formation choreography
