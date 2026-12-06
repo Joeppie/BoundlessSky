@@ -99,7 +99,8 @@ CDN cache heals; a reload afterwards restores it.
 The game is playable by touch, in either orientation. The reference is
 keyboard-only; the touch scheme is ours:
 
-- **Steer**: hold anywhere on the map — the ship turns toward your finger.
+- **Thrust & steer**: hold anywhere off a planet — the ship turns toward your
+  finger and thrusts until you lift. Release to coast.
 - **Fire**: hold the round Fire button (the Tab key's equivalent).
 - **Target**: the Next / Nearest / Enemy row picks a ship; the Enemy button
   uses the same government test combat uses for friendly fire.

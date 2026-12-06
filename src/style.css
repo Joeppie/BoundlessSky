@@ -3408,10 +3408,18 @@ body.touch-forced .map-buttons { right: 3.4rem; }
 .fs-button-hint.is-visible { opacity: 1; }
 
 /* Touch hygiene: no double-tap zoom on buttons, no tap highlight, and no
-   text selection on the chrome (name fields keep selection). */
+   text selection or long-press chrome anywhere — the selection handles and
+   the "select text" toolbar over a game are dead weight (the flight view's
+   labels are SVG text, and a held thumb lands on them). Name fields keep
+   selection; the context menu stays dead outside them (main.ts). */
 button { touch-action: manipulation; }
-body { -webkit-tap-highlight-color: transparent; }
-.flight-header, .flight-hud, .flight-touch {
+body {
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+input, textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }

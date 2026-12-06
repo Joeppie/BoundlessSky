@@ -2,10 +2,9 @@ import { test, expect } from '@playwright/test';
 
 // The phone control scheme. The controls are forced on with the localStorage
 // flag (src/util/device.ts) so a desktop browser can drive them; the suite
-// checks what a thumb needs: hold-to-fire, the targeting row, the header Map
-// button, and a shipyard whose Leave/Buy stay reachable without hunting for
-// the fold. Hold-to-steer on the map is FlightScreen's own gesture and is
-// covered by the flight specs on desktop.
+// checks what a thumb needs: hold-to-fire, hold-to-thrust on the view, the
+// targeting row, the header Map button, and a shipyard whose Leave/Buy stay
+// reachable without hunting for the fold.
 
 async function reachShipyard(page): Promise<void> {
   await page.goto('/');
@@ -86,6 +85,52 @@ test.describe('mobile flight controls', () => {
     await expect(page.locator('.flight-touch')).toBeHidden();
     await page.locator('.map-overlay .map-button', { hasText: 'Done' }).click();
     await expect(page.locator('.flight-touch')).toBeVisible();
+  });
+
+  test('hold-to-thrust: pressing the view drives the ship, releasing coasts', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
+    await reachShipyard(page);
+    await buyAndFly(page);
+    await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+
+    const speed = async (): Promise<number> => {
+      const text = await page.locator('.flight-speed-current').textContent();
+      return parseInt(text ?? '0', 10);
+    };
+    const before = await speed();
+    expect(before).toBeGreaterThan(0);
+
+    // The hold: press off a planet and the ship turns toward the held point
+    // and thrusts. Poll the speed instead of betting on one window — under a
+    // loaded machine the engine loop (rAF) can run few steps per wall second,
+    // and the climb is ~4 u/s per step (the keyboard thrust test's numbers).
+    const view = page.locator('.flight-map');
+    const box = (await view.boundingBox())!;
+    await view.dispatchEvent('pointerdown', {
+      pointerId: 1,
+      isPrimary: true,
+      pointerType: 'touch',
+      clientX: box.x + box.width * 0.75,
+      clientY: box.y + box.height * 0.5,
+    });
+    let rose = before;
+    for (let i = 0; i < 60 && rose <= before + 30; i += 1) {
+      await page.waitForTimeout(200);
+      rose = await speed();
+    }
+    // The release, then the readout — the speed at the moment of release is
+    // what the coast holds (reading before the release would catch the ship
+    // still climbing).
+    await view.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'touch' });
+    const held = await speed();
+
+    expect(held).toBeGreaterThan(before + 30);
+
+    // Momentum — no drag while coasting, so the speed holds.
+    await page.waitForTimeout(500);
+    const coast = await speed();
+    expect(Math.abs(coast - held)).toBeLessThanOrEqual(2);
+    await expect(page.locator('.flight-status')).toHaveText('coasting');
   });
 
   test('the shipyard footer stays reachable on a phone', async ({ page }) => {

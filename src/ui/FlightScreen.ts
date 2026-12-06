@@ -512,7 +512,7 @@ export class FlightScreen {
 
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold the map to steer toward your finger; the Fire button, the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
+    hint.textContent = 'Click a planet to target it. Click it again, or press L, to fly there and land. W/Up thrust, S/Down reverse, A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons. T targets a ship, H hails it. On touch: hold anywhere off a planet to thrust toward your finger (the ship turns to face it); the Fire button, the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
     hud.appendChild(hint);
 
     const inner = document.createElement('div');
@@ -2104,8 +2104,12 @@ export class FlightScreen {
     // toward the held point (a held keyboard turn key wins when both are set).
     let turn = this.input.turn;
     if (this.touchSteer && turn === 0) turn = this.touchTurnValue();
+    // The hold thrusts too — the phone's thrust: press anywhere off a planet
+    // and the ship drives toward the held point until the thumb lifts.
+    let thrust = this.input.thrust;
+    if (this.touchSteer) thrust = true;
     const keyboard: FlightInput = {
-      thrust: this.input.thrust,
+      thrust,
       reverse: this.input.reverse,
       stop: this.input.stop,
       turn,
@@ -2589,9 +2593,9 @@ export class FlightScreen {
   // --- input + lifecycle ───────────────────────────────────────────────────
 
   // --- touch steering (phone) ------------------------------------------------
-  // Press-and-hold the map (off a planet) to turn the ship toward the held
-  // point; release to stop. The phone's substitute for the A/D turn keys,
-  // which have no touch equivalent.
+  // Press-and-hold the map (off a planet) to drive toward the held point:
+  // the ship turns to face it and thrusts until the thumb lifts. The phone's
+  // substitute for the W/A/D keys, which have no touch equivalent.
   private touchSteer: { x: number; y: number } | null = null;
   private steerRect: { left: number; top: number; width: number; height: number } | null = null;
 

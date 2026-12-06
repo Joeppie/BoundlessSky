@@ -33,6 +33,19 @@ function scheduleShootingStar(): void {
 
 async function boot(): Promise<void> {
   if (!app) throw new Error('#app element not found');
+
+  // The browser's long-press chrome — selection handles, the context menu —
+  // over a game is dead weight (the CSS already kills selection outside the
+  // name fields). Suppress both inside the app root; a right-click on an
+  // input keeps its menu.
+  const noChrome = (event: Event): void => {
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    event.preventDefault();
+  };
+  app.addEventListener('contextmenu', noChrome);
+  app.addEventListener('selectstart', noChrome);
+
   const game = new Game(app);
 
   // The global fullscreen switch (touch devices): fixed chrome over every
