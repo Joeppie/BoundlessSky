@@ -3,6 +3,14 @@
 //
 // States (faithful to the reference): scenarios that are DISPLAYED are shown,
 // but cannot be started (they're locked); UNLOCKED scenarios start the game.
+//
+// Selection is DELIBERATE (owner, 2026-12-06: "I dont need to click the
+// scenario.. that is wrong, that should be necessary"): nothing is
+// preselected and hovering is visual only — a click (or an arrow key, the
+// reference's own navigation, StartConditionsPanel.cpp:155-176) must pick
+// the scenario before Start arms. The reference preselects the first
+// scenario (StartConditionsPanel.cpp:97) and lets Enter confirm it at once;
+// this build deliberately deviates so the choice is always made.
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -29,7 +37,8 @@ export class StartConditionsScreen {
   private infoStatusEl: HTMLElement;
   private audio: Audio;
   private starts: StartConditions[];
-  private selected = 0;
+  // No preselection — the owner requires a deliberate pick (see the header).
+  private selected = -1;
   private onStart: (start: StartConditions) => void;
   private onBack: () => void;
 
@@ -159,21 +168,32 @@ export class StartConditionsScreen {
       lock.textContent = start.state === StartState.UNLOCKED ? 'UNLOCKED' : 'LOCKED';
 
       row.append(index, text, lock);
+      // Click selects; hover is visual only (the reference: StartConditionsPanel.cpp
+      // :224-231 hover vs :210-217 click selection — no hover-select there).
       row.addEventListener('click', () => this.select(i));
-      row.addEventListener('mouseenter', () => {
-        if (i !== this.selected) {
-          this.audio.play('soft');
-          this.select(i);
-        }
-      });
 
       this.listEl.appendChild(row);
     });
   }
 
   private renderInfo(): void {
-    const start = this.starts[this.selected];
-    if (!start) return;
+    const start = this.selected >= 0 ? this.starts[this.selected] : null;
+    if (!start) {
+      // Nothing deliberately picked yet: prompt, empty details, Start disarmed.
+      this.thumbnailEl.style.display = 'none';
+      this.infoName.textContent = 'Choose your start';
+      this.infoStatusEl.textContent = '';
+      this.infoStatusEl.classList.remove('is-unlocked', 'is-locked');
+      for (const role of ['date', 'planet', 'system', 'credits', 'debt']) {
+        this.detailValue(role).textContent = '—';
+      }
+      this.infoDescription.textContent =
+        'Click a scenario to read its story, then start — or move with the arrow keys.';
+      this.infoDescription.classList.remove('is-locked');
+      this.startButton.disabled = true;
+      this.startButton.classList.add('is-disabled');
+      return;
+    }
 
     const unlocked = start.state === StartState.UNLOCKED;
     const thumbnail = start.getThumbnail();
@@ -210,7 +230,10 @@ export class StartConditionsScreen {
   }
 
   private start(): void {
-    const start = this.starts[this.selected];
+    // No deliberate pick yet (selected < 0), or a locked scenario: nothing
+    // starts (the reference gates confirm on "unlocked start" —
+    // StartConditionsPanel.cpp:179-181).
+    const start = this.selected >= 0 ? this.starts[this.selected] : null;
     if (!start) return;
     if (start.state !== StartState.UNLOCKED) {
       this.audio.play('failure');
@@ -232,19 +255,21 @@ export class StartConditionsScreen {
     const len = this.starts.length;
     switch (event.key) {
       case 'ArrowUp':
-        this.select((this.selected - 1 + len) % len);
+        // From no selection, wrap to the last (the reference wraps too —
+        // StartConditionsPanel.cpp:161-166).
+        this.select(this.selected < 0 ? len - 1 : (this.selected - 1 + len) % len);
         this.audio.play('soft');
         return true;
       case 'ArrowDown':
-        this.select((this.selected + 1) % len);
+        this.select(this.selected < 0 ? 0 : (this.selected + 1) % len);
         this.audio.play('soft');
         return true;
       case 'PageUp':
-        this.select(Math.max(0, this.selected - Math.max(1, len - 1)));
+        this.select(this.selected < 0 ? len - 1 : Math.max(0, this.selected - Math.max(1, len - 1)));
         this.audio.play('soft');
         return true;
       case 'PageDown':
-        this.select(Math.min(len - 1, this.selected + Math.max(1, len - 1)));
+        this.select(this.selected < 0 ? 0 : Math.min(len - 1, this.selected + Math.max(1, len - 1)));
         this.audio.play('soft');
         return true;
       case 'Enter':

@@ -40,6 +40,7 @@ async function startPilotWithShuttle(page: Page) {
   });
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
+  await page.locator('.startconditions-row').first().click(); // deliberate pick (no preselection)
   await page.keyboard.press('Enter'); // the default scenario
 
   await expect(page.locator('.conversation-name-input').first()).toBeVisible({ timeout: 15_000 });

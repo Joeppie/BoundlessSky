@@ -35,9 +35,15 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
   await expect(page.locator('.startconditions-row')).toHaveCount(5);
-  // The default scenario is first (UNLOCKED).
+  // The owner's requirement (2026-12-06): starting demands a deliberate pick —
+  // Enter alone does nothing while no scenario is selected.
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.startconditions-screen')).toBeVisible();
+  // The default scenario is first (UNLOCKED) — and nothing is preselected
+  // (the owner's deliberate-pick requirement, 2026-12-06): click it, confirm.
   await expect(page.locator('.startconditions-row').first()).toContainText('Endless Sky');
-  await page.keyboard.press('Enter'); // start the default scenario
+  await page.locator('.startconditions-row').first().click();
+  await page.keyboard.press('Enter'); // start the chosen scenario
 
   // The intro conversation: name prompt.
   await expect(page.locator('.conversation-screen')).toBeVisible();
@@ -121,6 +127,7 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
+  await page.locator('.startconditions-row').first().click(); // deliberate pick (no preselection)
   await page.keyboard.press('Enter');
 
   // Intro conversation → name → done.

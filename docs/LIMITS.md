@@ -516,7 +516,13 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   conversation → planet menu, with the shipyard opening over it when the pilot
   owns no ship → buy → the planet menu offers the intro mission conversation →
   Depart) is the only flow, following the reference's sequence
-  (`StartConditionsPanel.cpp:255-277`, `PlanetPanel.cpp:186-198`). No scenario
+  (`StartConditionsPanel.cpp:255-277`, `PlanetPanel.cpp:186-198`). The picker
+  requires a DELIBERATE pick (owner, 2026-12-06): nothing is preselected and
+  hovering is visual only — a click (or an arrow key, the reference's own
+  navigation) must choose the scenario before Start arms; the reference
+  preselects the first scenario and lets Enter confirm it at once
+  (`StartConditionsPanel.cpp:97/:179-181`), a deviation this build keeps on
+  purpose. No scenario
   loading beyond the default; no other start conditions. There is no landing or
   quest splash: the reference opens no screen of its own at those points, and
   neither do we.
