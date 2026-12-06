@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
 import { Mission, parseMission } from './Mission.ts';
+import { SHIP_EVENT } from './NPC.ts';
 import { pickMissionOffer, sortMissionOffers } from './MissionPool.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
@@ -142,9 +143,14 @@ describe('The mission pool (intro missions.txt)', () => {
     const player = freshPilot();
     const warnings: string[] = [];
     parseIntroMissionPool(introRoot(), player.conditions, (m) => warnings.push(m));
-    // The interceptor tier's escort NPCs, the Delve line's map marks.
-    expect(warnings.some(w => w.includes('Intro [1 Interceptor]') && w.includes('npc'))).toBe(true);
+    // The npc keys resolve into the NPC model (gap #3) — the escort line's
+    // blocks parse silently now; the Delve line's map marks still warn.
+    expect(warnings.some(w => w.includes('npc'))).toBe(false);
     expect(warnings.some(w => w.includes('mark'))).toBe(true);
+    // The interceptor tier's escort mission carries its two npc blocks.
+    const escort = parseIntroMissionPool(introRoot(), player.conditions).missions
+      .find(m => m.name === 'Intro [1 Interceptor]')!;
+    expect(escort.npcs.length).toBe(2);
   });
 
   it('resolves the file-level substitutions for the running start', () => {
@@ -624,5 +630,171 @@ mission "Test Blocked"
     // (docs/LIMITS.md); <first> is layered by the caller (Game.missionText).
     expect(mission.blockedText(player)).toBe('You need <capacity> and you do not meet the terms, <first>.');
     expect(mission.canAccept(player)).toBe(false);
+  });
+});
+
+describe('The escort line\'s NPC gates (gap #3 — real data over the lifecycle)', () => {
+  // The 4 escort missions of the intro line: a pirate hazard block and a
+  // `save` convoy block (the #3 report's table). The gates are the
+  // reference's — IsSatisfied requires every NPC HasSucceeded
+  // (Mission.cpp:1123-1125), IsFailed any NPC HasFailed (:1158-1160),
+  // HasSucceeded/HasFailed at NPC.cpp:522-578 / 599-618 — walked through
+  // the takeoff → flight → landing lifecycle the app runs.
+
+  function escort(player: PlayerInfo, name: string): Mission {
+    const pool = poolFor(player);
+    const mission = pool.missions.find(m => m.name === name)!;
+    player.acceptMission(mission);
+    return mission;
+  }
+
+  it('walks Intro [1 Interceptor]: the convoy lives, the destination completes it', () => {
+    const player = freshPilot();
+    const mission = escort(player, 'Intro [1 Interceptor]');
+    // Accept instantiates the NPCs: "<npc>" fills from the last block's
+    // first ship (NPC.cpp:704-708) — the convoy's "Horn of Plenty" (:820).
+    expect(mission.npcSubs.get('<npc>')).toBe('Horn of Plenty');
+    expect(mission.npcSubs.get('<npc model>')).toBe('Freighter');
+    // Takeoff re-evaluates the spawn conditions (Engine.cpp:284-286): the
+    // empty toSpawn blocks were spawned at parse (NPC.cpp:242-243).
+    player.takeOff();
+    expect(mission.npcs.every(npc => npc.shouldSpawn())).toBe(true);
+    // Convoy alive: the save block's succeedIf is 0 and nothing failed —
+    // landing at the destination completes: payment, conversation,
+    // conditions (PlayerInfo.cpp:4928-4945).
+    const before = player.account.credits;
+    const events = player.checkLanded('Gemstone');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('completed');
+    if (events[0].kind !== 'completed') throw new Error('unreachable');
+    expect(events[0].conversationName).toBe('interceptor escort end');
+    expect(player.account.credits - before).toBe(35000);
+    expect(player.conditions.get('Intro [1 Interceptor]: done')).toBe(1);
+    expect(player.conditions.get('Intro [1 Interceptor]: active')).toBe(0);
+  });
+
+  it('a freighter destroyed in flight fails the mission at the landing', () => {
+    const player = freshPilot();
+    const mission = escort(player, 'Intro [1 Interceptor]');
+    player.takeOff();
+    // A pirate destroys one of the convoy's Freighters: the DESTROY bit
+    // lands on the save block (failIf DESTROY, NPC.cpp:89-90), the block
+    // fails, and any failed NPC fails the mission (Mission.cpp:1158-1160).
+    const convoy = mission.npcs[1];
+    const result = mission.doShipEvent(
+      { ship: convoy.ships[1], type: SHIP_EVENT.DESTROY, actorIsPlayer: false },
+      player.systemName,
+    );
+    expect(result.handled).toBe(true);
+    expect(result.failedNow).toBe(true);
+    expect(mission.isFailedNow(player)).toBe(true);
+    // The landing's fail path: the mission fails, ": failed" is written.
+    const events = player.checkLanded('Gemstone');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('failed');
+    expect(player.conditions.get('Intro [1 Interceptor]: failed')).toBe(1);
+    expect(player.conditions.get('Intro [1 Interceptor]: done')).toBe(0);
+  });
+
+  it('killing the pirates changes nothing — the save gate is only DESTROY on the convoy', () => {
+    const player = freshPilot();
+    const mission = escort(player, 'Intro [1 Interceptor]');
+    player.takeOff();
+    // Both pirates destroyed: the bare block has no failIf, and its
+    // destroy-while-owing clause needs an owed succeedIf bit (NPC.cpp:
+    // 610-613) — there is none. The convoy gates the mission alone.
+    const pirates = mission.npcs[0];
+    for (const ship of pirates.ships)
+      mission.doShipEvent({ ship, type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, player.systemName);
+    expect(pirates.hasFailed()).toBe(false);
+    expect(mission.isFailedNow(player)).toBe(false);
+    const events = player.checkLanded('Gemstone');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('completed');
+  });
+
+  it('the landing sweep routes unregistered destroys (PlayerInfo.cpp:4884-4890)', () => {
+    const player = freshPilot();
+    const mission = escort(player, 'Intro [1 Interceptor]');
+    player.takeOff();
+    // A destroy that never reached the mission (the reference's
+    // self-destruct case): the ship is destroyed, no event recorded. The
+    // landing sweep routes it, and the mission fails like any registered
+    // destroy.
+    const convoy = mission.npcs[1];
+    convoy.ships[0].destroyed = true;
+    const events = player.checkLanded('Gemstone');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('failed');
+    expect(convoy.ships[0].events & SHIP_EVENT.DESTROY).toBeTruthy();
+  });
+
+  it('takeoff re-evaluates the spawn conditions (PlayerInfo.cpp:1819-1821, Engine.cpp:284)', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Convoy Gate"
+	source "A"
+	destination "B"
+	npc save
+		to spawn
+			has "convoy ready"
+		ship "Freighter" "Slow Pole"
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    player.acceptMission(mission);
+    // The condition does not hold: the block has not spawned — its
+    // objectives are ignored (NPC.cpp:522-527), nothing fails.
+    player.takeOff();
+    expect(mission.npcs[0].shouldSpawn()).toBe(false);
+    expect(mission.isFailedNow(player)).toBe(false);
+    // The condition passes at the next takeoff: the block spawns, and a
+    // destroy of its ship now fails the mission.
+    player.conditions.add('convoy ready', 1);
+    player.takeOff();
+    expect(mission.npcs[0].shouldSpawn()).toBe(true);
+    mission.doShipEvent(
+      { ship: mission.npcs[0].ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: false },
+      player.systemName,
+    );
+    expect(mission.isFailedNow(player)).toBe(true);
+  });
+
+  it('an accompanied ship left behind fires the on-visit dialog at the destination', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Escort Visit"
+	source "A"
+	destination "B"
+	npc accompany save
+		ship "Freighter" "Faithful"
+	on visit
+		dialog phrase "generic arrived-without-npc dialog"
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    player.acceptMission(mission);
+    // "<npc>" fills from the escorted ship (NPC.cpp:704-708) — the phrase
+    // ("You have reached <planet>, but you left the <npc> behind!…") draws
+    // it at the visit (Phrase.test.ts covers the phrase's parts).
+    expect(mission.npcSubs.get('<npc>')).toBe('Faithful');
+    // The escort is elsewhere in the universe: the accompany gate withholds
+    // success (NPC.cpp:537-563) — landing at the destination visits. (The
+    // intro line's own escort blocks are bare `save` — their visit phrases
+    // are unreachable by the same reference rule; the mechanism is the
+    // accompanied block's.)
+    mission.npcs[0].ships[0].system = 'Elsewhere';
+    expect(mission.canCompleteAt('B', player)).toBe(false);
+    const events = player.checkLanded('B');
+    expect(events.length).toBe(1);
+    expect(events[0].kind).toBe('visited');
+    if (events[0].kind !== 'visited') throw new Error('unreachable');
+    expect(mission.onVisitPhrase).toBe('generic arrived-without-npc dialog');
+    // Landing elsewhere: nothing.
+    expect(player.checkLanded('C')).toEqual([]);
+    // The escort arrives with the player: success returns, the destination
+    // completes.
+    mission.npcs[0].ships[0].system = player.systemName;
+    expect(mission.canCompleteAt('B', player)).toBe(true);
   });
 });

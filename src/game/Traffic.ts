@@ -116,13 +116,18 @@ export interface TrafficShip {
   mineIndex: number;
   age: number;
   dead: boolean;
+  // True for a mission NPC's ship (src/game/NPC.ts, spawned by the flight
+  // view): the expiry net below does not cull it — a convoy escort flies
+  // for as long as the mission lives, not for MAX_AGE seconds.
+  npc: boolean;
   // The combat AI's state for this ship (src/game/TrafficCombat.ts), built by
   // the flight view when it has the weapon specs; null while the ship has no
   // combat state (unarmed hulls never fight).
   combat: TrafficCombatState | null;
-  // The test swarm's formation slot behind the player (ours — the reference's
-  // traffic never follows the player, docs/LIMITS.md); null for ordinary
-  // traffic.
+  // The formation slot behind the player (ours — the reference's traffic
+  // never follows the player, docs/LIMITS.md); null for ordinary traffic.
+  // Mission escort NPCs use it too (the reference's escorts follow the
+  // flagship — AI.cpp:133, :2267 area).
   follow: { radius: number; lateral: number } | null;
 }
 
@@ -368,6 +373,7 @@ export function assembleTrafficShip(
     mineIndex: -1,
     age: 0,
     dead: false,
+    npc: false,
     combat: null,
     follow,
   };
@@ -492,7 +498,9 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
   for (const ship of ships) {
     if (ship.dead) continue;
     ship.age += STEP_SECONDS;
-    if (ship.age > MAX_AGE) {
+    // The safety net spares mission NPC ships — an escort convoy flies for
+    // as long as the mission lives.
+    if (ship.age > MAX_AGE && !ship.npc) {
       ship.dead = true;
       continue;
     }
@@ -552,7 +560,9 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     }
 
     if (ship.follow && ctx.player) {
-      // The test swarm keeps its formation slot behind the player.
+      // The formation slot behind the player — the test swarm's, and the
+      // mission escort NPCs' (the reference's escorts keep station with
+      // their parent, AI.cpp:2267 area; the slot geometry is ours).
       const facingRad = (ctx.player.facing * Math.PI) / 180;
       const backX = -Math.sin(facingRad);
       const backY = Math.cos(facingRad);

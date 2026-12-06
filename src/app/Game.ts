@@ -924,6 +924,11 @@ export class Game {
     subs.set('<destination>', mission.destination);
     subs.set('<origin>', mission.source);
     for (const [key, value] of mission.substitutions) subs.set(key, value);
+    // The NPC substitutions (Mission.cpp:1697-1707 → NPC.cpp:704-708):
+    // "<npc>" — the last NPC block's first ship's given name — and
+    // "<npc model>", filled at instantiate (accept). They layer over the
+    // mission's own substitutions, the reference's shared-map order.
+    for (const [key, value] of mission.npcSubs) subs.set(key, value);
     if (mission.cargoName) {
       subs.set('<commodity>', mission.cargoName);
       subs.set('<tons>', MassString(mission.cargoSize));
@@ -1185,6 +1190,13 @@ export class Game {
       if (!this.player.acceptedMissions.some(m => m.name === mission.name)) {
         this.player.acceptedMissions.push(mission);
       }
+      // The NPCs re-instantiate like the timers: the home system and the
+      // "<npc>"/"<npc model>" substitutions are deterministic from the data
+      // (the reference persists them through NPC::Save). The reference keys
+      // the home on the accept-time origin system; this re-derives it from
+      // the loaded position — and the ships' runtime state (event bits,
+      // destroys) is not in this save schema (the header's note).
+      mission.instantiateNPCs(this.player.systemName);
       // The resolved deadline comes back with the mission (the reference
       // writes it into the save file, Mission::Save). An accepted mission is
       // not offered again — its ": offered" condition already says so.

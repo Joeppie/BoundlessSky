@@ -13,10 +13,11 @@
 //     HasSpace (cargo bunks); cargo and bunks are not modeled
 //     (docs/LIMITS.md), so space is always available here.
 //   - CanComplete (Mission.cpp:1093): landed on the destination and
-//     IsSatisfied — here: toComplete tests and the mission is not failed.
-//     Waypoints, stopovers and NPC objectives do not exist in this model.
-//   - IsFailed  (Mission.cpp:1153): toFail tests or the failed flag (a
-//     passed deadline sets it — CheckDeadline, Mission.cpp:956).
+//     IsSatisfied — here: toComplete tests, the NPC objectives (NPC.ts —
+//     every NPC HasSucceeded), the timers and the on-complete requirements.
+//     Waypoints and stopovers do not exist in this model.
+//   - IsFailed  (Mission.cpp:1153): toFail tests, any NPC HasFailed, or the
+//     failed flag (a passed deadline sets it — CheckDeadline, Mission.cpp:956).
 //
 // The condition assignments each trigger makes are the reference's exact
 // strings (Mission::Do, Mission.cpp:1289-1336), applied by PlayerInfo:
@@ -29,6 +30,12 @@ import type { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import { GameAction } from './GameAction.ts';
+import {
+  NPC,
+  parseNPC,
+  type NpcDoResult,
+  type NpcShipEvent,
+} from './NPC.ts';
 import {
   MissionTimer,
   parseMissionTimer,
@@ -43,10 +50,15 @@ import { Date as GameDate } from '../util/Date.ts';
 // its passengers the free bunks); meetsRequirements is the on-complete
 // action's requirement gate (MissionAction.cpp:255-292, reduced to the
 // commodity requirements — outfit requirements need the inventory model).
+// systemName is the player's current system (the reference's
+// PlayerInfo::GetSystem) — the NPC presence gates read it; empty when the
+// caller has no system (a ship with no system counts as present,
+// NPC.cpp:556-559).
 export interface MissionPlayer {
   conditions: ConditionsStore;
   hasSpace(mission: Mission): boolean;
   meetsRequirements(required: Map<string, number>): boolean;
+  systemName?: string;
 }
 
 export class Mission {
@@ -128,6 +140,16 @@ export class Mission {
   // Mission.cpp:1402-1406). Independent of the deadline below: the deadline
   // is date-based, the timer is a frame countdown.
   timers: MissionTimer[] = [];
+  // The mission's NPC blocks (`npc` keys, Mission.cpp:346-347 → NPC.ts):
+  // the escort convoys to keep alive and the adversary spawners of the
+  // intro line. Their gates fold into isSatisfiedNow / isFailedNow (the
+  // reference's IsSatisfied / IsFailed, Mission.cpp:1123-1125 / 1158-1160).
+  npcs: NPC[] = [];
+  // The substitutions the NPC instantiation fills (Mission.cpp:1697-1707):
+  // "<npc>" — the last NPC block's first ship's given name — and
+  // "<npc model>" (NPC.cpp:704-708). The visit/complete text layers read
+  // them (Game.missionText, ConversationScreen.missionSubstitutions).
+  npcSubs = new Map<string, string>();
   // The deadline: a fixed date (`deadline <day> <month> <year>`, resolved at
   // parse) or a relative one (`deadline [base] [multiplier]`, resolved when
   // the mission is instantiated — the reference resolves it at Instantiate
@@ -180,10 +202,10 @@ export class Mission {
 
   // Whether the mission is complete when landed on the given planet — the
   // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149),
-  // minus waypoints/stopovers/NPCs (none of which this model has): the
-  // destination, the to-complete conditions, the non-optional timers and the
-  // on-complete action's requirements (Intro [2.1 Interceptor]'s five tons
-  // of silicon).
+  // minus waypoints/stopovers (which this model does not have): the
+  // destination, the to-complete conditions, the NPC objectives, the
+  // non-optional timers and the on-complete action's requirements (Intro
+  // [2.1 Interceptor]'s five tons of silicon).
   canCompleteAt(planet: string, player: MissionPlayer): boolean {
     if (this.failed) return false;
     if (this.destination && this.destination !== planet) return false;
@@ -225,11 +247,16 @@ export class Mission {
     return true;
   }
 
-  // Whether the mission has failed — the reference's IsFailed (Mission.cpp:1153),
-  // minus the NPC objectives.
+  // Whether the mission has failed — the reference's IsFailed
+  // (Mission.cpp:1153-1165): the failed flag, the to-fail conditions, or
+  // ANY NPC having failed (:1158-1160 — the loop returns true on the first;
+  // a `save` convoy ship destroyed is the intro line's case).
   isFailedNow(player: { conditions: ConditionsStore }): boolean {
     if (this.failed) return true;
-    return this.hasToFail && this.toFail.test();
+    if (this.hasToFail && this.toFail.test()) return true;
+    for (const npc of this.npcs)
+      if (npc.hasFailed()) return true;
+    return false;
   }
 
   // The offerable-but-unacceptable message, with the reference's "<conditions>"
@@ -272,19 +299,26 @@ export class Mission {
     return false;
   }
 
-  // Whether the mission's completion is satisfiable right now — the reference's
-  // IsSatisfied (Mission.cpp:1105-1149) minus the waypoints, stopovers and NPC
-  // objectives this model does not have: the to-complete conditions, the
-  // non-optional timers (:1126-1129 — every non-optional timer must be
-  // complete; an optional timer gates nothing) and the on-complete action's
-  // requirements. The mission panel dims the entries this returns false for,
-  // and the star map colours their pointers (MapPanel.cpp:1713-1760: the
-  // active vs blocked mission colors).
+  // Whether the mission's completion is satisfiable right now — the
+  // reference's IsSatisfied (Mission.cpp:1105-1149) minus the waypoints and
+  // stopovers this model does not have: the to-complete conditions, the NPC
+  // objectives (:1123-1125 — every NPC HasSucceeded; an unspawned NPC has
+  // succeeded, NPC.cpp:522-527), the non-optional timers (:1126-1129 —
+  // every non-optional timer must be complete; an optional timer gates
+  // nothing) and the on-complete action's requirements. The mission panel
+  // dims the entries this returns false for, and the star map colours their
+  // pointers (MapPanel.cpp:1713-1760: the active vs blocked mission colors).
   isSatisfiedNow(player: MissionPlayer): boolean {
+    if (!this.toComplete.test()) return false;
+    // NPCs which must be accompanied or evaded must be present (or not),
+    // and any needed scans, boarding, or assisting must also be completed
+    // (Mission.cpp:1122-1125).
+    for (const npc of this.npcs)
+      if (!npc.hasSucceeded(player.systemName ?? '')) return false;
     // All non-optional timers must be complete (Mission.cpp:1126-1129).
     for (const timer of this.timers)
       if (timer.gatesCompletion() && !timer.complete) return false;
-    return this.toComplete.test() && player.meetsRequirements(this.onComplete.required);
+    return player.meetsRequirements(this.onComplete.required);
   }
 
   // Advance the mission's timers one engine step — the reference's
@@ -308,6 +342,46 @@ export class Mission {
   // (PlayerInfo.acceptMission), the moment the mission becomes the player's.
   instantiateTimers(rand: () => number = Math.random): void {
     this.timers = this.timers.map(timer => timer.instantiate(rand));
+  }
+
+  // The reference's Mission::UpdateNPCs (Mission.cpp:1393-1397): every NPC
+  // re-evaluates its spawning conditions. The reference calls it on landing
+  // (PlayerInfo.cpp:1819-1821), on every flight frame (Engine.cpp:284-285)
+  // and after an on-enter action (Mission.cpp:1476); this build calls it at
+  // takeoff, at landing and at flight-view spawn (PlayerInfo).
+  updateNPCs(): void {
+    for (const npc of this.npcs) npc.updateSpawning();
+  }
+
+  // Route one ship event into the mission's NPCs — the reference's
+  // Mission::Do event routing (Mission.cpp:1479-1487): each NPC checks
+  // whether the event's target is its ship. The DESTROY/JUMP tracked-system
+  // recalculation (:1485-1487) is for the "tracked" personality, which no
+  // intro block carries (RecalculateTrackedSystems, Mission.cpp:848-866).
+  doShipEvent(event: NpcShipEvent, playerSystem: string): NpcDoResult {
+    for (const npc of this.npcs) {
+      const result = npc.do(event, playerSystem);
+      if (result.handled) return result;
+    }
+    return { handled: false, failedNow: false, succeededNow: false };
+  }
+
+  // Instantiate the mission's NPCs — the reference's Mission::Instantiate
+  // NPC loop (Mission.cpp:1697-1707): each block picks its home system
+  // (NPC::Instantiate, NPC.cpp:653-658 — the block's `system`, else the
+  // destination for `system destination`, else the origin) and fills the
+  // shared substitution map, so the last block with ships wins "<npc>".
+  // The reference instantiates at offer time; this build has no
+  // template/instance split (see instantiateTimers), so it runs at accept —
+  // offer and accept share one planet visit, so the origin system is the
+  // same. The fleet-to-ship conversion and the dialog/conversation
+  // substitution expansion (NPC.cpp:683-712) are not modeled (NPC.ts
+  // header).
+  instantiateNPCs(originSystem: string, destinationSystem = ''): void {
+    for (const npc of this.npcs) {
+      npc.homeSystem = npc.pickSystem(originSystem, destinationSystem);
+      npc.fillSubstitutions(this.npcSubs);
+    }
   }
 
   // Whether the mission may be offered right now at the player's planet —
@@ -415,6 +489,13 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       // with its activation requirements and trigger actions.
       const timer = parseMissionTimer(child, conditions, onWarn);
       if (timer) mission.timers.push(timer);
+    } else if (key === 'npc') {
+      // The npc block (Mission.cpp:346-347) — the mission's ship group with
+      // its success/failure objectives (NPC.ts). The warnings carry the
+      // mission's name, the way the reference's PrintTrace carries the node
+      // path.
+      const npc = parseNPC(child, conditions, (m) => onWarn?.(`mission "${mission.name}": ${m}`));
+      mission.npcs.push(npc);
     } else if (key === 'on' && hasValue && child.token(1) === 'offer') {
       for (const grand of child.children) {
         if (grand.tokenOr(0) !== 'conversation') continue;
@@ -448,7 +529,7 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
         }
       }
     } else {
-      // Unrecognized keys warn instead of dropping silently — npc, waypoint,
+      // Unrecognized keys warn instead of dropping silently — waypoint,
       // stopover, clearance and the rest are Milestone 3+, and a pin
       // bump adding mission keys should show up here (the audit's drift
       // detector).

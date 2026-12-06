@@ -23,16 +23,20 @@
 // deceleration), and the departure sound (sounds/hyperdrive.wav) plays the
 // moment the ship begins entering hyperspace.
 // Not modeled (docs/LIMITS.md): jump fuel cost, landing accessibility/politics
-// checks, NPC ships and combat. Weapons are implemented (src/game/Weapons.ts —
-// the reference's firing/projectile/damage models; Tab fires, the reference's
-// primary-weapon key): the player's installed weapon outfits fire, projectiles
-// and beams hit traffic ships and asteroids, and destroyed ships explode. The
-// effects are shader-drawn on a WebGL layer over the map
-// (src/render/EffectsLayer.ts). Recorded gaps: no ammunition consumption (no
-// cargo model), no turret auto-aim, and no game-over flow beyond the
-// reference's destroyed message. Traffic return fire is implemented
-// (src/game/TrafficCombat.ts — the reference's attack AI): hostile traffic
-// turns, approaches and shoots, so the player's damage pipeline is live.
+// checks. Mission NPC ships are placed here (spawnMissionNpcs — the reference's
+// Engine::Place, Engine.cpp:368-443): the intro line's escort convoys follow
+// the player and the pirate blocks engage through the traffic combat AI;
+// destroys route into the mission's NPC gates (src/game/NPC.ts). Weapons are
+// implemented (src/game/Weapons.ts — the reference's firing/projectile/damage
+// models; Tab fires, the reference's primary-weapon key): the player's
+// installed weapon outfits fire, projectiles and beams hit traffic ships and
+// asteroids, and destroyed ships explode. The effects are shader-drawn on a
+// WebGL layer over the map (src/render/EffectsLayer.ts). Recorded gaps: no
+// ammunition consumption (no cargo model), no turret auto-aim, and no
+// game-over flow beyond the reference's destroyed message. Traffic return fire
+// is implemented (src/game/TrafficCombat.ts — the reference's attack AI):
+// hostile traffic turns, approaches and shoots, so the player's damage
+// pipeline is live.
 
 import { createScreen } from './Panel';
 import { MapScreen } from './MapScreen';
@@ -67,6 +71,7 @@ import {
 import {
   stepTraffic,
   makeSwarmShip,
+  assembleTrafficShip,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
   type TrafficMinable,
@@ -74,6 +79,9 @@ import {
   type TrafficVisual,
   type TrafficStepContext,
 } from '../game/Traffic';
+import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
+import type { Mission } from '../game/Mission';
+import type { InstalledOutfit } from '../game/ShipInfo';
 import {
   noCombatState,
   stepTrafficCombatAI,
@@ -201,6 +209,10 @@ const ASTEROID_RADIUS = 17.5;
 // and audio buffers. The reference attenuates by distance; this gate is the
 // labeled stand-in (docs/LIMITS.md).
 const TRAFFIC_FIRE_SOUND_RADIUS = 900;
+// The radius of the ring "entering" NPC ships appear in (the reference's
+// Fleet::Enter entry point, Fleet.cpp:459-462: a random point within 1000
+// of the system center).
+const NPC_ENTRY_RADIUS = 1000;
 
 // Friendly ambient hail lines, in the spirit of the reference's government
 // "friendly hail" phrases (data/human/hails.txt).
@@ -1109,6 +1121,16 @@ export class FlightScreen {
   // The ship targeted with T / by clicking it, and its ring marker.
   private targetShip: TrafficShip | null = null;
   private shipTargetMarker: SVGCircleElement | null = null;
+  // The mission NPCs this view spawned: the flight-view ship back to the
+  // mission's NPC block and ship entry (src/game/NPC.ts), so a destroy event
+  // routes into the mission (the reference's ShipEvent path, Mission.cpp:
+  // 1479-1487 → NPC.cpp:445-518). Per-view: the registry dies with the
+  // flight screen; the NpcShip entries live on the mission.
+  private npcRegistry = new Map<TrafficShip, { mission: Mission; npc: NPC; ship: NpcShip }>();
+  // Whether spawnMissionNpcs has run for this view (once per flight screen —
+  // the reference re-places every frame, Engine.cpp:285-286; this build
+  // places at view build: takeoff and system entry alike).
+  private npcSpawned = false;
 
   // The system's planets as the fleet logic sees them: position and radius for
   // flight, and inhabited/government for entry and landing choice (the
@@ -1185,6 +1207,10 @@ export class FlightScreen {
           `Your fleet has attracted the interest of a ${displayName} raiding party.`,
         ),
       };
+      // The mission NPCs place now that the hull catalog is here (the
+      // reference places them every flight frame, Engine.cpp:284-286 —
+      // takeoff and system entry alike).
+      this.spawnMissionNpcs();
     }).catch((err) => console.warn('fleet data failed to load', err));
   }
 
@@ -1192,6 +1218,191 @@ export class FlightScreen {
   private trafficMinables(): TrafficMinable[] {
     if (!this.scene) return [];
     return this.scene.asteroids.filter((a) => a.minable).map((a) => ({ x: a.x, y: a.y }));
+  }
+
+  // --- mission NPCs (src/game/NPC.ts) ----------------------------------------
+
+  // Place the accepted missions' NPC ships into the flight view — the
+  // reference's Engine::Place (Engine.cpp:368-443), which every flight frame
+  // runs after UpdateMissionNPCs (Engine.cpp:284-286); ships re-place on
+  // system entry (Engine.cpp:2043-2048). This build places once per view
+  // build — takeoff and system entry alike (the reduction below). The
+  // personalities the 8 intro blocks declare reduce to two behaviors:
+  //   - Escorts ("timid escort" — IsEscort): keep a formation slot behind
+  //     the player (the reference's escorts follow their parent, AI.cpp:
+  //     2264-2268, and route to the parent's system, AI.cpp:2277-2298).
+  //     "Timid" flight-from-danger is not modeled.
+  //   - Plunderers ("plunders" / "entering plunders"): fight via the
+  //     traffic combat AI — the politics hostility test (Pirate and
+  //     "Merchant (Hostile)" are the player's enemies; the reference's
+  //     plunders targeting, AI.cpp:4152, also takes non-enemy cargo ships,
+  //     which this build does not). "Entering" places them at the
+  //     hyperspace entry ring (Fleet::Enter via NPC.cpp:686-687).
+  // Further reductions (the NPC.ts header plus these):
+  //   - Home system: a block's ships live in the block's `system`, or in the
+  //     mission's origin system when the block states none (the instantiate
+  //     pick, NPC.cpp:653-658). Escort-personality ships are the exception —
+  //     the reference routes them to the player across systems (AI.cpp:
+  //     2277-2298) with the flagship's jump gated on their readiness
+  //     (EscortsReadyToJump, AI.cpp:126-143, :2200); this build re-places
+  //     them at the player on system entry instead of jumping them through
+  //     hyperspace together.
+  //   - Carrier/bay loading (Engine.cpp:388-420) and the crew-attrition
+  //     top-up (:404-407) have no model here.
+  private spawnMissionNpcs(): void {
+    const tick = this.trafficFleet;
+    if (!tick?.catalog || this.npcSpawned || this.destroyed) return;
+    this.npcSpawned = true;
+    // Update-then-place, the reference's frame order (Engine.cpp:284-286).
+    // (takeOff/checkLanded also update; the update is monotonic.)
+    this.player.updateMissionNpcs();
+    for (const mission of this.player.acceptedMissions) {
+      for (const npc of mission.npcs) {
+        if (!npc.shouldSpawn()) continue;
+        if (npc.fleets.length > 0) {
+          console.warn(
+            `mission "${mission.name}": fleet-based npc spawn is not modeled at intro scale — skipped`,
+          );
+          continue;
+        }
+        const home = npc.system || npc.homeSystem;
+        const escorts = npc.hasPersonality('escort') && !npc.hasPersonality('uninterested');
+        if (home && home !== this.systemName && !escorts) continue;
+        npc.ships.forEach((ship, index) => this.spawnNpcShip(mission, npc, ship, index, escorts));
+      }
+    }
+  }
+
+  // One NPC ship into the traffic list. The entry mode follows the block's
+  // personality and the view: "entering" ships arrive from hyperspace at the
+  // entry ring (Fleet::Enter via NPC.cpp:686-687, the ring at Fleet.cpp:459-462);
+  // a takeoff from a planet launches them at the planet's surface (the escort
+  // conversation's "they'll take off behind us"); anything else is placed
+  // around the player (the reference places around the system center / an
+  // inhabited planet, Fleet::Place). Escorts keep a formation slot behind
+  // the player (the reference's escorts follow their parent, AI.cpp:2267
+  // area; the slot geometry is ours, as in the test swarm).
+  private spawnNpcShip(
+    mission: Mission,
+    npc: NPC,
+    npcShip: NpcShip,
+    index: number,
+    escort: boolean,
+  ): void {
+    const tick = this.trafficFleet;
+    if (!tick?.catalog) return;
+    // Destroyed ships are not re-placed (Engine.cpp:381-383).
+    if (npcShip.destroyed) return;
+    const model = tick.catalog.get(npcShip.model);
+    if (!model) {
+      console.warn(
+        `mission "${mission.name}": npc ship model "${npcShip.model}" is not in the ship catalog — skipped`,
+      );
+      return;
+    }
+    // The hull's default outfits (engines, thrusters) are where its thrust
+    // and drag live — resolved through the outfit catalog, as the fleet
+    // spawns do (Traffic.ts instantiate).
+    const installed: InstalledOutfit[] = [];
+    for (const entry of model.outfits) {
+      const outfit = tick.outfitCatalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
+    }
+
+    let x: number;
+    let y: number;
+    let vx = 0;
+    let vy = 0;
+    let facing: number;
+    // The entry flash / takeoff puff — a placed ship arrives without one
+    // (the fleet spawns' place mode, Traffic.ts instantiate).
+    let visual: TrafficVisual['kind'] | null = null;
+    // The takeoff branch flies the hull outward once its physics is known.
+    let takeoffFrom: { x: number; y: number } | null = null;
+    if (npc.hasPersonality('entering')) {
+      // Hyperspace entry: a random point within the entry ring around the
+      // system center (Fleet.cpp:459-462), marked with the entry flash.
+      const angle = Math.random() * Math.PI * 2;
+      const r = Math.random() * NPC_ENTRY_RADIUS;
+      x = Math.cos(angle) * r;
+      y = Math.sin(angle) * r;
+      facing = Math.random() * 360;
+      visual = 'warp-in';
+    } else if (this.launchedFromPlanet && this.spawnPlanet) {
+      // Take off from the planet the player left, on its surface (the fleet
+      // takeoff placement, Traffic.ts instantiate).
+      const planet = this.spawnPlanet;
+      const pos = this.planetSystemPosition(planet.planet);
+      const angle = Math.random() * Math.PI * 2;
+      const radius = this.planetRadius(planet.planet);
+      x = pos.x + Math.cos(angle) * (radius + 20);
+      y = pos.y + Math.sin(angle) * (radius + 20);
+      facing = (180 / Math.PI) * Math.atan2(Math.cos(angle), Math.sin(angle));
+      visual = 'takeoff';
+      takeoffFrom = pos;
+    } else {
+      // Placed already in action around the player (the roam-offset style of
+      // Fleet::Place, at the player rather than the system center — ours).
+      const angle = Math.random() * Math.PI * 2;
+      const offset = 300 + Math.random() * 200;
+      x = this.state.x + Math.cos(angle) * offset;
+      y = this.state.y + Math.sin(angle) * offset;
+      facing = Math.random() * 360;
+    }
+
+    const ship = assembleTrafficShip(
+      model,
+      installed,
+      npc.government,
+      npc.personality,
+      x,
+      y,
+      vx,
+      vy,
+      facing,
+      0,
+      escort ? { radius: 140 + Math.floor(index / 3) * 90, lateral: ((index % 3) - 1) * 90 } : null,
+    );
+    if (takeoffFrom) {
+      // The fleet takeoff's outward speed: a fraction of the hull's max
+      // (Traffic.ts instantiate).
+      const outward = Math.atan2(y - takeoffFrom.y, x - takeoffFrom.x);
+      const speed = ship.physics.maxVelocity * (0.5 + Math.random() * 0.5);
+      ship.state.vx = Math.cos(outward) * speed;
+      ship.state.vy = Math.sin(outward) * speed;
+      ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
+      ship.state.facing = (180 / Math.PI) * Math.atan2(ship.state.vx, -ship.state.vy);
+    }
+    ship.npc = true;
+    // The given name the block states; the model name when it states none
+    // (ShipFactory.h:84 — the reference draws the display model name).
+    ship.givenName = npcShip.givenName || model.name;
+    npcShip.ship = ship;
+    npcShip.system = this.systemName;
+    this.traffic.push(ship);
+    this.npcRegistry.set(ship, { mission, npc, ship: npcShip });
+    if (visual) this.trafficVisuals.push({ kind: visual, x, y });
+  }
+
+  // Route one traffic ship's event into its mission's NPC — the reference's
+  // ShipEvent path (Mission.cpp:1479-1487 → NPC.cpp:445-518): the NPC
+  // records the event bits and messages the status transition.
+  private routeNpcEvent(ship: TrafficShip, type: number, actorIsPlayer: boolean): void {
+    const reg = this.npcRegistry.get(ship);
+    if (!reg) return;
+    if (type & SHIP_EVENT.DESTROY) reg.ship.destroyed = true;
+    const result = reg.mission.doShipEvent(
+      { ship: reg.ship, type, actorIsPlayer },
+      this.player.systemName,
+    );
+    if (result.failedNow)
+      // The reference posts the "Mission failed" game message the moment the
+      // event lands (NPC.cpp:503-507); this view's vehicle is the status
+      // line.
+      this.setStatusMessage(`Mission failed: "${reg.mission.title}".`);
+    // The success transition (NPC.cpp:508-516) would show the NPC's dialog
+    // or conversation — no intro npc block carries one; the mission-level
+    // on-complete conversation covers the reward.
   }
 
   // T — target the nearest ship in the system.
@@ -1497,7 +1708,7 @@ export class FlightScreen {
       });
       const audible =
         Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y) < TRAFFIC_FIRE_SOUND_RADIUS;
-      this.handleWeaponEvents(result.events.map((e) => (e.kind === 'fire' ? { ...e, audible } : e)));
+      this.handleWeaponEvents(result.events.map((e) => (e.kind === 'fire' ? { ...e, audible } : e)), false);
     }
   }
 
@@ -1652,7 +1863,7 @@ export class FlightScreen {
     this.nonSpecialWeaponFired = result.events.some(
       e => e.kind === 'fire' && !isSpecialWeapon(e.spec),
     );
-    this.handleWeaponEvents(result.events);
+    this.handleWeaponEvents(result.events, true);
 
     // Traffic return fire rides the same engine step (the reference's
     // Engine::Advance fires every ship's weapons in the same pass).
@@ -1693,7 +1904,10 @@ export class FlightScreen {
 
   // The view-side consequences of one step's weapon events: the fire sound and
   // the beam quad, the impact flash, the destruction explosion + removal.
-  private handleWeaponEvents(events: WeaponEvent[]): void {
+  // actorIsPlayer says whether the player's weapons fired the events — the
+  // NPC gates count only player-originated scan/assist/board/capture/provoke
+  // events (NPC.cpp:481-484); destroy counts either way.
+  private handleWeaponEvents(events: WeaponEvent[], actorIsPlayer: boolean): void {
     for (const event of events) {
       switch (event.kind) {
         case 'fire': {
@@ -1731,6 +1945,10 @@ export class FlightScreen {
             // The reference posts no message for an NPC kill; this status line
             // is the milestone's feedback, not a reference string.
             this.setStatusMessage(`${entry.ship.givenName} destroyed.`);
+            // A mission NPC's ship routes the destroy into its mission
+            // (Mission.cpp:1479-1487 → NPC.cpp:445-518) — the convoy gates
+            // and the "Mission failed" message ride on it.
+            this.routeNpcEvent(entry.ship, SHIP_EVENT.DESTROY, actorIsPlayer);
           }
           const mass = entry?.ship.physics.mass ?? 200;
           const strength = Math.max(0.6, Math.min(2, mass / 200));

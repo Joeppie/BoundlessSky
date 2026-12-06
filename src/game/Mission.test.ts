@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { Mission, parseMission } from './Mission.ts';
+import { SHIP_EVENT } from './NPC.ts';
 import { Date as GameDate } from '../util/Date.ts';
 
 // Tests mirror the reference's Intro [0] mission against the real
@@ -225,7 +226,7 @@ describe('Mission grammar (the keys the quest line uses)', () => {
     expect(mission.checkDeadlinePassed(after)).toBe(false);
   });
 
-  it('keeps an inline conversation and warns on the keys it does not carry', () => {
+  it('keeps an inline conversation and parses the npc block', () => {
     const conditions = new ConditionsStore();
     const root = parseData(`
 mission "Test"
@@ -246,7 +247,13 @@ mission "Test"
     expect(mission.onOfferConversationNode).not.toBeNull();
     expect(mission.onCompleteConversation).toBe('some stock conversation');
     expect(mission.onComplete.payment).toBe(100);
-    // The drift detector: keys this model does not carry warn.
-    expect(warnings.some(w => w.includes('npc'))).toBe(true);
+    // The npc block parses into the NPC model (gap #3): `save` sets
+    // failIf DESTROY (NPC.cpp:89-90) and `system destination` marks the
+    // block at the mission's destination (NPC.cpp:130-131).
+    expect(mission.npcs.length).toBe(1);
+    expect(mission.npcs[0].failIf & SHIP_EVENT.DESTROY).toBeTruthy();
+    expect(mission.npcs[0].isAtDestination).toBe(true);
+    // The drift detector: the npc key no longer warns.
+    expect(warnings.some(w => w.includes('npc'))).toBe(false);
   });
 });

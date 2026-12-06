@@ -21,6 +21,7 @@ import type { Mission } from './Mission.ts';
 import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
 import { CargoHold } from './CargoHold.ts';
+import { SHIP_EVENT } from './NPC.ts';
 
 // The reference's OutfitterPanel::IsLicense / LicenseRoot
 // (OutfitterPanel.cpp:87-95): a license outfit is one whose name ends with
@@ -213,8 +214,23 @@ export class PlayerInfo {
   // PlayerInfo.cpp:1900-2090) has no counterpart here: ships are always with
   // the player and nothing fills a fleet hold in this build (docs/LIMITS.md).
   // Planetary storage persists — it is keyed by planet, not by the visit.
+  //
+  // The NPC spawn conditions are re-evaluated here too: the reference
+  // updates them on every flight frame before placing the NPCs' ships
+  // (Engine.cpp:284-286), and the escort convoys take off behind the player
+  // at this moment — the flight view's spawnMissionNpcs places them.
   takeOff(): void {
     this.stock = new Map();
+    this.updateMissionNpcs();
+  }
+
+  // The reference's PlayerInfo::UpdateMissionNPCs (PlayerInfo.cpp:2522-
+  // 2526): every accepted mission re-evaluates its NPCs' spawning
+  // conditions. Called at takeoff (above), at landing (checkLanded — the
+  // reference's Land, PlayerInfo.cpp:1819-1821) and before the flight view
+  // places the NPCs (Engine.cpp:284-285).
+  updateMissionNpcs(): void {
+    for (const mission of this.acceptedMissions) mission.updateNPCs();
   }
 
   // --- travel ----------------------------------------------------------------
@@ -714,6 +730,13 @@ export class PlayerInfo {
     // reference rolls it at offer time — see Mission.instantiateTimers for
     // this model's reduction).
     mission.instantiateTimers();
+    // Instantiate the mission's NPCs — the reference's Mission::Instantiate
+    // NPC loop (Mission.cpp:1697-1707): each block picks its home system
+    // (the block's `system`, else this origin) and fills "<npc>"/
+    // "<npc model>" (NPC.cpp:704-708). The reference instantiates at offer
+    // time; offer and accept share one planet visit, so the origin system
+    // is the player's current one.
+    mission.instantiateNPCs(this.systemName);
     mission.onAccept.apply(
       (entry) => this.addLogEntry(entry),
       (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
@@ -832,7 +855,14 @@ export class PlayerInfo {
   // destination shows its on-visit dialog. One mission's actions may affect
   // another, so the fail/complete passes run twice (the reference's second
   // pass, :4955-4968).
+  //
+  // Before the loop, the reference's Land re-evaluates the NPC spawn
+  // conditions (PlayerInfo.cpp:1819-1821) and StepMissions sweeps the NPCs
+  // whose ships were destroyed without the destruction being registered
+  // (:4884-4890) — both ride here.
   checkLanded(planet: string): MissionLandingEvent[] {
+    this.updateMissionNpcs();
+    this.sweepUnregisteredDestroys();
     const events: MissionLandingEvent[] = [];
     const pass = (collectVisits: boolean): void => {
       for (const mission of [...this.acceptedMissions]) {
@@ -858,6 +888,26 @@ export class PlayerInfo {
     pass(true);
     pass(false);
     return events;
+  }
+
+  // The reference's landing sweep (PlayerInfo.cpp:4884-4890): NPCs whose
+  // ships were destroyed without their destruction being registered (e.g.
+  // by self-destruct) are routed a DESTROY event here, at landing — the
+  // mission then fails through its NPC gate like any registered destroy.
+  // The flight view registers destroys as they happen (FlightScreen's
+  // weapon-event routing); this is the landing-time net for the rest.
+  private sweepUnregisteredDestroys(): void {
+    for (const mission of this.acceptedMissions) {
+      for (const npc of mission.npcs) {
+        for (const ship of npc.ships) {
+          if (!ship.destroyed || (ship.events & SHIP_EVENT.DESTROY) !== 0) continue;
+          // The reference routes ShipEvent(nullptr, ship, DESTROY) — no
+          // actor government, so the player-only bits would not count
+          // anyway (NPC.cpp:481-484).
+          mission.doShipEvent({ ship, type: SHIP_EVENT.DESTROY, actorIsPlayer: false }, this.systemName);
+        }
+      }
+    }
   }
 
   // The date step's deadline check — the reference's AdvanceDate →

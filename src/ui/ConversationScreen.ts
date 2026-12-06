@@ -331,6 +331,13 @@ export class ConversationScreen {
     for (const [key, value] of this.mission.substitutions) {
       s.set(key, value);
     }
+    // The NPC substitutions (Mission.cpp:1697-1707 → NPC.cpp:704-708):
+    // "<npc>" / "<npc model>", filled at instantiate (accept) — they layer
+    // over the mission's own substitutions, the reference's shared-map
+    // order.
+    for (const [key, value] of this.mission.npcSubs) {
+      s.set(key, value);
+    }
     return s;
   }
 
