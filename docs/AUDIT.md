@@ -51,7 +51,7 @@ Severity: breaks flow / degrades flow / cosmetic.
   (`src/game/MissionLine.test.ts` walks the whole Transport and Freighter
   chains, the deadline failure path, decline/defer, sibling exclusion against
   the real data file) and through the UI (e2e `quest-line.spec.ts`, New
-  Boston → Hestia). Commit `55c0a7b`.
+  Boston → Hestia). Commit `7a113c8`.
 - `<payment>` substitution, mission-vs-player substitution precedence
   (`<system>/<date>/<day>` keep mission values), chosen-option text on goto,
   invented conversation header, name charset/length rules, gamerule defaults —
