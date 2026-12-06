@@ -470,6 +470,25 @@ trivial `names`-phrase call at spawn). Formations are separate flight-model
 work (L — positioner + steering); `<npc>` needs the NPC layer (#3), not the
 phrase pipeline.
 
+**Closed 2026-12-06 (the measured subset).** `src/game/Phrase.ts` +
+`src/data/PhraseData.ts` — the Phrase model (word/phrase/replace parts,
+weighted Get(), sub-phrase recursion, the cycle guard, `${name}`
+interpolation, ExpandPhrases ported literally including the
+unterminated-`${` tail-drop edge), loading 18 measured files: dialog
+phrases.txt + the 17 government name files, which cover all 50 fleet
+`names`/`fighters` keys the 23 fleet files reference (284 distinct names +
+one dangling get-or-create entry, pinned by test). Expansion wired into
+conversation text (the reference's order), mission display name/
+description, dialog-phrase lines and the on-visit display path; traffic
+ships spawn with their fleet's given name (carried hulls use the fighters
+personality); the shipyard's blank name draws the "civilian" phrase.
+Fallbacks documented in code: unknown `${name}` → bare name (faithful),
+unknown fleet phrase → hull name, unknown on-visit → warn and skip.
+Out of scope, noted: formations, the `<npc>` sub (#3), data-driven hails,
+whole-tree loading (#8). The intro pool's parse warnings drop 69 → 66 (the
+three on-visit-phrase warnings resolve; the unknown-name warning moved to
+display time). 39 new tests, 542 total green.
+
 ### #6 Job-board missions — measured 2026-12-06
 
 **Reference (v0.11.4).** A job is a `mission "Name"` block carrying the
@@ -855,9 +874,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2 and #5 closed (see
-their reports); the queue serializes by file conflict — #7 phrases →
-#3 NPC → #4 waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5 and #7 closed
+(see their reports); the queue serializes by file conflict — #3 NPC →
+#4 waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions

@@ -197,8 +197,11 @@ orbital positions, animated asteroids.
   it had one jump in the tank, and landing refuels it; the reference tracks
   fuel per ship. A hull with no drive never picks a system target — it lands
   or hovers, as the reference's non-jump ships do.
-- **Phrase names, formations and cargo are not read.** Fleet variants spawn
-  with their hull names; the reference's phrase generators, formation flying
+- **Ship phrase names load; formations and cargo do not.** Fleet variants'
+  `names`/`fighters` phrase keys are parsed and traffic ships spawn with
+  their given names (a measured subset of 18 phrase files — the 17
+  government name files cover all 50 fleet keys; the fallback is the hull
+  name, the reference's display fallback). The reference's formation flying
   and cargo loads are absent.
 - **The mining hold is ours.** Miner hulls (those whose default outfits carry
   mining equipment) hold at a minable asteroid and harvest; the reference has
@@ -465,13 +468,20 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   `data/_ui/*.txt`; the strings we show are verbatim copies at the pin (e.g. the route
   errors, the engage message). Nothing loads those files, so drift on a pin bump is
   invisible until a loader exists.
-- **The dialogue text pipeline is node-grammar only** — `Conversation.ts` parses the
-  reference's node set and conditions, but there is no Dictionary/Phrase/personality/
-  substitutions pipeline (`dialog phrases.txt`, `substitutions.txt`), so dialogue that
-  depends on those reads plain in this milestone.
+- **The dialogue text pipeline expands phrases; Dictionary and personality
+  remain absent** — `Conversation.ts` parses the reference's node set and
+  conditions, and `Phrase.ts`/`PhraseData.ts` now load and expand the
+  phrase subset the surfaces reference (a measured 18 files: dialog
+  phrases.txt + the 17 government name files; `${name}` expansion with the
+  reference's bare-name fallback, weighted choices, the on-visit dialog
+  path). The Dictionary, the personality text pipeline and the global
+  `substitutions.txt` are still absent, and the phrase registry is a
+  subset — whole-tree loading is coverage (#8) work.
 - **Ship stats are base-ship stats** — `variants.txt` is never loaded; a ship the
-  reference would show with a government variant shows base stats here. Ship naming
-  (`names.txt`) is likewise absent: a blank name falls back to the model name.
+  reference would show with a government variant shows base stats here. Ship
+  naming loads from the 17 government name files: a blank shipyard name draws
+  the `"civilian"` phrase (model name only if that phrase is missing or
+  empty), and traffic ships carry their fleet's given name.
 - **The outfitter category order loads from `categories.txt`** (the pinned fallback list
   stands in only if the fetch fails); ship categories are read from the ships' own
   `attributes` blocks.
