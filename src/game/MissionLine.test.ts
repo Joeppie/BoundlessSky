@@ -144,9 +144,18 @@ describe('The mission pool (intro missions.txt)', () => {
     const warnings: string[] = [];
     parseIntroMissionPool(introRoot(), player.conditions, (m) => warnings.push(m));
     // The npc keys resolve into the NPC model (gap #3) — the escort line's
-    // blocks parse silently now; the Delve line's map marks still warn.
+    // blocks parse silently now.
     expect(warnings.some(w => w.includes('npc'))).toBe(false);
-    expect(warnings.some(w => w.includes('mark'))).toBe(true);
+    // The mark and on-enter keys resolve into the waypoint/mark model
+    // (gap #4) — the Delve line's Procyon hint (intro missions.txt:2199,
+    // :2211-2212) parses silently now. (The pool's warning count: 54 → 52
+    // — the two Delve [2.1] keys were the last of the mission-key warnings
+    // besides the two `clearance` keys; the rest are the conversation
+    // `action`-node fall-throughs. The 66 of the #7 report predates #3's
+    // 12 npc-block warnings resolving.)
+    expect(warnings.some(w => w.includes('mark'))).toBe(false);
+    expect(warnings.some(w => w.includes('"on" "enter"'))).toBe(false);
+    expect(warnings.length).toBe(52);
     // The interceptor tier's escort mission carries its two npc blocks.
     const escort = parseIntroMissionPool(introRoot(), player.conditions).missions
       .find(m => m.name === 'Intro [1 Interceptor]')!;

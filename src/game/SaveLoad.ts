@@ -82,7 +82,12 @@ export interface SaveBlob {
   logbook: string[][];
   specialLogs: [string, [string, string[]][]][];
   // The accepted missions, by name — re-parsed against the restored
-  // conditions at load.
+  // conditions at load. The reference's Mission::Save also persists the
+  // waypoint/stopover progress (waypoints, visited waypoints, stopovers,
+  // visited stopovers — Mission.cpp:559-571) and the mark sets; this blob
+  // carries none of them, so a restored mission re-parses fresh and its
+  // waypoints come back un-entered (flagged, not faked — the same
+  // reduction as #3's NPC event bits).
   missions: string[];
   // The resolved deadlines of the accepted missions (day/month/year of the
   // Date) — a relative deadline is resolved once, when the mission is offered

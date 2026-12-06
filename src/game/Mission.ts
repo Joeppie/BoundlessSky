@@ -3,7 +3,8 @@
 // offer/accept/complete/fail condition sets, the deadline, the mission timers
 // (MissionTimer.ts — a frame-based countdown the intro pool never carries),
 // and the actions each trigger runs (the on-offer conversation, the
-// on-accept/on-complete game actions).
+// on-accept/on-complete game actions, the waypoint/stopover/enter/land
+// triggers).
 //
 // The lifecycle predicates here are the reference's, in miniature:
 //   - CanOffer  (Mission.cpp:999): source == the player's planet, toOffer,
@@ -13,9 +14,9 @@
 //     HasSpace (cargo bunks); cargo and bunks are not modeled
 //     (docs/LIMITS.md), so space is always available here.
 //   - CanComplete (Mission.cpp:1093): landed on the destination and
-//     IsSatisfied — here: toComplete tests, the NPC objectives (NPC.ts —
-//     every NPC HasSucceeded), the timers and the on-complete requirements.
-//     Waypoints and stopovers do not exist in this model.
+//     IsSatisfied — here: the waypoints/stopovers emptiness gate
+//     (:1109-1110), toComplete tests, the NPC objectives (NPC.ts — every
+//     NPC HasSucceeded), the timers and the on-complete requirements.
 //   - IsFailed  (Mission.cpp:1153): toFail tests, any NPC HasFailed, or the
 //     failed flag (a passed deadline sets it — CheckDeadline, Mission.cpp:956).
 //
@@ -26,13 +27,14 @@
 //   COMPLETE: --"<name>: active", ++"<name>: done"
 //   FAIL: --"<name>: active", ++"<name>: failed"
 
-import type { DataNode } from '../data/DataNode.ts';
+import { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import { GameAction } from './GameAction.ts';
 import {
   NPC,
   parseNPC,
+  SHIP_EVENT,
   type NpcDoResult,
   type NpcShipEvent,
 } from './NPC.ts';
@@ -145,6 +147,57 @@ export class Mission {
   // intro line. Their gates fold into isSatisfiedNow / isFailedNow (the
   // reference's IsSatisfied / IsFailed, Mission.cpp:1123-1125 / 1158-1160).
   npcs: NPC[] = [];
+  // Systems the mission requires the player to ENTER (Mission.h:286-292):
+  // the flagship's hyperspace arrival clears a waypoint — the JUMP event
+  // (Engine.cpp:491-495 → Mission.cpp:1463-1471). The `visited` form
+  // (Mission.cpp:322-323) starts a system in visitedWaypoints. The
+  // reference's sets iterate in pointer order; ours keep insertion order —
+  // the <waypoints> list (fillTextSubstitutions) reads them.
+  waypoints = new Set<string>();
+  visitedWaypoints = new Set<string>();
+  // Planets the mission requires the player to LAND ON (Mission.h:289-291) —
+  // the landing step clears one (Do(STOPOVER), Mission.cpp:1264-1282). A
+  // stopover may name a planet without a spaceport (Mission.cpp:1552-1556).
+  stopovers = new Set<string>();
+  visitedStopovers = new Set<string>();
+  // Systems the mission highlights without requiring a visit (Mission.h:
+  // 293-296 — "systems that don't need to be visited, but which the mission
+  // still wants to highlight"): markedSystems draws a waypoint-colored
+  // pointer (MapPanel.cpp:1773-1774); unmarkedSystems records what was
+  // unmarked (the mission panel's "already visited" ring, MissionPanel.cpp:
+  // 740). They gate NOTHING — Delve Intro [2.1]'s Procyon hint is the
+  // intro line's case.
+  markedSystems = new Set<string>();
+  unmarkedSystems = new Set<string>();
+  // Systems tracked because a "tracked" personality NPC is in them (Mission.h:
+  // 297-299; the Personality token, Personality.cpp:106). hasTrackedNpcs
+  // latches off when every tracked ship is gone (RecalculateTrackedSystems,
+  // Mission.cpp:862-865).
+  hasTrackedNpcs = false;
+  trackedSystems = new Set<string>();
+  // The "on enter" / "on land" actions (Mission.h:311-317): a specific
+  // system/planet, or generic — the generic form's `system`/`planet`
+  // LocationFilter children are not modeled (the parse warns). Each action
+  // fires ONCE per mission — the didEnter/didLand sets (Mission.h:318-320;
+  // Mission::Enter/Land, Mission.cpp:1848-1892).
+  onEnter = new Map<string, GameAction>();
+  genericOnEnter: GameAction[] = [];
+  onLand = new Map<string, GameAction>();
+  genericOnLand: GameAction[] = [];
+  didEnter = new Set<GameAction>();
+  didLand = new Set<GameAction>();
+  // The `on waypoint` / `on stopover` actions — the reference's WAYPOINT /
+  // STOPOVER triggers (Mission.cpp:385-386). They fire when the mission's
+  // LAST waypoint is entered / LAST stopover is landed (Do, Mission.cpp:
+  // 1281-1287); the triggers write no conditions.
+  onWaypoint: GameAction | null = null;
+  onStopover: GameAction | null = null;
+  // The Instantiate-time text substitutions the waypoint/stopover/mark sets
+  // fill (Mission.cpp:1672-1690 — <waypoints>/<stopovers>/<planet stopovers>/
+  // <marks>): the reference bakes them into the display text at Instantiate;
+  // this model captures them at accept (its Instantiate moment) — see
+  // fillTextSubstitutions — and Game.missionText layers them.
+  textSubs = new Map<string, string>();
   // The substitutions the NPC instantiation fills (Mission.cpp:1697-1707):
   // "<npc>" — the last NPC block's first ship's given name — and
   // "<npc model>" (NPC.cpp:704-708). The visit/complete text layers read
@@ -201,11 +254,12 @@ export class Mission {
   }
 
   // Whether the mission is complete when landed on the given planet — the
-  // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149),
-  // minus waypoints/stopovers (which this model does not have): the
-  // destination, the to-complete conditions, the NPC objectives, the
-  // non-optional timers and the on-complete action's requirements (Intro
-  // [2.1 Interceptor]'s five tons of silicon).
+  // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149):
+  // the destination, the waypoints/stopovers emptiness gate (:1109-1110 —
+  // every waypoint entered and every stopover landed first), the to-complete
+  // conditions, the NPC objectives, the non-optional timers and the
+  // on-complete action's requirements (Intro [2.1 Interceptor]'s five tons
+  // of silicon).
   canCompleteAt(planet: string, player: MissionPlayer): boolean {
     if (this.failed) return false;
     if (this.destination && this.destination !== planet) return false;
@@ -300,15 +354,17 @@ export class Mission {
   }
 
   // Whether the mission's completion is satisfiable right now — the
-  // reference's IsSatisfied (Mission.cpp:1105-1149) minus the waypoints and
-  // stopovers this model does not have: the to-complete conditions, the NPC
-  // objectives (:1123-1125 — every NPC HasSucceeded; an unspawned NPC has
-  // succeeded, NPC.cpp:522-527), the non-optional timers (:1126-1129 —
+  // reference's IsSatisfied (Mission.cpp:1105-1149): the waypoints and
+  // stopovers emptiness gate (:1109-1110 — a mission with any remaining is
+  // NOT satisfied, whatever else passes), the to-complete conditions, the
+  // NPC objectives (:1123-1125 — every NPC HasSucceeded; an unspawned NPC
+  // has succeeded, NPC.cpp:522-527), the non-optional timers (:1126-1129 —
   // every non-optional timer must be complete; an optional timer gates
   // nothing) and the on-complete action's requirements. The mission panel
   // dims the entries this returns false for, and the star map colours their
   // pointers (MapPanel.cpp:1713-1760: the active vs blocked mission colors).
   isSatisfiedNow(player: MissionPlayer): boolean {
+    if (this.waypoints.size > 0 || this.stopovers.size > 0) return false;
     if (!this.toComplete.test()) return false;
     // NPCs which must be accompanied or evaded must be present (or not),
     // and any needed scans, boarding, or assisting must also be completed
@@ -355,15 +411,152 @@ export class Mission {
 
   // Route one ship event into the mission's NPCs — the reference's
   // Mission::Do event routing (Mission.cpp:1479-1487): each NPC checks
-  // whether the event's target is its ship. The DESTROY/JUMP tracked-system
-  // recalculation (:1485-1487) is for the "tracked" personality, which no
-  // intro block carries (RecalculateTrackedSystems, Mission.cpp:848-866).
+  // whether the event's target is its ship; a DESTROY or JUMP event for
+  // one of them recalculates the tracked systems (the "tracked"
+  // personality — no intro block carries it).
   doShipEvent(event: NpcShipEvent, playerSystem: string): NpcDoResult {
     for (const npc of this.npcs) {
       const result = npc.do(event, playerSystem);
-      if (result.handled) return result;
+      if (!result.handled) continue;
+      if (event.type & (SHIP_EVENT.JUMP | SHIP_EVENT.DESTROY))
+        this.recalculateTrackedSystems();
+      return result;
     }
     return { handled: false, failedNow: false, succeededNow: false };
+  }
+
+  // --- waypoints, stopovers, marks, tracked systems ------------------------
+
+  // Take a waypoint on entering its system — the reference's JUMP-event
+  // clear (Mission.cpp:1465-1471): erase the system from waypoints and
+  // insert into visitedWaypoints. Returns whether the system was a
+  // waypoint; the caller gates the `on waypoint` action on the set having
+  // emptied (Do(WAYPOINT), Mission.cpp:1286-1287).
+  takeWaypoint(system: string): boolean {
+    if (!this.waypoints.delete(system)) return false;
+    this.visitedWaypoints.add(system);
+    return true;
+  }
+
+  // The reference's Mission::Mark / Mission::Unmark (Mission.cpp:870-886),
+  // driven by the mark/unmark GameAction keys (GameAction.cpp:226-235,
+  // applied in GameAction.applyMarks). Mark inserts and erases from
+  // unmarked; Unmark records the system in unmarkedSystems only when it
+  // was actually marked.
+  mark(systems: Iterable<string>): void {
+    for (const system of systems) {
+      this.markedSystems.add(system);
+      this.unmarkedSystems.delete(system);
+    }
+  }
+
+  unmark(systems: Iterable<string>): void {
+    for (const system of systems)
+      if (this.markedSystems.delete(system)) this.unmarkedSystems.add(system);
+  }
+
+  // The reference's Mission::RecalculateTrackedSystems (Mission.cpp:848-
+  // 866): every tracked NPC's live ships report their system; when every
+  // tracked ship is gone (destroyed or unplaced), the tracking latches
+  // off. The reference calls it on load (PlayerInfo.cpp:548-550), at
+  // accept (CacheMissionInformation, :2273-2275) and on a DESTROY/JUMP
+  // event targeting one of the mission's NPCs (Mission.cpp:1479-1486) —
+  // this build calls it at accept and at those events; a restored mission
+  // re-parses fresh (the save carries no NPC runtime state — #3's
+  // reduction), so the load-time recalculation has nothing to read.
+  //
+  // A ship's system here is set at instantiate (homeSystem — NPC.cpp:674-
+  // 693) and at flight-view spawn; the reference's tracked NPCs MOVE with
+  // AI routing, and their JUMP events drive the recalculation — no intro
+  // block carries the token, so the movement rides on coverage (#8).
+  recalculateTrackedSystems(): void {
+    if (!this.hasTrackedNpcs) return;
+    this.trackedSystems = new Set();
+    for (const npc of this.npcs) {
+      if (!npc.hasPersonality('tracked')) continue;
+      for (const ship of npc.ships) {
+        if (ship.destroyed || !ship.system) continue;
+        this.trackedSystems.add(ship.system);
+      }
+    }
+    if (this.trackedSystems.size === 0) this.hasTrackedNpcs = false;
+  }
+
+  // The reference's Mission::Enter (Mission.cpp:1848-1869): the specific
+  // "on enter" action for the entered system, else the first generic one —
+  // each fires ONCE per mission (didEnter), gated on the action's
+  // requirements (CanBeDone). Returns whether an action performed — the
+  // reference re-evaluates the NPC spawn states when one did
+  // (Mission.cpp:1475-1476).
+  enter(
+    system: string,
+    run: (action: GameAction) => void,
+    canRun: (action: GameAction) => boolean,
+  ): boolean {
+    const before = this.didEnter.size;
+    const specific = this.onEnter.get(system);
+    if (specific && !this.didEnter.has(specific) && canRun(specific)) {
+      run(specific);
+      this.didEnter.add(specific);
+    } else {
+      for (const action of this.genericOnEnter) {
+        if (this.didEnter.has(action) || !canRun(action)) continue;
+        run(action);
+        this.didEnter.add(action);
+        break;
+      }
+    }
+    return this.didEnter.size > before;
+  }
+
+  // The reference's Mission::Land (Mission.cpp:1873-1892) — the same shape
+  // for the landing: the specific "on land" action for the landed planet,
+  // else the first generic one, each once (didLand).
+  land(
+    planet: string,
+    run: (action: GameAction) => void,
+    canRun: (action: GameAction) => boolean,
+  ): boolean {
+    const before = this.didLand.size;
+    const specific = this.onLand.get(planet);
+    if (specific && !this.didLand.has(specific) && canRun(specific)) {
+      run(specific);
+      this.didLand.add(specific);
+    } else {
+      for (const action of this.genericOnLand) {
+        if (this.didLand.has(action) || !canRun(action)) continue;
+        run(action);
+        this.didLand.add(action);
+        break;
+      }
+    }
+    return this.didLand.size > before;
+  }
+
+  // The reference's Instantiate text substitutions for the waypoint/
+  // stopover/mark sets (Mission.cpp:1672-1690), with Format::List's
+  // joining (text/Format.h:133-149): "<stopovers>" is "<planet> in the
+  // <system name> system" per entry, "<planet stopovers>" the bare planet
+  // names, "<waypoints>"/"<marks>" the system names. The reference bakes
+  // them into the display name/description at Instantiate; this model
+  // substitutes at display time, so the sets are captured HERE — at accept,
+  // this model's Instantiate moment (PlayerInfo.acceptMission) — into
+  // textSubs, which Game.missionText layers over the mission text. The
+  // lists are the ones at accept: a waypoint cleared in flight does not
+  // rewrite the mission's text, like the reference's baked text.
+  fillTextSubstitutions(planetSystem: (planet: string) => string | undefined): void {
+    if (this.stopovers.size > 0) {
+      const planets = [...this.stopovers];
+      this.textSubs.set('<stopovers>', formatList(planets.map((planet) => {
+        const system = planetSystem(planet);
+        return system ? `${planet} in the ${system} system` : planet;
+      })));
+      this.textSubs.set('<planet stopovers>', formatList(planets));
+    }
+    if (this.waypoints.size > 0)
+      this.textSubs.set('<waypoints>', formatList([...this.waypoints]));
+    if (this.markedSystems.size > 0)
+      this.textSubs.set('<marks>', formatList([...this.markedSystems]));
   }
 
   // Instantiate the mission's NPCs — the reference's Mission::Instantiate
@@ -380,6 +573,13 @@ export class Mission {
   instantiateNPCs(originSystem: string, destinationSystem = ''): void {
     for (const npc of this.npcs) {
       npc.homeSystem = npc.pickSystem(originSystem, destinationSystem);
+      // The reference's NPC::Instantiate places every ship into the NPC's
+      // home system — "Ships should either enter the system or start out
+      // there" (NPC.cpp:674-693; the "entering" personality's Fleet::Enter
+      // edge has no counterpart — the placement is the same system). The
+      // tracked-system recalculation reads ship systems from here; the
+      // flight view re-places them at spawn (FlightScreen).
+      for (const ship of npc.ships) ship.system = npc.homeSystem;
       npc.fillSubstitutions(this.npcSubs);
     }
   }
@@ -403,8 +603,8 @@ function emptyConditionSet(conditions: ConditionsStore): ConditionSet {
 
 // Parse a `mission "<name>"` node. The keys covered are the ones the intro
 // missions file uses plus the grammar's core (Mission.cpp:146-421); the keys
-// this model does not carry (npc, waypoint, stopover, clearance, ...)
-// warn through onWarn — the audit's drift detector.
+// this model does not carry (clearance, ...) warn through onWarn — the
+// audit's drift detector.
 export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn?: (message: string) => void): Mission {
   const mission = new Mission(conditions);
   mission.name = node.getSize() >= 2 ? node.token(1) : 'Unidentified Mission';
@@ -496,6 +696,60 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       // path.
       const npc = parseNPC(child, conditions, (m) => onWarn?.(`mission "${mission.name}": ${m}`));
       mission.npcs.push(npc);
+    } else if (key === 'waypoint' && hasValue) {
+      // `waypoint <system>` (Mission.cpp:320-326) — a system the mission
+      // requires the player to enter; the `visited` form (token 2) starts
+      // the system pre-visited.
+      const visited = child.getSize() >= 3 && child.token(2) === 'visited';
+      if (visited) mission.visitedWaypoints.add(child.token(1));
+      else mission.waypoints.add(child.token(1));
+    } else if (key === 'waypoint') {
+      // The LocationFilter form (Mission.cpp:327-328) — the filter language
+      // is not the condition model and is not modeled (the same reduction
+      // as NPC's system filter, NPC.ts:449-452).
+      onWarn?.('Skipping "waypoint" location filter — not modeled at intro scale');
+    } else if (key === 'stopover' && hasValue) {
+      // `stopover <planet>` (Mission.cpp:329-335) — a planet the mission
+      // requires the player to land on; the `visited` form starts it
+      // pre-visited.
+      const visited = child.getSize() >= 3 && child.token(2) === 'visited';
+      if (visited) mission.visitedStopovers.add(child.token(1));
+      else mission.stopovers.add(child.token(1));
+    } else if (key === 'stopover') {
+      // The LocationFilter form (Mission.cpp:336-337) — not modeled, as
+      // above.
+      onWarn?.('Skipping "stopover" location filter — not modeled at intro scale');
+    } else if (key === 'mark' && hasValue) {
+      // `mark <system>` (Mission.cpp:338-343) — a highlight-only system;
+      // the `unmarked` form (token 2) starts the system unmarked.
+      const unmarked = child.getSize() >= 3 && child.token(2) === 'unmarked';
+      if (unmarked) mission.unmarkedSystems.add(child.token(1));
+      else mission.markedSystems.add(child.token(1));
+    } else if (key === 'on' && hasValue && child.token(1) === 'enter') {
+      // `on enter "<system>"` (Mission.cpp:350-361) — the action that runs
+      // when the flagship enters the named system; a bare `on enter` is
+      // generic (its LocationFilter children are not modeled).
+      if (child.getSize() >= 3) {
+        mission.onEnter.set(child.token(2), GameAction.parse(child, conditions, onWarn));
+      } else {
+        mission.genericOnEnter.push(parseGenericOnAction(child, 'on-enter', conditions, onWarn));
+      }
+    } else if (key === 'on' && hasValue && child.token(1) === 'land') {
+      // `on land "<planet>"` (Mission.cpp:362-373) — 0 uses at this pin,
+      // parsed per the grammar.
+      if (child.getSize() >= 3) {
+        mission.onLand.set(child.token(2), GameAction.parse(child, conditions, onWarn));
+      } else {
+        mission.genericOnLand.push(parseGenericOnAction(child, 'on-land', conditions, onWarn));
+      }
+    } else if (key === 'on' && hasValue && child.token(1) === 'waypoint') {
+      // The WAYPOINT trigger (Mission.cpp:374-395) — runs when the
+      // mission's last waypoint is entered (Do, Mission.cpp:1286-1287).
+      mission.onWaypoint = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'stopover') {
+      // The STOPOVER trigger — runs when the mission's last stopover is
+      // landed (Do, Mission.cpp:1281-1282).
+      mission.onStopover = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'offer') {
       for (const grand of child.children) {
         if (grand.tokenOr(0) !== 'conversation') continue;
@@ -529,15 +783,50 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
         }
       }
     } else {
-      // Unrecognized keys warn instead of dropping silently — waypoint,
-      // stopover, clearance and the rest are Milestone 3+, and a pin
-      // bump adding mission keys should show up here (the audit's drift
-      // detector).
+      // Unrecognized keys warn instead of dropping silently — clearance
+      // and the rest are Milestone 3+, and a pin bump adding mission keys
+      // should show up here (the audit's drift detector).
       const extra = child.getSize() >= 2 ? ` "${child.tokenOr(1)}"` : '';
       onWarn?.(`mission "${mission.name}": unrecognized key "${key}"${extra}`);
     }
   }
 
+  // The reference's hasTrackedNpcs (Mission.cpp:420): any NPC block whose
+  // personality carries the "tracked" token (Personality.cpp:106).
+  mission.hasTrackedNpcs = mission.npcs.some(npc => npc.hasPersonality('tracked'));
+
   if (mission.displayName.length === 0) mission.displayName = mission.name;
   return mission;
+}
+
+// Format::List (text/Format.h:133-149): one element as it stands; two
+// joined with " and "; three or more with ", " and a final ", and ".
+export function formatList(items: string[]): string {
+  if (items.length === 0) return '';
+  if (items.length === 1) return items[0];
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+// The generic "on enter"/"on land" nodes may carry `system`/`planet`
+// LocationFilter children governing which systems/planets trigger them
+// (MissionAction.cpp:112-125, matched in CanBeDone, MissionAction.cpp:
+// 297-299). The filter language is not the condition model and is not
+// modeled (the same reduction as NPC's system filter): the children are
+// dropped with a warning, the rest of the action parses.
+function parseGenericOnAction(
+  child: DataNode,
+  kind: string,
+  conditions: ConditionsStore,
+  onWarn?: (message: string) => void,
+): GameAction {
+  const filtered = child.children.filter(
+    c => c.tokenOr(0) !== 'system' && c.tokenOr(0) !== 'planet');
+  if (filtered.length === child.children.length)
+    return GameAction.parse(child, conditions, onWarn);
+  onWarn?.(`Skipping ${kind} system/planet location filter — not modeled at intro scale`);
+  const node = new DataNode(child.parent, child.lineNumber);
+  node.tokens = child.tokens;
+  node.children = filtered;
+  return GameAction.parse(node, conditions, onWarn);
 }

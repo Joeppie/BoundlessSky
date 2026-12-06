@@ -20,7 +20,7 @@
 
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
-import type { MapMissionMarker } from '../game/MissionMap';
+import { blinkMissionIndicator, type MapMissionMarker } from '../game/MissionMap';
 import { planRoute, type UniverseEntry } from '../data/UniverseData';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -47,9 +47,15 @@ const UNSEEN_FILL = '#151515';
 const UNSEEN_STROKE = 'rgba(150, 150, 150, 0.45)';
 // The mission markers (MapPanel::DrawMissions): the reference's "active
 // mission" (.2 .7 1.) and "blocked mission" (0 .4 .6) colors,
-// interfaces.txt:94-96.
+// interfaces.txt:94-97; the blink rung is the reference's black
+// (MapPanel.cpp:1761).
 const MISSION_COLOR = 'rgb(51, 178, 255)';
 const MISSION_BLOCKED_COLOR = 'rgb(0, 102, 153)';
+const MISSION_BLINK_COLOR = 'rgb(0, 0, 0)';
+// The waypoint-color kinds — waypoint, stopover, marked, tracked
+// (MapPanel.cpp:1765-1776): the "waypoint" color (.1 .2 .9 1. =
+// rgb(26,51,230)), interfaces.txt:99.
+const WAYPOINT_COLOR = 'rgb(26, 51, 230)';
 // The pointer angle offset between missions on the same system
 // (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74).
 const MISSION_POINTER_ANGLE_DELTA = 30;
@@ -103,6 +109,30 @@ export class MapScreen {
   private destroyed = false;
   private dragging: { x: number; y: number; moved: boolean } | null = null;
   private mouseUpHandler = () => { this.dragging = null; };
+  // The deadline blink's frame counter — the reference's step (MapPanel::
+  // Step's ++step, MapPanel.cpp:346) driving BlinkMissionIndicator
+  // (:216-230). This map renders on events, so the blink runs a frame
+  // loop while a deadline marker is on the map — the only markers that
+  // blink (MapMissionMarker.daysLeft non-null).
+  private blinkFrame = 0;
+  private blinkLoopHandle = 0;
+
+  private syncBlinkLoop(): void {
+    const blinking = this.markers.some(m => m.kind === 'destination' && m.daysLeft !== null);
+    if (blinking && !this.blinkLoopHandle) {
+      const tick = (): void => {
+        if (this.destroyed) { this.blinkLoopHandle = 0; return; }
+        this.blinkFrame += 1;
+        this.render();
+        this.blinkLoopHandle = requestAnimationFrame(tick);
+      };
+      this.blinkLoopHandle = requestAnimationFrame(tick);
+    } else if (!blinking && this.blinkLoopHandle) {
+      cancelAnimationFrame(this.blinkLoopHandle);
+      this.blinkLoopHandle = 0;
+      this.blinkFrame = 0;
+    }
+  }
 
   constructor(options: MapScreenOptions) {
     this.audio = options.audio;
@@ -140,6 +170,7 @@ export class MapScreen {
     this.legendEl.append(
       legendRow(MISSION_COLOR, 'Mission destination'),
       legendRow(MISSION_BLOCKED_COLOR, 'Blocked mission'),
+      legendRow(WAYPOINT_COLOR, 'Waypoint / stopover / mark / tracked'),
     );
 
     const buttons = document.createElement('div');
@@ -454,18 +485,18 @@ export class MapScreen {
       }
     }
 
-    // Mission markers (MapPanel::DrawMissions :1713-1760): one per accepted
-    // mission's destination system — a pointer off the ring, angled 30° per
-    // mission on the same system, colored by satisfiability, the mission name
-    // on it. Only the systems the map draws (seen) can carry a marker.
-    const perSystem = new Map<string, number>();
+    // Mission markers (MapPanel::DrawMissions :1713-1788): one per accepted
+    // mission — the destination pointer and the four waypoint-color kinds
+    // (waypoint, stopover, marked, tracked). The per-system 30° angle index
+    // and the 12/system cap are the builder's accounting (MissionMap.ts);
+    // the destination pointer's color carries the satisfiability rung and
+    // the deadline blink. Only the systems the map draws (seen) can carry a
+    // marker.
     let drawnMarkers = 0;
     for (const marker of this.markers) {
       const entry = this.universe.get(marker.system);
       if (!entry || !this.player.hasSeen(marker.system)) continue;
-      const index = perSystem.get(marker.system) ?? 0;
-      perSystem.set(marker.system, index + 1);
-      const angle = (MISSION_POINTER_ANGLE_DELTA * index * Math.PI) / 180;
+      const angle = (MISSION_POINTER_ANGLE_DELTA * marker.angleIndex * Math.PI) / 180;
       const radius = RING_OUTER + 5;
       const p = this.toScreen(entry.pos.x, entry.pos.y);
       const dot = document.createElementNS(SVG_NS, 'circle');
@@ -473,15 +504,27 @@ export class MapScreen {
       dot.setAttribute('cy', (p.y + radius * Math.sin(angle)).toFixed(1));
       dot.setAttribute('r', '3');
       dot.setAttribute('class', 'map-mission-marker');
-      dot.setAttribute('fill', marker.satisfied ? MISSION_COLOR : MISSION_BLOCKED_COLOR);
+      let fill: string;
+      if (marker.kind === 'destination') {
+        // The reference's color pick (MapPanel.cpp:1759-1761): blink →
+        // black; satisfied (and the deadline still open) → active; else
+        // blocked.
+        const blink = blinkMissionIndicator(marker.daysLeft, this.blinkFrame);
+        fill = blink.blink ? MISSION_BLINK_COLOR
+          : marker.satisfied && blink.ok ? MISSION_COLOR : MISSION_BLOCKED_COLOR;
+      } else {
+        fill = WAYPOINT_COLOR;
+      }
+      dot.setAttribute('fill', fill);
       const title = document.createElementNS(SVG_NS, 'title');
-      title.textContent = marker.name;
+      title.textContent = marker.kind === 'destination' ? marker.name : `${marker.name} (${marker.kind})`;
       dot.append(title);
       svg.appendChild(dot);
       ++drawnMarkers;
     }
     // The legend explains the dots while any are on the map.
     if (this.legendEl) this.legendEl.hidden = drawnMarkers === 0;
+    this.syncBlinkLoop();
 
     this.refreshBanner();
     if (this.errorEl) this.errorEl.textContent = this.routeError ?? '';
@@ -530,6 +573,8 @@ export class MapScreen {
 
   unmount(): void {
     this.destroyed = true;
+    if (this.blinkLoopHandle) cancelAnimationFrame(this.blinkLoopHandle);
+    this.blinkLoopHandle = 0;
     window.removeEventListener('mouseup', this.mouseUpHandler);
     this.element.remove();
   }

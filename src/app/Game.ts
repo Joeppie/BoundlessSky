@@ -403,6 +403,11 @@ export class Game {
         this.advanceDateWithDeadlineCheck();
         this.player.systemName = system.name;
         this.player.planetName = planetName ?? '';
+        // The reference's system-entry mission routing: the flagship's
+        // JUMP event (Engine.cpp:491-495 → PlayerInfo.cpp:2903-2904 →
+        // Mission.cpp:1462-1477) — waypoint clears, `on waypoint` and
+        // "on enter" actions.
+        this.player.enterSystem(system.name);
         // The reference's Engine.cpp:594-596: entering the system that is the
         // travel plan's back pops it (and visits it); the plan is then dropped
         // when the next hop is no longer seen (Engine.cpp:598-627).
@@ -864,6 +869,12 @@ export class Game {
   // the source planet's system to the destination planet's system, under the
   // player's charted space. When the route is unknown the mission carries no
   // deadline (docs/LIMITS.md).
+  //
+  // The reference's jump count is CalculateJumps (Mission.cpp:1796-1842) —
+  // a greedy nearest-first estimate over the waypoints, the stopovers'
+  // systems and the destination. For a mission carrying no waypoints or
+  // stopovers — every mission the loaded pool carries — that reduces to the
+  // direct source→destination count computed here.
   private async resolveMissionDeadline(mission: Mission): Promise<void> {
     if (!mission.needsDeadlineResolution()) return;
     try {
@@ -929,6 +940,11 @@ export class Game {
     // "<npc model>", filled at instantiate (accept). They layer over the
     // mission's own substitutions, the reference's shared-map order.
     for (const [key, value] of mission.npcSubs) subs.set(key, value);
+    // The waypoint/stopover/mark list substitutions (Mission.cpp:1672-1690)
+    // — <waypoints>, <stopovers>, <planet stopovers>, <marks> — captured
+    // at accept (Mission.fillTextSubstitutions), like the reference's text
+    // baked at Instantiate.
+    for (const [key, value] of mission.textSubs) subs.set(key, value);
     if (mission.cargoName) {
       subs.set('<commodity>', mission.cargoName);
       subs.set('<tons>', MassString(mission.cargoSize));
@@ -1001,6 +1017,19 @@ export class Game {
   private async acceptOfferedMission(mission: Mission): Promise<void> {
     await this.resolveMissionDeadline(mission);
     this.player.acceptMission(mission);
+    // The reference's Instantiate text substitutions for the waypoint/
+    // stopover/mark sets (Mission.cpp:1672-1690) — baked at Instantiate;
+    // this model captures them at accept (its Instantiate moment, the same
+    // one instantiateTimers/instantiateNPCs run at) into mission.textSubs,
+    // which missionText layers. The planet→system resolver fills the
+    // "<name> in the <system name> system" form; a planet the index does
+    // not resolve keeps its bare name.
+    try {
+      const index = await loadPlanetSystemIndex((m) => console.warn(m));
+      mission.fillTextSubstitutions((planet) => index.get(planet) ?? planet);
+    } catch (err) {
+      console.warn(`mission "${mission.name}": waypoint/stopover text substitutions skipped`, err);
+    }
   }
 
   // The landing's mission step — the reference's StepMissions on Land
@@ -1053,6 +1082,17 @@ export class Game {
         continue;
       }
       flushVisits();
+      if (event.kind === 'left-behind') {
+        // The reference pushes the stopover left-behind dialog during
+        // StepMissions (Mission.cpp:1272-1277 — Do(STOPOVER)'s IsLeftBehind
+        // gate; the stopover stays, the landing completes nothing).
+        steps.push({
+          kind: 'dialog',
+          title: 'Missions',
+          text: 'This is a stop for one of your missions, but you have left a ship behind.',
+        });
+        continue;
+      }
       if (event.kind === 'failed') {
         steps.push({
           kind: 'dialog',

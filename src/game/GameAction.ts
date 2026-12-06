@@ -6,6 +6,9 @@
 // - `log <category> <heading> "<message>"` — a special log entry, with
 //   continuation children (one paragraph each)
 // - condition assignments (`set`/`clear`/`++`/`--`/`name <op> <expr>`)
+// - `mark <system>` / `unmark <system>` — the mission-highlight keys
+//   (GameAction.cpp:226-235; applied by Mission.mark/unmark, Mission.cpp:
+//   870-886, through applyMarks)
 //
 // Any other key is treated as a condition assignment, like the reference's
 // else branch — unsupported action kinds (ships, events, music, messages)
@@ -14,6 +17,7 @@
 import { type DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionAssignments } from './ConditionAssignments.ts';
+import type { Mission } from './Mission.ts';
 
 export class BookEntry {
   // Paragraphs of text, in document order.
@@ -47,6 +51,14 @@ export class GameAction {
   // math of GameAction.cpp:546) reduces to the fixed amount here — every intro
   // mission pays a fixed sum (docs/LIMITS.md).
   payment = 0;
+  // The systems the action marks / unmarks (GameAction.cpp:226-235): the
+  // bare form applies to the mission that owns the action; the named form
+  // (`mark <system> "<mission>"`) applies to the mission with that name
+  // (markOther/unmarkOther — GameAction.cpp:481-499).
+  marks: string[] = [];
+  unmarks: string[] = [];
+  marksOther = new Map<string, string[]>();
+  unmarkOther = new Map<string, string[]>();
   conditions: ConditionAssignments;
 
   constructor(conditions: ConditionsStore) {
@@ -111,12 +123,52 @@ export class GameAction {
       return;
     }
 
+    if ((key === 'mark' || key === 'unmark') && child.getSize() >= 2) {
+      // GameAction.cpp:226-235 — `mark <system>` marks the mission that
+      // owns the action; `mark <system> "<mission>"` marks the named
+      // mission (the reference keys on Token(2) alone — extra tokens are
+      // ignored, not warned).
+      const systems = key === 'mark' ? this.marks : this.unmarks;
+      const other = key === 'mark' ? this.marksOther : this.unmarkOther;
+      if (child.getSize() === 2) {
+        systems.push(child.token(1));
+      } else {
+        const name = child.token(2);
+        const list = other.get(name);
+        if (list) list.push(child.token(1));
+        else other.set(name, [child.token(1)]);
+      }
+      return;
+    }
+
     // Everything else is a condition assignment (per the reference's else branch).
     this.conditions.add(child, onWarn);
   }
 
   isEmpty(): boolean {
-    return this.payment === 0 && this.required.size === 0 && this.logEntries.length === 0 && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0;
+    return this.payment === 0 && this.required.size === 0 && this.logEntries.length === 0
+      && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0
+      && this.marks.length === 0 && this.unmarks.length === 0
+      && this.marksOther.size === 0 && this.unmarkOther.size === 0;
+  }
+
+  // The reference's GameAction::Do mark/unmark portion (GameAction.cpp:
+  // 476-499): the caller's marks land on the mission that owns the action;
+  // the named-mission forms land on the accepted mission with that name.
+  // owner is null for a conversation action (no owning mission — the
+  // reference's caller pointer).
+  applyMarks(owner: Mission | null, accepted: readonly Mission[]): void {
+    if (owner) {
+      owner.mark(this.marks);
+      owner.unmark(this.unmarks);
+    }
+    if (this.marksOther.size === 0 && this.unmarkOther.size === 0) return;
+    for (const mission of accepted) {
+      const marks = this.marksOther.get(mission.name);
+      if (marks) mission.mark(marks);
+      const unmarks = this.unmarkOther.get(mission.name);
+      if (unmarks) mission.unmark(unmarks);
+    }
   }
 
   // Apply the action's effects to the player, mirroring the reference's Do().

@@ -41,12 +41,15 @@ export interface MissionCompletion {
 
 // What the landing's mission step produced, in the order the reference's
 // StepMissions produces it (PlayerInfo.cpp:4890-4968): a mission failed, one
-// completed (with its on-complete conversation), or one merely visited at its
-// destination (its on-visit dialog text).
+// completed (with its on-complete conversation), one merely visited at its
+// destination (its on-visit dialog text), or one whose stopover landing was
+// blocked by a left-behind escort (the reference's info dialog, Mission.cpp:
+// 1272-1277).
 export type MissionLandingEvent =
   | { kind: 'failed'; mission: Mission }
   | (MissionCompletion & { kind: 'completed'; mission: Mission })
-  | { kind: 'visited'; mission: Mission; text: string };
+  | { kind: 'visited'; mission: Mission; text: string }
+  | { kind: 'left-behind'; mission: Mission };
 
 export interface OwnedOutfit {
   // The outfit name as it appears in the outfit files, e.g. "X1700 Ion
@@ -713,6 +716,34 @@ export class PlayerInfo {
 
   // --- missions ────────────────────────────────────────────────────────────
 
+  // The reference's system-entry mission routing: the flagship's hyperspace
+  // arrival pushes ShipEvent::JUMP (Engine.cpp:491-495); PlayerInfo::
+  // HandleEvent routes it to every accepted mission (PlayerInfo.cpp:
+  // 2903-2904); Mission::Do erases the waypoint and inserts into
+  // visitedWaypoints, runs `on waypoint` when the set empties, then runs
+  // the "on enter" action (Mission.cpp:1462-1477). The flight view calls
+  // this at the warp arrival (Game.ts onWarp), after the player's system
+  // is set.
+  enterSystem(system: string): void {
+    for (const mission of [...this.acceptedMissions]) {
+      if (mission.takeWaypoint(system)) {
+        // Do(WAYPOINT): the action runs only when the entered waypoint was
+        // the mission's last (Mission.cpp:1286-1287); the trigger writes
+        // no conditions.
+        if (mission.waypoints.size === 0 && mission.onWaypoint
+          && this.actionCanRun(mission.onWaypoint, mission.isFailedNow(this)))
+          this.applyMissionAction(mission, mission.onWaypoint);
+      }
+      // "on enter" — once per action (Mission::Enter, Mission.cpp:1848-
+      // 1869); when an action performed, the NPC spawn states
+      // re-evaluate (Mission.cpp:1475-1476).
+      if (mission.enter(system,
+        (action) => this.applyMissionAction(mission, action),
+        (action) => this.actionCanRun(action, mission.isFailedNow(this))))
+        mission.updateNPCs();
+    }
+  }
+
   // Accept a mission: apply the on-accept conditions (": offered" +1, ": active"
   // +1) and the on-accept action's logs. Mirrors the reference's Mission::Do
   // (ACCEPT) + MissionCallback(ACCEPT). The mission is tracked as accepted.
@@ -737,6 +768,15 @@ export class PlayerInfo {
     // time; offer and accept share one planet visit, so the origin system
     // is the player's current one.
     mission.instantiateNPCs(this.systemName);
+    // The reference's Instantiate waypoint resolution (Mission.cpp:1528-
+    // 1538): a waypoint that is the player's system is already visited.
+    // (The filter forms resolve there too — not modeled, the parse warns.)
+    mission.takeWaypoint(this.systemName);
+    // The tracked-NPC recalculation (CacheMissionInformation at ACCEPT,
+    // Mission.cpp:1323-1325 → PlayerInfo.cpp:2273-2275): instantiateNPCs
+    // placed the ships into their home systems, so a "tracked" NPC's
+    // system is on the map from here on.
+    mission.recalculateTrackedSystems();
     mission.onAccept.apply(
       (entry) => this.addLogEntry(entry),
       (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
@@ -864,8 +904,12 @@ export class PlayerInfo {
     this.updateMissionNpcs();
     this.sweepUnregisteredDestroys();
     const events: MissionLandingEvent[] = [];
-    const pass = (collectVisits: boolean): void => {
+    const pass = (collectVisits: boolean, firstPass: boolean): void => {
       for (const mission of [...this.acceptedMissions]) {
+        // The reference's STOPOVER step runs first per mission, and only
+        // on the first pass (the second pass, PlayerInfo.cpp:4955-4968,
+        // re-checks fail/complete only).
+        if (firstPass) this.doStopoverStep(mission, planet, events);
         if (mission.isFailedNow(this) || mission.checkDeadlinePassed(this.date)) {
           this.failMission(mission);
           if (collectVisits) events.push({ kind: 'failed', mission });
@@ -885,9 +929,75 @@ export class PlayerInfo {
         }
       }
     };
-    pass(true);
-    pass(false);
+    pass(true, true);
+    pass(false, false);
     return events;
+  }
+
+  // The reference's Do(STOPOVER) (Mission.cpp:1264-1283), invoked per
+  // mission by StepMissions at every landing (PlayerInfo.cpp:4924): a
+  // landing on one of the mission's stopovers clears it — and fires the
+  // `on stopover` action on the last one; a landing that is not a stopover
+  // tries the mission's on-land actions instead (Mission::Land, Mission.cpp:
+  // 1873-1892 — each once, didLand). A left-behind escorted ship blocks
+  // the clear (Mission.cpp:1272-1277 + NPC::IsLeftBehind, NPC.cpp:583-596):
+  // the reference pushes the "you have left a ship behind" info dialog and
+  // the stopover stays — the event carries it for the caller to display.
+  private doStopoverStep(mission: Mission, planet: string, events: MissionLandingEvent[]): void {
+    const run = (action: GameAction): void => this.applyMissionAction(mission, action);
+    const canRun = (action: GameAction): boolean => this.actionCanRun(action, mission.isFailedNow(this));
+    if (!mission.stopovers.has(planet)) {
+      mission.land(planet, run, canRun);
+      return;
+    }
+    for (const npc of mission.npcs) {
+      if (npc.isLeftBehind(this.systemName)) {
+        events.push({ kind: 'left-behind', mission });
+        return;
+      }
+    }
+    mission.visitedStopovers.add(planet);
+    mission.stopovers.delete(planet);
+    // Not the last stopover: no action (Mission.cpp:1281-1282).
+    if (mission.stopovers.size > 0) return;
+    if (mission.onStopover && canRun(mission.onStopover)) run(mission.onStopover);
+  }
+
+  // Apply one of a mission's trigger actions the way the reference's
+  // MissionAction::Do does: the payment (clamped), the logs, the condition
+  // assignments, and the mark/unmark sets (GameAction.cpp:476-499 — the
+  // caller's marks land on the owning mission, the named forms on the
+  // accepted missions).
+  private applyMissionAction(mission: Mission, action: GameAction): void {
+    this.applyGameAction(action);
+    action.applyMarks(mission, this.acceptedMissions);
+  }
+
+  // The reference's MissionAction::CanBeDone gate this model can mirror
+  // (MissionAction.cpp:255-330): a failed mission runs no action ("can
+  // trigger after failure" is not modeled), the requirements must be met
+  // and the payment must not drive the account below zero. The outfit/ship
+  // gates have no counterpart (no action at intro scale carries one).
+  private actionCanRun(action: GameAction, missionFailed: boolean): boolean {
+    if (missionFailed) return false;
+    if (!this.meetsRequirements(action.required)) return false;
+    if (this.account.credits < -action.payment) return false;
+    return true;
+  }
+
+  // The reference's RemainingDeadline (PlayerInfo.cpp:2324-2328) over the
+  // cached remainingDeadlines (CacheMissionInformation, PlayerInfo.cpp:
+  // 2272-2315): the days left until the deadline — deadline − today + 1.
+  // The reference caches on date advance / accept / landing; the
+  // subtraction is trivial, so this computes on read — the same value at
+  // any point in time. The distance adjustment the reference applies with
+  // "Deadline blink by distance" (default on, Preferences.cpp:244 —
+  // PlayerInfo.cpp:2283-2315, subtracting the estimated travel days to the
+  // waypoints/stopovers/destination) is not modeled: this is the raw date
+  // difference. Null when the mission carries no deadline.
+  remainingDeadlineDays(mission: Mission): number | null {
+    if (!mission.deadline || !this.date) return null;
+    return mission.deadline.daysSinceEpoch() - this.date.daysSinceEpoch() + 1;
   }
 
   // The reference's landing sweep (PlayerInfo.cpp:4884-4890): NPCs whose

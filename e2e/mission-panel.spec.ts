@@ -145,8 +145,10 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   await expect(page.locator('.map-legend')).toBeVisible();
   await expect(page.locator('.map-legend')).toContainText('Mission destination');
   await expect(page.locator('.map-legend')).toContainText('Blocked mission');
+  // The waypoint-color kinds share the legend's third row (gap #4).
+  await expect(page.locator('.map-legend')).toContainText('Waypoint / stopover / mark / tracked');
   const legendDots = page.locator('.map-legend-dot');
-  await expect(legendDots).toHaveCount(2);
+  await expect(legendDots).toHaveCount(3);
   // The legend swatches carry the same colors as the marker fills.
   const legendColors = await legendDots.evaluateAll((dots) =>
     dots.map((d) => getComputedStyle(d).backgroundColor));

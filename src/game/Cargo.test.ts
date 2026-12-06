@@ -246,7 +246,7 @@ mission "Test Require"
   });
 });
 
-describe('Map markers (MapPanel::DrawMissions, MapPanel.cpp:1713-1760)', () => {
+describe('Map markers (MapPanel::DrawMissions, MapPanel.cpp:1713-1788)', () => {
   it('builds one marker per accepted mission at the destination system', () => {
     const { player } = pilotWithIntro('Shuttle');
     const index = new Map([
@@ -254,8 +254,10 @@ describe('Map markers (MapPanel::DrawMissions, MapPanel.cpp:1713-1760)', () => {
       ['New China', 'Beta Centauri'],
     ]);
     const markers = buildMissionMarkers(player, index, (m) => m.name);
+    // The gap-#4 shape: the kind, the deadline daysLeft (Intro [0] carries
+    // none) and the per-system 30° angle index (MapPanel.cpp:204-208).
     expect(markers).toEqual([
-      { system: 'Alpha Centauri', satisfied: true, name: 'Intro [0]' },
+      { system: 'Alpha Centauri', kind: 'destination', satisfied: true, daysLeft: null, name: 'Intro [0]', angleIndex: 1 },
     ]);
   });
 
@@ -280,7 +282,7 @@ mission "Test Hidden"
     const index = new Map([['B', 'Sys B'], ['C', 'Sys C']]);
     const markers = buildMissionMarkers(player, index, (m) => m.title);
     expect(markers).toEqual([
-      { system: 'Sys B', satisfied: false, name: 'Test Marker' },
+      { system: 'Sys B', kind: 'destination', satisfied: false, daysLeft: null, name: 'Test Marker', angleIndex: 1 },
     ]);
   });
 
