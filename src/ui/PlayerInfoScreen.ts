@@ -26,6 +26,10 @@ export interface PlayerInfoScreenOptions {
   // The outfit catalog (all four outfit files) — the ship's installed outfits
   // are resolved against it. Memoized; resolves once per page load.
   loadCatalog: () => Promise<Map<string, Outfit>>;
+  // The fleet cargo screen's opener (owner ask 2026-12-06 — the reference
+  // has no dedicated cargo panel; this build's CargoScreen is that surface,
+  // opened from here). Absent: the footer carries the Done button alone.
+  onOpenCargo?: () => void;
   onDone: () => void;
 }
 
@@ -34,6 +38,7 @@ export class PlayerInfoScreen {
   private audio: Audio;
   private player: PlayerInfo;
   private loadCatalog: () => Promise<Map<string, Outfit>>;
+  private onOpenCargo: (() => void) | null;
   private onDone: () => void;
 
   private tab: 'player' | 'ship' = 'player';
@@ -52,6 +57,7 @@ export class PlayerInfoScreen {
     this.audio = options.audio;
     this.player = options.player;
     this.loadCatalog = options.loadCatalog;
+    this.onOpenCargo = options.onOpenCargo ?? null;
     this.onDone = options.onDone;
 
     this.element = createScreen('playerinfo-screen');
@@ -80,6 +86,18 @@ export class PlayerInfoScreen {
 
     const footer = document.createElement('div');
     footer.className = 'playerinfo-footer';
+    // The fleet cargo screen's opener (owner ask 2026-12-06): the Cargo
+    // button sits beside Done — the reference's info panel has no cargo
+    // surface of its own, so this is this build's door to CargoScreen.
+    if (this.onOpenCargo) {
+      const cargo = document.createElement('button');
+      cargo.type = 'button';
+      cargo.className = 'playerinfo-cargo';
+      cargo.innerHTML = '<span class="menu-key">c</span> Cargo';
+      cargo.addEventListener('mouseenter', () => this.audio.play('soft'));
+      cargo.addEventListener('click', () => { this.audio.play('normal'); this.onOpenCargo?.(); });
+      footer.appendChild(cargo);
+    }
     const done = document.createElement('button');
     done.type = 'button';
     done.className = 'playerinfo-done';
@@ -177,7 +195,8 @@ export class PlayerInfoScreen {
 
     const note = document.createElement('div');
     note.className = 'playerinfo-note';
-    note.textContent = 'Not yet tracked: time played, combat rating, piracy threat, cargo, fleet ratings — Milestones 3–4.';
+    note.textContent = 'Not yet tracked: time played, combat rating, piracy threat, fleet ratings — Milestones 3–4. '
+      + 'The fleet\'s holds: the Cargo button.';
 
     column.append(table, note);
     return column;
@@ -433,6 +452,13 @@ export class PlayerInfoScreen {
     if (event.key === 'Escape') {
       this.audio.play('normal');
       this.finish();
+      return true;
+    }
+    // The fleet cargo screen (owner ask 2026-12-06) — 'c' opens it from
+    // either tab; no key in this panel used 'c' before.
+    if (event.key.length === 1 && event.key.toLowerCase() === 'c' && this.onOpenCargo) {
+      this.audio.play('normal');
+      this.onOpenCargo();
       return true;
     }
     if (this.tab === 'ship' && this.player.ships.length > 1) {

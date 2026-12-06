@@ -17,6 +17,11 @@
 // Not modeled (docs/LIMITS.md): planet cards / orbit radar / trade prices, the
 // star-icon mode, Find, shift+click plan appending, fuel-weighted routing and
 // fog of war; rings draw at a fixed screen size rather than scaling with zoom.
+// The mission pointers draw as the reference's DrawPointer triangles (fixed
+// screen-pixel sizes, black backing, bigger for the satisfied mission —
+// pointerOffsets above; MapPanel.cpp:204-211), and a focusSystem option lets
+// the app open the map centered on a system (the mission screen's "view on
+// map" jump).
 
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
@@ -66,6 +71,74 @@ const JOB_UNAVAILABLE_COLOR = 'rgb(128, 77, 0)';
 // (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74).
 const MISSION_POINTER_ANGLE_DELTA = 30;
 
+// The pointer geometry — the reference's DrawPointer (MapPanel.cpp:204-211)
+// over PointerShader (shaders/pointer.vert:22-29): the triangle sits on the
+// system's 30°×angleIndex angle with its tip toward the system center — the
+// tip at |offset| px from the center, the base at |offset|+height px out, the
+// base corners at ±size.x/2 across the angle (the shader's wing axis). The
+// color pointer: width 8 (half 4), height 15, offset -6 (MapPanel.cpp:210);
+// the satisfied mission's pointer is bigger — width 9, height 17 (:211, the
+// bool adds 1/2). The black backing draws first, a size larger: width 14
+// (half 7), height 19, offset -4 (:209). All sizes are screen pixels — the
+// reference draws them unscaled by zoom, so they read at every zoom level.
+// Reduction: the shader's frag pass tapers the triangle's edges (alpha
+// shaping, pointer.frag:24-30); these draw solid — the shape and the colors
+// carry the read.
+export interface PointerTriangle {
+  // The three corners as offsets from the system's center, in screen pixels:
+  // the tip (closest to the system) and the two base corners.
+  tip: { x: number; y: number };
+  baseA: { x: number; y: number };
+  baseB: { x: number; y: number };
+}
+
+export interface PointerShape {
+  color: PointerTriangle;
+  backing: PointerTriangle;
+}
+
+// Exported for tests: the offsets of the two triangles at the per-system
+// pointer index.
+export function pointerOffsets(angleIndex: number, bigger: boolean): PointerShape {
+  const angle = (MISSION_POINTER_ANGLE_DELTA * angleIndex * Math.PI) / 180;
+  const ux = Math.cos(angle);
+  const uy = Math.sin(angle);
+  // The wing axis, perpendicular to the angle (pointer.vert:28).
+  const px = -uy;
+  const py = ux;
+  const tri = (tipDist: number, baseDist: number, halfWidth: number): PointerTriangle => ({
+    tip: { x: -ux * tipDist, y: -uy * tipDist },
+    baseA: { x: -ux * baseDist + px * halfWidth, y: -uy * baseDist + py * halfWidth },
+    baseB: { x: -ux * baseDist - px * halfWidth, y: -uy * baseDist - py * halfWidth },
+  });
+  return {
+    color: bigger ? tri(6, 23, 4.5) : tri(6, 21, 4),
+    backing: bigger ? tri(4, 25, 7.5) : tri(4, 23, 7),
+  };
+}
+
+// The SVG path of a triangle placed at the given screen center. Exported for
+// tests.
+export function trianglePath(
+  center: { x: number; y: number },
+  tri: PointerTriangle,
+): string {
+  const pt = (o: { x: number; y: number }): string =>
+    `${(center.x + o.x).toFixed(1)},${(center.y + o.y).toFixed(1)}`;
+  return `M ${pt(tri.tip)} L ${pt(tri.baseA)} L ${pt(tri.baseB)} Z`;
+}
+
+// The markers the map draws: only the systems the pilot has seen — the map
+// charts seen systems only, and a pointer on an uncharted system would have
+// no ring to sit on (the reference's chart is the same seen chart). Exported
+// for tests.
+export function markersOnMap(
+  player: PlayerInfo,
+  markers: MapMissionMarker[],
+): MapMissionMarker[] {
+  return markers.filter(marker => player.hasSeen(marker.system));
+}
+
 export interface MapScreenOptions {
   audio: Audio;
   player: PlayerInfo;
@@ -80,6 +153,12 @@ export interface MapScreenOptions {
   // destination system. Resolved async (the planet→system index is a fetch);
   // the map re-renders when they arrive.
   missionMarkers?: () => Promise<MapMissionMarker[]> | MapMissionMarker[];
+  // The focused system (the mission screen's "view on map" jump, owner ask
+  // 2026-12-06): the map opens centered on it with the selection ring on it,
+  // so the destination the jump came for is the first thing on screen. Null or
+  // absent: the reference's open — the player's own system selected
+  // (MapPanel.cpp:236-240).
+  focusSystem?: string | null;
   onClose: () => void;
 }
 
@@ -99,6 +178,8 @@ export class MapScreen {
   private bannerEl: HTMLElement | null = null;
   private errorEl: HTMLElement | null = null;
   private legendEl: HTMLElement | null = null;
+  // The focused system (the "view on map" jump) — centered on open.
+  private focusSystem: string | null;
 
   private selected = '';
   private routeError: string | null = null;
@@ -147,7 +228,10 @@ export class MapScreen {
     this.onPlot = options.onPlot;
     this.checkDrive = options.checkDrive;
     this.onClose = options.onClose;
-    this.selected = this.player.systemName;
+    this.focusSystem = options.focusSystem ?? null;
+    // The focused system carries the selection (the "view on map" jump);
+    // without one the map opens on the player's system (the reference's open).
+    this.selected = this.focusSystem ?? this.player.systemName;
 
     this.element = document.createElement('div');
     this.element.className = 'map-overlay';
@@ -250,6 +334,16 @@ export class MapScreen {
     window.addEventListener('mouseup', this.mouseUpHandler);
 
     this.fitView();
+    // The focus override (the "view on map" jump): center the view on the
+    // focused system instead of the seen region's bounding box. An unknown
+    // name keeps the fitted view.
+    if (this.focusSystem) {
+      const focused = this.universe.get(this.focusSystem);
+      if (focused) {
+        this.centerX = focused.pos.x;
+        this.centerY = focused.pos.y;
+      }
+    }
     this.render();
   }
 
@@ -498,29 +592,32 @@ export class MapScreen {
     // (waypoint, stopover, marked, tracked) — plus one per available job at
     // its destination's system (available/unavailable job colors). The
     // per-system 30° angle index and the 12/system cap are the builder's
-    // accounting (MissionMap.ts); the destination pointer's color carries
-    // the satisfiability rung and the deadline blink. Only the systems the
-    // map draws (seen) can carry a marker.
+    // accounting (MissionMap.ts). Each pointer is the reference's DrawPointer
+    // triangle (MapPanel.cpp:204-211, pointerOffsets above): a black backing
+    // with the colored triangle on it, tip toward the system center, sized in
+    // screen pixels so it reads at every zoom; the satisfied mission's
+    // pointer draws bigger (the reference's `bigger` flag, :211), the
+    // deadline blink turns the color rung black (BlinkMissionIndicator,
+    // :216-230). Only the systems the map draws (seen) can carry a marker
+    // (markersOnMap).
     let drawnMarkers = 0;
-    for (const marker of this.markers) {
+    for (const marker of markersOnMap(this.player, this.markers)) {
       const entry = this.universe.get(marker.system);
-      if (!entry || !this.player.hasSeen(marker.system)) continue;
-      const angle = (MISSION_POINTER_ANGLE_DELTA * marker.angleIndex * Math.PI) / 180;
-      const radius = RING_OUTER + 5;
+      if (!entry) continue;
       const p = this.toScreen(entry.pos.x, entry.pos.y);
-      const dot = document.createElementNS(SVG_NS, 'circle');
-      dot.setAttribute('cx', (p.x + radius * Math.cos(angle)).toFixed(1));
-      dot.setAttribute('cy', (p.y + radius * Math.sin(angle)).toFixed(1));
-      dot.setAttribute('r', '3');
-      dot.setAttribute('class', 'map-mission-marker');
       let fill: string;
+      let bigger = false;
       if (marker.kind === 'destination') {
         // The reference's color pick (MapPanel.cpp:1759-1761): blink →
         // black; satisfied (and the deadline still open) → active; else
-        // blocked.
+        // blocked. The bigger flag rides the same isSatisfied reading
+        // (:1758-1762): satisfied with the deadline open, blink phase
+        // aside.
         const blink = blinkMissionIndicator(marker.daysLeft, this.blinkFrame);
+        const satisfied = marker.satisfied && blink.ok;
+        bigger = satisfied;
         fill = blink.blink ? MISSION_BLINK_COLOR
-          : marker.satisfied && blink.ok ? MISSION_COLOR : MISSION_BLOCKED_COLOR;
+          : satisfied ? MISSION_COLOR : MISSION_BLOCKED_COLOR;
       } else if (marker.kind === 'available job') {
         fill = JOB_AVAILABLE_COLOR;
       } else if (marker.kind === 'unavailable job') {
@@ -528,7 +625,19 @@ export class MapScreen {
       } else {
         fill = WAYPOINT_COLOR;
       }
+      const shape = pointerOffsets(marker.angleIndex, bigger);
+      // The black backing first (MapPanel.cpp:209), the colored pointer on
+      // top (:210). The colored path carries the marker class and the
+      // tooltip; the backing is decoration.
+      const backing = document.createElementNS(SVG_NS, 'path');
+      backing.setAttribute('d', trianglePath(p, shape.backing));
+      backing.setAttribute('fill', MISSION_BLINK_COLOR);
+      backing.setAttribute('class', 'map-mission-marker-backing');
+      svg.appendChild(backing);
+      const dot = document.createElementNS(SVG_NS, 'path');
+      dot.setAttribute('d', trianglePath(p, shape.color));
       dot.setAttribute('fill', fill);
+      dot.setAttribute('class', 'map-mission-marker');
       const title = document.createElementNS(SVG_NS, 'title');
       title.textContent = marker.kind === 'destination' ? marker.name : `${marker.name} (${marker.kind})`;
       dot.append(title);

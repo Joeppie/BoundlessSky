@@ -14,6 +14,15 @@ function shipNode(name: string) {
   return node;
 }
 
+// A node from another stock file (the avgi grammar carries the engine
+// children: gimbal / zoom / angle / steering side).
+function nodeFrom(file: string, name: string) {
+  const root = parseData(readFileSync(file, 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(1) === name);
+  if (!node) throw new Error(`ship "${name}" not found in ${file}`);
+  return node;
+}
+
 describe('Ship (from ships.txt)', () => {
   it('parses the Shuttle — a Transport starter ship', () => {
     const ship = parseShip(shipNode('Shuttle'));
@@ -94,5 +103,132 @@ describe('inheritFromBase (variant ships)', () => {
     variant.sprite = 'ship/clipper2';
     inheritFromBase(variant, base);
     expect(variant.sprite).toBe('ship/clipper2');
+  });
+});
+
+// The engine points — the reference's Ship::EnginePoint parse (Ship.cpp:547-
+// 586) and base inheritance (Ship.cpp:951-953). The flight view draws the
+// thruster flames here (DrawFlareSprites, Ship.cpp:173-195): the owner's
+// "flame on my scout doesnt sem properly centered" — the Scout declares two
+// engines (human/ships.txt:3591-3592) and the reference flares at both, not
+// at a single centered point.
+describe('engine points (ships.txt)', () => {
+  it('the Scout — two stern engines at ±7 40 (the owner\'s hull)', () => {
+    const ship = parseShip(shipNode('Scout'));
+    expect(ship.enginePoints).toHaveLength(2);
+    // The file's coordinates halved into world units (Ship.cpp:559-560).
+    expect(ship.enginePoints[0]).toMatchObject({ x: -3.5, y: 20 });
+    expect(ship.enginePoints[1]).toMatchObject({ x: 3.5, y: 20 });
+    for (const point of ship.enginePoints) {
+      expect(point.zoom).toBe(1);
+      expect(point.facing).toBe(0);
+      expect(point.gimbal).toBe(0);
+      expect(point.steering).toBe('none');
+      expect(point.side).toBe('under');
+    }
+    // The Scout declares no reverse/steering engines — the reference draws
+    // nothing for those kinds (Ship.cpp:2206-2220); the view's fallback
+    // covers them (FlightScreen's flame block).
+    expect(ship.reverseEnginePoints).toHaveLength(0);
+    expect(ship.steeringEnginePoints).toHaveLength(0);
+  });
+
+  it('the Aerie — engines at ±15 97 (ships.txt:55-56)', () => {
+    const ship = parseShip(shipNode('Aerie'));
+    expect(ship.enginePoints).toHaveLength(2);
+    expect(ship.enginePoints[0]).toMatchObject({ x: 7.5, y: 48.5 });
+    expect(ship.enginePoints[1]).toMatchObject({ x: -7.5, y: 48.5 });
+  });
+
+  it('the Argosy — per-line flare zoom (engine -25 91 0.6)', () => {
+    const ship = parseShip(shipNode('Argosy'));
+    expect(ship.enginePoints).toHaveLength(4);
+    expect(ship.enginePoints[0]).toMatchObject({ x: -12.5, y: 45.5, zoom: 0.6 });
+    expect(ship.enginePoints[1]).toMatchObject({ x: -7, y: 45.5, zoom: 0.8 });
+    expect(ship.enginePoints[2]).toMatchObject({ x: 7, y: 45.5, zoom: 0.8 });
+    expect(ship.enginePoints[3]).toMatchObject({ x: 12.5, y: 45.5, zoom: 0.6 });
+  });
+
+  it('the Star Queen — reverse engines aim 180 and carry the side child', () => {
+    const ship = parseShip(shipNode('Star Queen'));
+    expect(ship.enginePoints).toHaveLength(2);
+    expect(ship.reverseEnginePoints).toHaveLength(2);
+    for (const point of ship.reverseEnginePoints) {
+      // Reverse engines face 180 (Ship.cpp:562-563) — the bow flame.
+      expect(point.facing).toBe(180);
+      // The "over" child (ENGINE_SIDE, Ship.cpp:68, :578-579).
+      expect(point.side).toBe('over');
+    }
+    expect(ship.reverseEnginePoints[0]).toMatchObject({ x: -9.5, y: 25.5 });
+    expect(ship.reverseEnginePoints[1]).toMatchObject({ x: 9.5, y: 25.5 });
+  });
+
+  it('the Frequentia — the full avgi grammar: gimbal, zoom, angle, steering sides', () => {
+    const ship = parseShip(nodeFrom('endless-sky/data/avgi/avgi ships.txt', 'Frequentia'));
+    // engine 0 75 / gimbal 6 / zoom 0.6 (avgi ships.txt:629-631).
+    expect(ship.enginePoints).toHaveLength(1);
+    expect(ship.enginePoints[0]).toMatchObject({ x: 0, y: 37.5, gimbal: 6, zoom: 0.6 });
+    // "reverse engine" ∓3 75 with angle ∓30 (:632-635) — facing 180 ± 30.
+    expect(ship.reverseEnginePoints).toHaveLength(2);
+    expect(ship.reverseEnginePoints[0]).toMatchObject({ x: -1.5, y: 37.5, facing: 150 });
+    expect(ship.reverseEnginePoints[1]).toMatchObject({ x: 1.5, y: 37.5, facing: 210 });
+    // "steering engine" ∓36 -52 with angle ±90 and the left/right children
+    // (:636-641, STEERING_FACING Ship.cpp:69).
+    expect(ship.steeringEnginePoints.length).toBeGreaterThanOrEqual(2);
+    const right = ship.steeringEnginePoints.find(p => p.steering === 'right');
+    const left = ship.steeringEnginePoints.find(p => p.steering === 'left');
+    expect(right).toMatchObject({ x: -18, y: -26, facing: 90 });
+    expect(left).toMatchObject({ x: 18, y: -26, facing: -90 });
+  });
+
+  it('a variant with no engine lines inherits its base\'s (Ship.cpp:951-953)', () => {
+    const base = parseShip(shipNode('Auxiliary'));
+    expect(base.enginePoints).toHaveLength(2);
+    // The Cargo variant declares no engines (human/ships.txt:271-290).
+    const variantNode = (() => {
+      const root = parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8'));
+      return root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(1) === 'Auxiliary'
+        && n.tokenOr(2) === 'Auxiliary (Cargo)');
+    })();
+    expect(variantNode).toBeDefined();
+    const variant = parseShip(variantNode!);
+    expect(variant.enginePoints).toHaveLength(0);
+    inheritFromBase(variant, base);
+    expect(variant.enginePoints).toHaveLength(2);
+    expect(variant.enginePoints[0]).toMatchObject({ x: -20.5, y: 90.25, zoom: 0.45 });
+  });
+
+  it('a variant that declares its own engines replaces, never appends (hasEngine latch)', () => {
+    const base = new Ship();
+    base.name = 'Hull';
+    base.enginePoints = [{ x: 1, y: 2, zoom: 1, facing: 0, gimbal: 0, steering: 'none', side: 'under' }];
+    // A variant node that states one engine of its own.
+    const root = parseData('ship "Hull" "Hull (Restyled)"\n\tengine 10 20\n');
+    const variant = parseShip(root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(2))!);
+    expect(variant.enginePoints).toHaveLength(1);
+    inheritFromBase(variant, base);
+    // The variant's own engine wins; the base's is not appended.
+    expect(variant.enginePoints).toHaveLength(1);
+    expect(variant.enginePoints[0]).toMatchObject({ x: 5, y: 10 });
+  });
+
+  it('an engine-less hull declares no points — the reference draws nothing for it', () => {
+    // Every hull in the shipped data declares at least one engine line
+    // (measured 2026-12-06: 500 hulls, 0 without) — the empty case is the
+    // defensive one: a synthetic hull, where the reference's lists stay
+    // empty (Ship.cpp:2206-2220 gate) and the view keeps its centered
+    // fallback (FlightScreen's flame block).
+    const root = parseData('ship "Ghost Hull"\n\tsprite "ship/ghost"\n');
+    const ship = parseShip(root.children[0]);
+    expect(ship.enginePoints).toHaveLength(0);
+    expect(ship.reverseEnginePoints).toHaveLength(0);
+    expect(ship.steeringEnginePoints).toHaveLength(0);
+  });
+
+  it('an engine line without coordinates is ignored (Ship.cpp:547\'s Size() >= 3 gate)', () => {
+    const root = parseData('ship "Broken"\n\tengine\n\tengine 5\n\tengine 5 10\n');
+    const ship = parseShip(root.children[0]);
+    expect(ship.enginePoints).toHaveLength(1);
+    expect(ship.enginePoints[0]).toMatchObject({ x: 2.5, y: 5 });
   });
 });

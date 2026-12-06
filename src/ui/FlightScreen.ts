@@ -35,12 +35,25 @@
 // reference's NEAREST_ASTEROID command has no player-side consumer in this
 // build — no mining).
 // The thruster flames (defect 5 — the owner: "no thruster flame behind my
-// ship"): the reference's engine flares (DrawFlareSprites, Ship.cpp:174-195,
-// scaled by ScaledFlareCurve's ThrustHeldFraction) reduced to generic
-// per-kind flames — our hull sprites carry no engine points (the ship files'
-// "engine"/"leak" lines are not parsed): a stern flame on forward thrust, a
-// bow flame on reverse, side puffs on turn, scaled by the reference's
-// ThrustHeldFrames/FlareCurve math (see stepThrusterFlames/refreshFlames).
+// ship", then "the flame on my scout doesnt sem properly centered"): the
+// reference's engine flares (DrawFlareSprites, Ship.cpp:174-195, scaled by
+// ScaledFlareCurve's ThrustHeldFraction) at the hull's ENGINE POINTS — the
+// ship files' "engine"/"reverse engine"/"steering engine" lines (Ship.cpp:
+// 547-586, parsed in src/game/Ship.ts). The Scout declares two stern engines
+// (human/ships.txt:3591-3592) and the reference flares at both; a hull that
+// declares no engine points draws nothing in the reference (Ship.cpp:2206-
+// 2220), so this build keeps the old generic per-kind flame as a fallback
+// for the kinds a hull does not declare (documented at the flame block).
+// The HUD's new pieces (the owner's UI batch): the bottom bar is restyled
+// into game-HUD segments with the status as bars (shields/hull meters, the
+// armament chips) and the long hint collapsed behind a help toggle; the
+// reference's MiniMap (MiniMap.cpp, drawn at the hud's "mini-map" point,
+// interfaces.txt:1475) rides the top center; the reference's radar (Radar.cpp
+// + Engine.cpp's FillRadar, drawn at the hud's "radar" point — ships as
+// status-coloured dots, stellar objects as rings, the seen neighbours as rim
+// pointers) rides the top left; planet labels carry the reference's
+// PlanetLabel richness (font 18 name, font 14 government, ring + leader
+// line + distance fade, PlanetLabel.cpp:93-132).
 // The hyperspace effects are the reference's (Engine.cpp:1165-1176 +
 // shader/StarField.cpp:186-231): while the ship is in hyperspace the starfield
 // stretches into streaks along the direction of travel, intensity ramping with
@@ -89,9 +102,14 @@ import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 import { loadSystem } from '../data/SystemData';
 import { explosionSoundKey, weaponSoundKey, type Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
-import type { MapMissionMarker } from '../game/MissionMap';
+import {
+  blinkMissionIndicator,
+  MAX_MISSION_POINTERS_DRAWN,
+  type MapMissionMarker,
+} from '../game/MissionMap';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
+import type { EnginePoint } from '../game/Ship';
 import { PLAYER_GOVERNMENT } from '../game/Politics';
 import {
   WeaponSystem,
@@ -144,7 +162,7 @@ import { Personality } from '../game/Personality';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadPhrases } from '../data/PhraseData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
-import { loadGovernments } from '../data/GovernmentData';
+import { loadGovernments, type GovernmentInfo } from '../data/GovernmentData';
 import { raidFleetsFor, npcLaunchesWithPlayer, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
 import { Politics } from '../game/Politics';
 import { hail, playerHailSubstitutions } from '../game/Hails';
@@ -203,6 +221,57 @@ type QueuedMissionFire = TimerMissionFire | { mission: Mission; action: GameActi
 export interface LandableTarget {
   planet: SystemPlanet;
   spec: Planet | null;
+}
+
+// One thruster flame slot — an engine point's outer (+ core, for the thrust
+// kinds) path pair, or the generic fallback anchor for a kind the hull
+// declares no points for (buildFlames).
+interface FlameSlot {
+  kind: 'forward' | 'reverse' | 'steering';
+  steeringSide: 'left' | 'right' | 'none';
+  outer: SVGPathElement;
+  core: SVGPathElement | null;
+  // The parsed engine point (world units — halved at parse, Ship.cpp:559-
+  // 560), or null for the generic fallback.
+  point: EnginePoint | null;
+  fallback: 'stern' | 'bow' | 'side-left' | 'side-right';
+  fallbackFacing: number;
+  fallbackGimbal: number;
+  // The flare's max length/half-width in world units (the reference's flare
+  // sprite sizes; the per-point zoom multiplies them). The core rides a
+  // smaller pair (the old generic sizes, kept).
+  maxLen: number;
+  maxWid: number;
+  coreMaxLen: number | null;
+  coreMaxWid: number | null;
+}
+
+// One planet's label — the reference's PlanetLabel layer (PlanetLabel.cpp):
+// the ring arcs around the planet, the leader line out to the text, the name
+// (font 18) and the government line (font 14) below it. Screen-space: the
+// ring scales with the view zoom, the text does not.
+interface PlanetLabelView {
+  group: SVGGElement;
+  arcs: SVGPathElement[];
+  leader: SVGLineElement;
+  name: SVGTextElement;
+  government: SVGTextElement;
+  // The label direction (degrees, 0 = up, clockwise — the reference's Angle
+  // convention, Angle.cpp:49) from LINE_ANGLES.
+  angle: number;
+  // The government string the label last printed (change detection — the
+  // geometry itself rides every frame: the planets orbit).
+  lastGovernment: string;
+}
+
+// One planet's sprite + its label view (null for scenery worlds).
+interface PlanetElEntry {
+  el: SVGImageElement;
+  label: PlanetLabelView | null;
+  placement: PlanetPlacement;
+  sw: number;
+  sh: number;
+  last: string;
 }
 
 // The resolved flight scene — everything the view needs for one system visit.
@@ -326,6 +395,252 @@ const TAP_DRAG_PX = 8;
 // frame cap the flame scale reads (ThrustHeldFraction = held / 12, Ship.cpp:
 // 3812-3816).
 const MAX_THRUST_HELD = 12;
+
+// The mini-map's metrics — the reference's MapPanel constants (MapPanel.cpp:
+// 195-200) and the draw point (the hud's "mini-map" point: anchor top,
+// center 0 100 — interfaces.txt:1474-1475). The ring radii/widths reduce
+// RingShader's annulus (RingShader.cpp:98-101: width = .5 × (1 + out − in),
+// radius = out − width): the system ring (6, 3.5) → r 4.25, w 1.75; the
+// current system's bright ring (11, 9 — MiniMap.cpp:194) → r 9.5, w 1.5.
+const MINI_MAP_LERP_DURATION = 150;
+const MINI_MAP_ANCHOR_Y = 100;
+const MINI_MAP_OUTER = 6;
+const MINI_MAP_INNER = 3.5;
+const MINI_MAP_LINK_WIDTH = 1.2;
+const MINI_MAP_LINK_OFFSET = 7;
+const MINI_MAP_RING_RADIUS = MINI_MAP_OUTER - 0.5 * (1 + MINI_MAP_OUTER - MINI_MAP_INNER);
+const MINI_MAP_RING_WIDTH = 0.5 * (1 + MINI_MAP_OUTER - MINI_MAP_INNER);
+const MINI_MAP_CURRENT_RING_RADIUS = 11 - 0.5 * (1 + 11 - 9);
+const MINI_MAP_CURRENT_RING_WIDTH = 0.5 * (1 + 11 - 9);
+// The pointer cap (MAX_MISSION_POINTERS_DRAWN — MissionMap.ts) and the
+// pointer's angular step (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74).
+const MINI_MAP_POINTER_ANGLE_DELTA = 30;
+
+// --- the mini-map (the reference's MiniMap.cpp) ------------------------------
+// The reference's display gate: Preferences::MinimapDisplay (Preferences.h:
+// 119-123, Preferences.cpp:182-183) — off / when jumping / always on, with
+// the shipped default "when jumping" (minimapDisplayIndex = 1). This build
+// has no preferences screen, so the gate defaults to "always on" — the owner
+// asked to SEE the minimap; the other two modes stay one constant away.
+export type MinimapDisplayMode = 'off' | 'when-jumping' | 'always';
+export const MINIMAP_DISPLAY_MODE: MinimapDisplayMode = 'always';
+
+// MiniMap.cpp:158-164: the base alpha (.5) and the WHEN_JUMPING fade — the
+// minimap lingers 300 frames after the jump stops (MiniMap.cpp:72-77) and
+// fades over the last 30 (fadeMinimap). 0 = do not draw.
+export function minimapDisplayAlpha(
+  mode: MinimapDisplayMode, displayMinimap: number, fadeMinimap: number,
+): number {
+  if (mode === 'off') return 0;
+  let alpha = 0.5;
+  if (mode === 'when-jumping') {
+    if (!displayMinimap) return 0;
+    alpha *= Math.min(1, fadeMinimap / 30);
+  }
+  return alpha;
+}
+
+// The linger/fade tick (MiniMap.cpp:104-114): the countdown runs only while
+// displayMinimap is up; the fade ramps up once the countdown dips under 30
+// and back down while it runs out.
+export function miniMapDisplayTick(
+  displayMinimap: number, fadeMinimap: number,
+): { display: number; fade: number } {
+  if (!displayMinimap) return { display: 0, fade: 0 };
+  const display = displayMinimap - 1;
+  let fade = fadeMinimap;
+  if (display < 30 && fadeMinimap) fade -= 1;
+  else if (fade < 30) fade += 1;
+  return { display, fade };
+}
+
+// The target selection (MiniMap.cpp:69-102): jumping or preparing to jump →
+// the jump target; otherwise the travel plan's back; a target the flagship
+// has reached clears. The linger rule: a new target always replaces, and a
+// cleared one only when the minimap is no longer lingering (displayMinimap
+// 0) — so a cancelled jump's target lingers a moment.
+export function miniMapNextTarget(
+  next: string | null,
+  currentTarget: string | null,
+  currentSystemName: string | null,
+  displayMinimap: number,
+): string | null {
+  if (next !== currentTarget && (next || !displayMinimap)) return next;
+  if (currentTarget !== null && currentTarget === currentSystemName) return null;
+  return currentTarget;
+}
+
+// One mission pointer the minimap draws around a system ring.
+export interface MiniMapPointerSlot {
+  // The angle slot — 30° × angleIndex, the reference's post-increment
+  // counter (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74; DrawPointer's
+  // ++systemCount before the angle, :204-208). The first pointer sits at
+  // 30°.
+  angleIndex: number;
+  // The reference's three pointer colours (interfaces.txt:94-99): the
+  // destination's satisfiability rung ("active mission" .2 .7 1. vs
+  // "blocked mission" 0. .4 .6), the waypoint kinds' "waypoint" (.1 .2 .9).
+  color: 'active' | 'blocked' | 'waypoint';
+  // The destination pointer's blink input — the deadline days left
+  // (blinkMissionIndicator, MapPanel.cpp:216-230): a blinking pointer keeps
+  // its slot (MiniMap.cpp:236-237 — the counter increments, nothing draws)
+  // but shows nothing this frame. Null = never blinks (waypoint kinds, or
+  // no deadline / a failed mission — the daysLeft 1 default).
+  blinkDaysLeft: number | null;
+}
+
+// The minimap's pointer selection (MiniMap.cpp:219-268): the accepted
+// missions' pointers on one system — the destination (active/blocked by
+// satisfiability, the deadline blink), then the four waypoint-coloured kinds
+// (waypoint, stopover, marked, tracked), one counter across all of them,
+// capped at MAX_MISSION_POINTERS_DRAWN (12). The job pointers the star map
+// draws are NOT here — the reference's minimap iterates player.Missions()
+// (accepted) only. The markers arrive pre-resolved through the app's
+// getMissionMarkers hook (the same MapMissionMarker[] the star map reads);
+// the job kinds are filtered out, the order kept.
+export function selectMiniMapPointers(
+  markers: MapMissionMarker[],
+  systemName: string,
+): MiniMapPointerSlot[] {
+  const slots: MiniMapPointerSlot[] = [];
+  let counter = 0;
+  for (const marker of markers) {
+    if (counter >= MAX_MISSION_POINTERS_DRAWN) break;
+    if (marker.system !== systemName) continue;
+    if (marker.kind === 'available job' || marker.kind === 'unavailable job') continue;
+    if (marker.kind === 'destination') {
+      // MiniMap.cpp:230-237: the blink gates the draw, not the slot; the
+      // satisfied rung folds in blink.second (daysLeft > 0).
+      const ok = marker.daysLeft === null || marker.daysLeft > 0;
+      slots.push({
+        angleIndex: counter + 1,
+        color: marker.satisfied && ok ? 'active' : 'blocked',
+        blinkDaysLeft: marker.daysLeft,
+      });
+    } else {
+      slots.push({ angleIndex: counter + 1, color: 'waypoint', blinkDaysLeft: null });
+    }
+    counter += 1;
+  }
+  return slots;
+}
+
+// The blink phase for a slot (the reference's step — the frame counter the
+// minimap steps run on): true while the pointer hides.
+export function miniMapPointerHidden(slot: MiniMapPointerSlot, step: number): boolean {
+  return blinkMissionIndicator(slot.blinkDaysLeft, step).blink;
+}
+
+// --- planet labels (the reference's PlanetLabel.cpp) -------------------------
+// The label geometry constants (PlanetLabel.cpp:41-47) and the name/government
+// font sizes (:127-129 — FontSet 18 / FontSet 14). The angles are the
+// reference's preference order (LINE_ANGLES, :41); this build assigns them
+// per-planet by index instead of the reference's overlap search (:174-195) —
+// a deterministic spread that keeps neighbouring labels apart.
+export const PLANET_LABEL_LINE_ANGLES = [60, 120, 300, 240, 30, 150, 330, 210, 90, 270, 0, 180];
+export const PLANET_LABEL_LINE_LENGTH = 60;
+export const PLANET_LABEL_INNER_SPACE = 10;
+export const PLANET_LABEL_LINE_GAP = 1.7;
+export const PLANET_LABEL_GAP = 6;
+export const PLANET_LABEL_NAME_FONT = 18;
+export const PLANET_LABEL_GOVERNMENT_FONT = 14;
+// The distance fade (PlanetLabel.cpp:93-102): the label hides once its ring
+// sits 600 px past the screen centre, and its alpha eases from .6 down to
+// the .5 cap as it moves out.
+export const PLANET_LABEL_MAX_OFFSET = 600;
+export function planetLabelAlpha(offset: number): number {
+  if (offset >= PLANET_LABEL_MAX_OFFSET) return 0;
+  return Math.min(0.5, 0.6 - offset * 0.001);
+}
+
+// --- the radar (the reference's Radar.cpp + Engine.cpp's FillRadar) ----------
+// The reference DOES draw an in-flight radar — the hud's "radar" element
+// (interfaces.txt:1272-1288): the ui/radar scope sprite top-left, the point
+// at (128, 128), radius 110, scale .025, pointer radius 130. Stellar objects
+// ride as rings (Engine.cpp:2836-2843 over StellarObject::RadarType,
+// StellarObject.cpp:118-133), the system's ships as status-coloured dots
+// (FillRadar, Engine.cpp:2868-2888, over RadarType, Engine.cpp:85-103), and
+// the seen jump neighbours as rim pointers (:2846-2858). The plot is
+// camera-relative and world-fixed — north up, not heading-oriented
+// (Radar::Draw, Radar.cpp:114-126) — clamped to the rim, so an off-scope
+// contact still reads its bearing. The colours are the data's
+// (interfaces.txt:139-149).
+export const RADAR_SCALE = 0.025;
+export const RADAR_RADIUS = 110;
+export const RADAR_POINTER_RADIUS = 130;
+// The hud point's centre, from the map's top-left corner (the reference's
+// sprite "ui/radar" aligns top-left at 0 0; the point centres at 128 128).
+export const RADAR_CENTER = 128;
+
+// The radar status colours' kinds (Radar.h:28-37). This build draws the
+// ones its data can reach: player/friendly/unfriendly/hostile for ships,
+// star/friendly/inactive for stellar objects, special/inactive for the
+// neighbour pointers.
+export type RadarType =
+  | 'player' | 'friendly' | 'unfriendly' | 'hostile' | 'inactive'
+  | 'special' | 'anomalous' | 'blink' | 'star';
+
+// The reference's RadarType for a ship (Engine.cpp:85-103), reduced: this
+// build's traffic models no energy/heat state (the NeedsEnergy/IsOverheated
+// INACTIVE arm beyond the disabled latch) and no "target" personality (the
+// BLINK arm). The player's mission NPCs read PLAYER — the reference's
+// IsYours/escort arm (Ship::IsYours || (IsEscort && !IsEnemy)): our NPCs fly
+// for the player's government.
+export function shipRadarType(input: {
+  disabled: boolean;
+  isYours: boolean;
+  governmentIsEnemy: boolean;
+  targetsPlayer: boolean;
+}): RadarType {
+  if (input.disabled) return 'inactive';
+  if (input.isYours) return 'player';
+  if (!input.governmentIsEnemy) return 'friendly';
+  if (input.targetsPlayer) return 'hostile';
+  return 'unfriendly';
+}
+
+// StellarObject::RadarType (StellarObject.cpp:118-133), reduced to this
+// build: the star reads STAR, the named planets are all landable here
+// (FRIENDLY — the reference's CanLand arm; landing politics are not modeled,
+// docs/LIMITS.md) and the scenery objects carry no planet (INACTIVE). The
+// dominated/wormhole/hostile-government arms have no analogue here.
+export function objectRadarType(isStar: boolean, named: boolean): RadarType {
+  if (isStar) return 'star';
+  return named ? 'friendly' : 'inactive';
+}
+
+// The ship dot's size (Engine.cpp:2880): sqrt(width + height) × .14 + .5 in
+// world units — the sprite's drawn dimensions.
+export function radarDotSize(widthWorld: number, heightWorld: number): number {
+  return Math.sqrt(widthWorld + heightWorld) * 0.14 + 0.5;
+}
+
+// The stellar object's ring size (Engine.cpp:2839): max(2, radius × .03 +
+// .5), the ring's inner edge one unit inside (r − 1, Engine.cpp:2837).
+export function radarRingSize(radiusWorld: number): number {
+  return Math.max(2, radiusWorld * 0.03 + 0.5);
+}
+
+// The plot math (Radar::Draw, Radar.cpp:114-126): (position − centre) ×
+// scale, clamped to the radius — an off-scope contact rides the rim, keeping
+// its bearing. Pure, so the math is testable headless.
+export function radarPlot(
+  x: number,
+  y: number,
+  centerX: number,
+  centerY: number,
+  scale: number = RADAR_SCALE,
+  radius: number = RADAR_RADIUS,
+): { x: number; y: number; clamped: boolean } {
+  const px = (x - centerX) * scale;
+  const py = (y - centerY) * scale;
+  const length = Math.hypot(px, py);
+  if (length > radius && length > 0) {
+    const k = radius / length;
+    return { x: px * k, y: py * k, clamped: true };
+  }
+  return { x: px, y: py, clamped: false };
+}
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
@@ -515,40 +830,116 @@ export class FlightScreen {
   private perfSimMs = 0;
   private perfWeaponMs = 0;
   private perfRenderMs = 0;
-  // The armament row and the shields/hull readouts (real values — the corner
-  // HUD's rings stay decorative, docs/LIMITS.md).
+  // The armament chips and the shields/hull readouts + their meter bars
+  // (real values — the corner HUD's rings stay decorative, docs/LIMITS.md).
   private weaponRowEl: HTMLElement | null = null;
   private shieldsText: HTMLElement | null = null;
   private hullText: HTMLElement | null = null;
+  private shieldsFill: HTMLElement | null = null;
+  private hullFill: HTMLElement | null = null;
   private lastWeaponRowText = '';
   private lastIntegrityText = '';
   private blurHandler = (): void => { this.firingHeld = false; };
 
   // --- the thruster flames (defect 5 — the owner: "no thruster flame behind
-  // my ship") ----------------------------------------------------------------
+  // my ship", then "the flame on my scout doesnt sem properly centered") ---
   // The reference draws engine flares at the ship's ENGINE POINTS (the ship
-  // files' "engine"/"leak" lines), scaled by ScaledFlareCurve(ThrustHeld-
-  // Fraction(kind)) (DrawFlareSprites, Ship.cpp:159-195). Our hull sprites
-  // carry no engine points (those lines are not parsed), so the reduction is
-  // a generic flame per thrust kind: a stern flame on forward thrust, a bow
-  // flame on reverse, side puffs on turn. The scale follows the reference's
-  // held-frame math: +2 per commanded step up to MAX_THRUST_HELD_FRAMES = 12
-  // (Ship.cpp:99, :5882-5886), -1 per step of decay (:2094-2096), fraction =
-  // held / 12 (ThrustHeldFraction, Ship.cpp:3812-3816), and FlareCurve's
-  // (x², x³) pair as (length, width) (Ship.cpp:159-163).
+  // files' "engine"/"reverse engine"/"steering engine" lines, parsed in
+  // src/game/Ship.ts), scaled by ScaledFlareCurve(ThrustHeldFraction(kind))
+  // (DrawFlareSprites, Ship.cpp:159-195). The held-frame math: +2 per
+  // commanded step up to MAX_THRUST_HELD_FRAMES = 12 (Ship.cpp:99,
+  // :5882-5886), -1 per step of decay (:2094-2096), fraction = held / 12
+  // (ThrustHeldFraction, Ship.cpp:3812-3816), and FlareCurve's (x², x³) pair
+  // as (length, width) (Ship.cpp:159-163). Each flame slot is one engine
+  // point's outer (+ core, for the thrust kinds) path pair; a kind the hull
+  // declares no points for falls back to the generic centered flame — the
+  // reference draws nothing there (Ship.cpp:2206-2220), but the owner's feel
+  // requirement keeps every hull's thruster feedback (see buildFlames).
   private thrustHeld = { forward: 0, reverse: 0, left: 0, right: 0 };
   // The turn command of the step that last fed the flames — the gimbal's
   // input (DrawFlareSprites: gimbalDirection = (FORWARD || BACK) × -Turn,
   // Ship.cpp:180-181).
   private flameGimbalTurn = 0;
-  private flameEls: {
-    forwardOuter: SVGPathElement; forwardCore: SVGPathElement;
-    reverseOuter: SVGPathElement; reverseCore: SVGPathElement;
-    left: SVGPathElement; right: SVGPathElement;
-  } | null = null;
-  // The ship sprite's drawn half-height in world units — the flame attachment
-  // points ride the loaded sprite size (buildView's load listener).
+  // One flame path (or outer+core pair). `point` is the parsed engine point
+  // (world units, halved at parse — Ship.cpp:559-560); null = the generic
+  // fallback anchor, derived from the loaded sprite's half-height.
+  private flameSlots: FlameSlot[] = [];
+  // The ship sprite's drawn half-height in world units — the fallback flame
+  // anchors ride the loaded sprite size (buildView's load listener).
   private shipHalfH = 17.5;
+
+  // --- the mini-map (the reference's MiniMap.cpp) ----------------------------
+  // The screen-space overlay group (the hud's "mini-map" point: anchor top,
+  // center 0 100 — interfaces.txt:1474-1475), the galaxy index for the linked
+  // systems' positions, the mission markers (the app's resolver — refreshed
+  // once a second), and the Step state (MiniMap.cpp:48-144): the center the
+  // view lerps between systems, the jump/plan target, and the
+  // display/fade countdowns.
+  private minimapGroup: SVGGElement | null = null;
+  private universeIndex: Map<string, UniverseEntry> | null = null;
+  private missionMarkers: MapMissionMarker[] = [];
+  // The government display names the planet labels print (the reference's
+  // PlanetLabel.cpp:147 — "(" + government->DisplayName() + ")").
+  private governments: Map<string, GovernmentInfo> | null = null;
+  private minimap = {
+    center: { x: 0, y: 0 },
+    oldCenter: { x: 0, y: 0 },
+    targetCenter: { x: 0, y: 0 },
+    // The reference's LERP_DURATION (MiniMap.cpp:43): 150 frames between
+    // retargets.
+    lerpCount: 150,
+    target: null as string | null,
+    displayMinimap: 0,
+    fadeMinimap: 0,
+    // The system the last step saw — a change retargets the center
+    // (MiniMap.cpp:63-67). Null until the first step.
+    lastSystem: null as string | null,
+  };
+  // The reference's `step` — the frame counter the minimap steps and the
+  // deadline blink phase read (MapPanel.cpp:216-230).
+  private minimapStep = 0;
+  // The drawn structure's change signature + the positioned elements (world
+  // position → screen via the lerped center).
+  private minimapSignature = '';
+  private minimapEls: { el: SVGElement; wx: number; wy: number }[] = [];
+  // The pointer elements paired with their slots (the blink gates drawing).
+  private minimapPointers: { el: SVGElement; slot: MiniMapPointerSlot }[] = [];
+
+  // --- the radar (the reference's Radar.cpp + FillRadar — see the radar
+  // constants block for the citations; the plot is camera-relative, north
+  // up, rim-clamped) ----------------------------------------------------------
+  private radarGroup: SVGGElement | null = null;
+  private radarStructure: SVGGElement | null = null;
+  private radarSignature = '';
+  // The stellar-object rings (stars + planets), paired with their placement
+  // (the planets orbit — the rings ride them, FillRadar re-adds per frame).
+  private radarRings: {
+    el: SVGCircleElement;
+    placement: { x: number; y: number };
+    last: string;
+  }[] = [];
+  // The neighbour pointers (the seen links' rim triangles).
+  private radarPointers: { el: SVGPathElement; linkName: string }[] = [];
+  // The ship-dot pool (grown on demand, hidden when unused).
+  private radarDots: SVGCircleElement[] = [];
+  private lastRadarKey = '';
+  // The flagship's drawn size (world units) — its PLAYER dot's size
+  // (radarDotSize); the default stands until the sprite loads.
+  private flagshipSpriteSize = { w: 25, h: 35 };
+  private radarPlayerDot: SVGCircleElement | null = null;
+  // The shared politics instance (the traffic combat AI's) — the radar's
+  // hostile/friendly split reads it once resolved.
+  private politicsInstance: Politics | null = null;
+  // The traffic ships' drawn sprite sizes (world units), recorded as their
+  // sprites load — the dot size reads them (Engine.cpp:2880).
+  private trafficSpriteSizes = new Map<TrafficShip, { w: number; h: number }>();
+
+  // --- the planet labels (the reference's PlanetLabel.cpp) --------------------
+  // The screen-space overlay group over the map; one label view per named
+  // planet (PlanetLabelView — the ring arcs, the leader line, the name and
+  // government texts), carried on the planet entries and updated per frame
+  // by updatePlanetLabels.
+  private planetLabelGroup: SVGGElement | null = null;
 
   constructor(options: FlightScreenOptions) {
     this.audio = options.audio;
@@ -628,8 +1019,18 @@ export class FlightScreen {
     // see src/render/EffectsLayer.ts).
     this.effects = new EffectsLayer(mapWrap);
 
+    // --- the bottom HUD — game-HUD segments, not a web page (the owner: "the
+    // bottom parts of the interface feel very wrong, too html-y" → "Cleaner
+    // game HUD"). Four clusters along the bar — status, meters, armament,
+    // commands — separated by hairlines; the status reads as bars (the
+    // reference's hud draws shields/hull as rings and fuel/energy/heat as
+    // bars, interfaces.txt:1225-1246); the long controls paragraph collapses
+    // behind the help toggle instead of riding the bar as web copy.
     const hud = document.createElement('div');
     hud.className = 'flight-hud';
+
+    const statusCluster = document.createElement('div');
+    statusCluster.className = 'flight-hud-cluster flight-hud-cluster--status';
 
     // The navigation line — the reference's HUD block (Engine.cpp:778-813):
     // "Hyperspace:" / "Landing on:" / "Can land on:" / "Cannot land on:" /
@@ -637,24 +1038,29 @@ export class FlightScreen {
     const nav = document.createElement('div');
     nav.className = 'flight-nav';
     this.navText = nav;
-    hud.appendChild(nav);
 
     // The transient message line — the reference posts command failures and
     // the jump-autopilot engagement as game messages (AI.cpp:4934, 5081-5099)
-    // with a FAILURE sound; this is where they show in the flight view.
+    // with a FAILURE sound; this is where they show in the flight view (the
+    // reference's hud "messages" box, interfaces.txt:1466-1468).
     const message = document.createElement('div');
     message.className = 'flight-message';
     this.messageText = message;
-    hud.appendChild(message);
 
     const status = document.createElement('div');
     status.className = 'flight-status is-loading';
     status.textContent = 'Loading ship…';
     this.statusText = status;
-    hud.appendChild(status);
+    // The cluster reads status (the primary state), then the navigation
+    // line, then the transient message.
+    statusCluster.append(status, nav, message);
 
-    const readout = document.createElement('div');
-    readout.className = 'flight-readout';
+    // The meters cluster — speed and max speed as numbers, shields and hull
+    // as the reference's levels.shields/hull with a bar under each (the
+    // status-as-bars direction; the corner HUD's rings stay decorative 100%,
+    // docs/LIMITS.md).
+    const meters = document.createElement('div');
+    meters.className = 'flight-hud-cluster flight-hud-cluster--meters';
     const speedBox = document.createElement('div');
     speedBox.className = 'flight-speed-box';
     const speedLabel = document.createElement('div');
@@ -675,8 +1081,6 @@ export class FlightScreen {
     maxValue.textContent = '—';
     this.maxSpeedText = maxValue;
     maxBox.append(maxLabel, maxValue);
-    // The shields/hull readouts — the reference's levels.shields/hull, live
-    // values (the corner HUD's rings stay decorative 100%, docs/LIMITS.md).
     const shieldsBox = document.createElement('div');
     shieldsBox.className = 'flight-speed-box';
     const shieldsLabel = document.createElement('div');
@@ -686,7 +1090,12 @@ export class FlightScreen {
     shieldsValue.className = 'flight-speed-value flight-integrity';
     shieldsValue.textContent = '—';
     this.shieldsText = shieldsValue;
-    shieldsBox.append(shieldsLabel, shieldsValue);
+    const shieldsMeter = document.createElement('div');
+    shieldsMeter.className = 'flight-meter';
+    this.shieldsFill = document.createElement('div');
+    this.shieldsFill.className = 'flight-meter-fill flight-meter-fill--shields';
+    shieldsMeter.appendChild(this.shieldsFill);
+    shieldsBox.append(shieldsLabel, shieldsValue, shieldsMeter);
     const hullBox = document.createElement('div');
     hullBox.className = 'flight-speed-box';
     const hullLabel = document.createElement('div');
@@ -696,28 +1105,79 @@ export class FlightScreen {
     hullValue.className = 'flight-speed-value flight-integrity';
     hullValue.textContent = '—';
     this.hullText = hullValue;
-    hullBox.append(hullLabel, hullValue);
-    readout.append(speedBox, maxBox, shieldsBox, hullBox);
-    hud.appendChild(readout);
+    const hullMeter = document.createElement('div');
+    hullMeter.className = 'flight-meter';
+    this.hullFill = document.createElement('div');
+    this.hullFill.className = 'flight-meter-fill flight-meter-fill--hull';
+    hullMeter.appendChild(this.hullFill);
+    hullBox.append(hullLabel, hullValue, hullMeter);
+    meters.append(speedBox, maxBox, shieldsBox, hullBox);
 
-    // The armament row — the installed weapon outfits and their cooldown
+    // The armament chips — the installed weapon outfits and their cooldown
     // state (the reference's per-hardpoint reload counters, Hardpoint.cpp
-    // :499-503; one row here, updated on change).
+    // :499-503; one chip per mount, rebuilt on change — refreshWeaponHud).
     const armament = document.createElement('div');
-    armament.className = 'flight-armament';
+    armament.className = 'flight-hud-cluster flight-hud-cluster--armament flight-armament';
     armament.textContent = 'armament…';
     this.weaponRowEl = armament;
-    hud.appendChild(armament);
 
+    // The commands cluster — the zoom ladder, the command buttons and the
+    // help toggle (buildControls keeps every button's function).
+    const commands = document.createElement('div');
+    commands.className = 'flight-hud-cluster flight-hud-cluster--commands';
     const controls = document.createElement('div');
     controls.className = 'flight-controls';
     this.buildControls(controls);
-    hud.appendChild(controls);
+    commands.appendChild(controls);
 
+    // The help toggle — the old paragraph's new home: a keycap "?" that
+    // opens the controls panel over the map. Collapsed by default, so the
+    // bar reads as a HUD, not as a help page.
+    const helpPanel = document.createElement('div');
+    helpPanel.className = 'flight-help-panel';
+    helpPanel.id = 'flight-help-panel';
+    const helpToggle = document.createElement('button');
+    helpToggle.type = 'button';
+    helpToggle.className = 'flight-help-toggle';
+    helpToggle.textContent = '?';
+    helpToggle.title = 'Controls';
+    helpToggle.setAttribute('aria-expanded', 'false');
+    helpToggle.setAttribute('aria-controls', 'flight-help-panel');
+    helpToggle.addEventListener('mouseenter', () => this.audio.play('soft'));
+    helpToggle.addEventListener('click', () => {
+      const open = helpPanel.classList.toggle('is-open');
+      helpToggle.classList.toggle('is-active', open);
+      helpToggle.setAttribute('aria-expanded', String(open));
+      this.audio.play('soft');
+    });
+    commands.appendChild(helpToggle);
+
+    // The help content — the old hint paragraph restructured into groups
+    // (keys first, one line per job): the same information, HUD register.
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    hint.textContent = 'Click a planet to target it. Click it again, double-click it, or press L to fly there and land — landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first. Hold off a planet to turn toward the cursor (thrust stays W/Up). W/Up thrust, S/Down reverse (the ship stops the fastest way, then backs up), A/D turn, Shift+S stop, J or Space jump, M star map, Z/X zoom. Tab fires your weapons; turrets track your target. T targets a ship, H hails it; click an asteroid to select it. On touch: hold the map to turn toward your finger, add a second finger to thrust; the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen.';
-    hud.appendChild(hint);
+    const helpGroups: [string, string][] = [
+      ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
+      ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
+      ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J or Space jump — M star map — Z / X zoom'],
+      ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
+      ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+    ];
+    for (const [name, line] of helpGroups) {
+      const group = document.createElement('div');
+      group.className = 'flight-help-group';
+      const groupName = document.createElement('span');
+      groupName.className = 'flight-help-name';
+      groupName.textContent = name;
+      const groupLine = document.createElement('span');
+      groupLine.className = 'flight-help-line';
+      groupLine.textContent = line;
+      group.append(groupName, groupLine);
+      hint.appendChild(group);
+    }
+    helpPanel.appendChild(hint);
+
+    hud.append(statusCluster, meters, armament, commands, helpPanel);
 
     const inner = document.createElement('div');
     inner.className = 'flight-inner';
@@ -737,6 +1197,26 @@ export class FlightScreen {
       mapWrap.appendChild(this.touchControls.element);
     }
     this.element.appendChild(inner);
+
+    // The HUD's data loads — the galaxy index (the minimap's linked systems'
+    // positions and governments), the government display names (the planet
+    // labels' government line, PlanetLabel.cpp:147) and the mission markers
+    // (the minimap's pointers, the app's resolver — refreshed once a second
+    // from the step loop). All memoized fetches; a failure degrades the piece
+    // it feeds (no minimap links, raw government names, no pointers), never
+    // the flight.
+    void loadUniverse((m) => console.warn(m))
+      .then((u) => { if (!this.destroyed) this.universeIndex = u; })
+      .catch((err) => console.warn('flight: universe index failed to load', err));
+    void loadGovernments((m) => console.warn(m))
+      .then((g) => { if (!this.destroyed) this.governments = g; })
+      .catch((err) => console.warn('flight: governments failed to load', err));
+    this.refreshMissionMarkers();
+    // The radar's hostility colour reads the shared politics instance (the
+    // traffic combat AI's — PoliticsWiring keeps one).
+    void this.politics
+      .then((p) => { if (!this.destroyed) this.politicsInstance = p; })
+      .catch(() => { /* the radar falls back to neutral contacts */ });
 
     this.loadFlight()
       .then((scene) => {
@@ -776,6 +1256,11 @@ export class FlightScreen {
         this.buildView();
         this.updateMaxSpeed();
         this.refreshControls();
+        // The minimap's pointers and the system change: refresh the markers
+        // now (the step loop refreshes once a second) and let the next step
+        // retarget the center to the new system (MiniMap.cpp:63-67).
+        this.refreshMissionMarkers();
+        this.minimap.lastSystem = null;
         // A plotted course chains through arrivals: the reference's MovePlayer
         // targets the plan's back every frame, so after exiting hyperspace at
         // a plan hop the jump autopilot simply continues to the next one. A
@@ -1094,20 +1579,24 @@ export class FlightScreen {
     // here on (stepScene advances them; updatePlanetTransforms follows).
     this.planetEls = [];
     this.moonEls = [];
+    // The planet labels ride a screen-space group over the map (the
+    // reference draws them in screen space at a fixed font size —
+    // PlanetLabel.cpp:127-129 — so the ring scales with the view zoom while
+    // the text does not). One label per NAMED planet (scenery worlds stay
+    // unlabeled, as before); the label direction comes from the reference's
+    // LINE_ANGLES preference order, assigned per planet by index (the
+    // reference's overlap search, PlanetLabel.cpp:174-195, reduced to a
+    // deterministic spread).
+    this.planetLabelGroup = document.createElementNS(SVG_NS, 'g');
+    this.planetLabelGroup.setAttribute('class', 'flight-planet-labels');
+    let labelIndex = 0;
     for (const placement of scene.planets) {
       const planet = placement.planet;
       const pos = { x: placement.x, y: placement.y };
-      // Only named planets get a label — scenery worlds stay unlabeled.
-      let label: SVGTextElement | null = null;
+      let label: PlanetLabelView | null = null;
       if (planet.name) {
-        label = document.createElementNS(SVG_NS, 'text');
-        label.setAttribute('x', String(pos.x));
-        label.setAttribute('y', String(pos.y - 55));
-        label.setAttribute('class', 'flight-planet-label');
-        label.setAttribute('text-anchor', 'middle');
-        label.setAttribute('data-planet-name', planet.name);
-        label.textContent = planet.name;
-        this.worldGroup.appendChild(label);
+        label = this.createPlanetLabel(planet, labelIndex);
+        labelIndex += 1;
       }
       const spriteEl = document.createElementNS(SVG_NS, 'image');
       spriteEl.setAttribute('href', this.planetSpriteUrl(planet));
@@ -1119,7 +1608,7 @@ export class FlightScreen {
       spriteEl.setAttribute('data-planet-name', planet.name ?? '');
       // The sprite follows its orbiting placement (updatePlanetTransforms);
       // sw/sh are filled in once the sprite has loaded.
-      const entry: { el: SVGImageElement; label: SVGTextElement | null; placement: PlanetPlacement; sw: number; sh: number; last: string } =
+      const entry: PlanetElEntry =
         { el: spriteEl, label, placement, sw: 0, sh: 0, last: '' };
       this.planetEls.push(entry);
       spriteEl.addEventListener('load', () => {
@@ -1188,15 +1677,52 @@ export class FlightScreen {
         shipImg.setAttribute('height', String(sh));
         // The flame attachment points ride the loaded hull size.
         this.shipHalfH = sh / 2;
+        // The radar's flagship dot reads the drawn dimensions
+        // (Engine.cpp:2880).
+        this.flagshipSpriteSize = { w: sw, h: sh };
+        if (this.radarPlayerDot) {
+          this.radarPlayerDot.setAttribute('r',
+            String(radarDotSize(sw, sh) / 2));
+        }
       }
     });
     this.shipsGroup.appendChild(shipImg);
-    // The thruster flames (defect 5) — children of the ship group, so they
-    // rotate and landing-scale with the hull. The generic reduction of the
-    // reference's engine flares (see the thrustHeld field block): stern flame
-    // on forward thrust, bow flame on reverse, side puffs on turn. The unit
-    // path is a teardrop with its base at y=0 (width 2) and tip at y=1; the
-    // per-frame transform places, rotates and scales it (refreshFlames).
+    // The thruster flames — one slot per engine point, the generic fallback
+    // for the kinds the hull declares none of (buildFlames).
+    this.buildFlames();
+    this.worldGroup.appendChild(this.shipsGroup);
+
+    svg.appendChild(this.worldGroup);
+    // The screen-space HUD overlays over the world, topmost: the planet
+    // labels (the reference's PlanetLabel layer — screen space at a fixed
+    // font size, PlanetLabel.cpp:127-129), then the warp streaks, then the
+    // mini-map (the hud's "mini-map" point) and the radar (this build's
+    // addition). All pointer-transparent.
+    if (this.planetLabelGroup) svg.appendChild(this.planetLabelGroup);
+    this.loadingEl!.style.display = 'none';
+    this.cacheMapRect();
+    this.buildWarpStreaks();
+    this.buildMiniMapGroup();
+    this.buildRadarGroup();
+    window.addEventListener('resize', this.resizeHandler);
+    this.updateCamera();
+    this.refreshShipTransform();
+  }
+
+  // --- the thruster flames (the reference's engine flares) -------------------
+  // One flame slot per ENGINE POINT (Ship.cpp:173-195, :2206-2220): the hull
+  // model's forward/reverse/steering points (src/game/Ship.ts's parse of the
+  // ship files' engine lines) place the flames; a kind the hull declares no
+  // points for draws nothing in the reference — this build keeps the generic
+  // centered flame for those kinds instead (the owner's feel requirement:
+  // every hull keeps its thruster feedback, the turn puffs included; the
+  // Scout declares forward engines only, human/ships.txt:3591-3592). The unit
+  // path is a teardrop with its base at y=0 (width 2) and tip at y=1; the
+  // per-frame transform places, rotates and scales it (refreshFlames).
+  private buildFlames(): void {
+    if (!this.shipsGroup) return;
+    this.flameSlots = [];
+    const model = this.shipInfo?.ship ?? null;
     const flame = (className: string): SVGPathElement => {
       const path = document.createElementNS(SVG_NS, 'path');
       path.setAttribute('d', 'M -1 0 Q -0.55 0.5 0 1 Q 0.55 0.5 1 0 Z');
@@ -1204,27 +1730,86 @@ export class FlightScreen {
       path.style.display = 'none';
       return path;
     };
-    const forwardOuter = flame('flight-flame flight-flame-forward');
-    const forwardCore = flame('flight-flame flight-flame-core');
-    const reverseOuter = flame('flight-flame flight-flame-forward');
-    const reverseCore = flame('flight-flame flight-flame-core');
-    const leftPuff = flame('flight-flame flight-flame-steering');
-    const rightPuff = flame('flight-flame flight-flame-steering');
-    this.shipsGroup.append(forwardOuter, forwardCore, reverseOuter, reverseCore, leftPuff, rightPuff);
-    this.flameEls = {
-      forwardOuter, forwardCore,
-      reverseOuter, reverseCore,
-      left: leftPuff, right: rightPuff,
+    const addSlot = (slot: Omit<FlameSlot, 'outer' | 'core'>, withCore: boolean): void => {
+      // The steering puffs keep their own class (the lighter puff colour);
+      // the thrust flames share the forward pair.
+      const outerClass = slot.kind === 'steering'
+        ? 'flight-flame flight-flame-steering'
+        : 'flight-flame flight-flame-forward';
+      const outer = flame(outerClass);
+      const core = withCore ? flame('flight-flame flight-flame-core') : null;
+      this.shipsGroup!.append(outer, ...(core ? [core] : []));
+      this.flameSlots.push({ ...slot, outer, core });
     };
-    this.worldGroup.appendChild(this.shipsGroup);
-
-    svg.appendChild(this.worldGroup);
-    this.loadingEl!.style.display = 'none';
-    this.cacheMapRect();
-    this.buildWarpStreaks();
-    window.addEventListener('resize', this.resizeHandler);
-    this.updateCamera();
-    this.refreshShipTransform();
+    // The forward engines — the stern flames (the reference draws up to three
+    // copies per flare when several engines share one, Ship.cpp:190-196; one
+    // path per point here).
+    const forwardPoints = model?.enginePoints ?? [];
+    if (forwardPoints.length > 0) {
+      for (const point of forwardPoints) {
+        addSlot({
+          kind: 'forward', steeringSide: 'none', point,
+          fallback: 'stern', fallbackFacing: 0, fallbackGimbal: 0,
+          maxLen: 14, maxWid: 3.5, coreMaxLen: 9, coreMaxWid: 2,
+        }, true);
+      }
+    } else {
+      // The generic fallback — the pre-engine-point placement.
+      addSlot({
+        kind: 'forward', steeringSide: 'none', point: null,
+        fallback: 'stern', fallbackFacing: 0, fallbackGimbal: 14,
+        maxLen: 14, maxWid: 3.5, coreMaxLen: 9, coreMaxWid: 2,
+      }, true);
+    }
+    // The reverse engines — the bow flames (facing 180 at parse, Ship.cpp:
+    // 562-563).
+    const reversePoints = model?.reverseEnginePoints ?? [];
+    if (reversePoints.length > 0) {
+      for (const point of reversePoints) {
+        addSlot({
+          kind: 'reverse', steeringSide: 'none', point,
+          fallback: 'bow', fallbackFacing: 180, fallbackGimbal: -14,
+          maxLen: 10, maxWid: 3, coreMaxLen: 6.5, coreMaxWid: 1.7,
+        }, true);
+      }
+    } else {
+      addSlot({
+        kind: 'reverse', steeringSide: 'none', point: null,
+        fallback: 'bow', fallbackFacing: 180, fallbackGimbal: -14,
+        maxLen: 10, maxWid: 3, coreMaxLen: 6.5, coreMaxWid: 1.7,
+      }, true);
+    }
+    // The steering engines — the turn puffs, gated per side (Ship.cpp:200-
+    // 207: LEFT scales by the left turn's held frames, RIGHT by the right's,
+    // NONE by the forward thrust's).
+    const steeringPoints = model?.steeringEnginePoints ?? [];
+    if (steeringPoints.length > 0) {
+      for (const point of steeringPoints) {
+        addSlot({
+          kind: 'steering',
+          steeringSide: point.steering === 'left' || point.steering === 'right'
+            ? point.steering : 'none',
+          point,
+          fallback: point.x < 0 ? 'side-left' : 'side-right',
+          // The generic puffs' facing (the reference's data aims theirs).
+          fallbackFacing: point.steering === 'right' ? -90 : 90,
+          fallbackGimbal: 0,
+          maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
+        }, false);
+      }
+    } else {
+      // The generic side puffs (the turn feedback the owner tested).
+      addSlot({
+        kind: 'steering', steeringSide: 'left', point: null,
+        fallback: 'side-left', fallbackFacing: 90, fallbackGimbal: 0,
+        maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
+      }, false);
+      addSlot({
+        kind: 'steering', steeringSide: 'right', point: null,
+        fallback: 'side-right', fallbackFacing: -90, fallbackGimbal: 0,
+        maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
+      }, false);
+    }
   }
 
   // The hyperspace streak layer: screen-space lines over the map, stretched
@@ -2063,6 +2648,7 @@ export class FlightScreen {
     this.traffic = [];
     this.trafficEls = [];
     this.trafficVisuals = [];
+    this.trafficSpriteSizes = new Map();
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', 'flight-traffic');
     this.trafficGroup = group;
@@ -2098,6 +2684,8 @@ export class FlightScreen {
         img.setAttribute('y', String(-sh / 2));
         img.setAttribute('width', String(sw));
         img.setAttribute('height', String(sh));
+        // The radar's dot size reads the drawn dimensions (Engine.cpp:2880).
+        this.trafficSpriteSizes.set(ship, { w: sw, h: sh });
       }
     });
     this.trafficGroup?.appendChild(img);
@@ -2768,8 +3356,12 @@ export class FlightScreen {
     effects.render(performance.now());
   }
 
-  // The armament row — the installed weapons and their cooldown state, updated
-  // on change.
+  // The armament chips — the installed weapons and their cooldown state,
+  // rebuilt on change (the reference's per-hardpoint reload counters,
+  // Hardpoint.cpp:499-503). One chip per mount: the outfit name, its count
+  // and a state word — the same information the old readout line carried,
+  // in HUD chips instead of a sentence (the "Tab fire" prompt lives in the
+  // help panel now).
   private refreshWeaponHud(): void {
     if (!this.weaponRowEl) return;
     let text: string;
@@ -2783,19 +3375,41 @@ export class FlightScreen {
       // A turret mount's state reads its aim: tracking the current target,
       // idle (facing forward) with none.
       const hasTarget = !!(this.targetShip && !this.targetShip.dead);
-      const parts = this.weaponSystem.mounts.map(
-        m => `${m.outfitName} ×${m.count} ${m.cooldown > 0
+      text = this.weaponSystem.mounts.map(
+        m => `${m.outfitName}|${m.count}|${m.cooldown > 0
           ? 'reloading'
           : m.turret ? (hasTarget ? 'tracking' : 'idle') : 'ready'}`,
-      );
-      text = `Tab fire — ${parts.join(' · ')}`;
+      ).join(';');
     }
     if (text === this.lastWeaponRowText) return;
     this.lastWeaponRowText = text;
-    this.weaponRowEl.textContent = text;
+    const row = this.weaponRowEl;
+    row.textContent = '';
+    if (text.includes('|')) {
+      // One chip per mount: name ×count + the state word.
+      for (const part of text.split(';')) {
+        const [name, count, state] = part.split('|');
+        const chip = document.createElement('span');
+        chip.className = 'flight-armament-chip';
+        const label = document.createElement('span');
+        label.className = 'flight-armament-chip-name';
+        label.textContent = count === '1' ? name! : `${name} ×${count}`;
+        const stateEl = document.createElement('span');
+        stateEl.className = `flight-armament-chip-state flight-armament-chip-state--${state}`;
+        stateEl.textContent = state!;
+        chip.append(label, stateEl);
+        row.appendChild(chip);
+      }
+    } else {
+      const chip = document.createElement('span');
+      chip.className = 'flight-armament-chip flight-armament-chip--plain';
+      chip.textContent = text;
+      row.appendChild(chip);
+    }
   }
 
-  // The shields/hull readouts — real values, updated on change.
+  // The shields/hull readouts — real values with a bar under each (the
+  // status-as-bars direction), updated on change.
   private refreshIntegrity(): void {
     if (!this.shieldsText || !this.hullText || !this.playerCombat) return;
     const pc = this.playerCombat;
@@ -2806,6 +3420,14 @@ export class FlightScreen {
     this.lastIntegrityText = pair;
     this.shieldsText.textContent = shields;
     this.hullText.textContent = hull;
+    if (this.shieldsFill) {
+      const fraction = pc.maxShields > 0 ? Math.max(0, Math.min(1, pc.shields / pc.maxShields)) : 0;
+      this.shieldsFill.style.width = `${(fraction * 100).toFixed(1)}%`;
+    }
+    if (this.hullFill) {
+      const fraction = pc.maxHull > 0 ? Math.max(0, Math.min(1, pc.hull / pc.maxHull)) : 0;
+      this.hullFill.style.width = `${(fraction * 100).toFixed(1)}%`;
+    }
   }
 
   // A brief expanding ring at a world position — the flash of a ship arriving
@@ -2854,8 +3476,9 @@ export class FlightScreen {
 
   // Planet and moon sprites follow their orbiting placements (stepScene
   // advances the orbits). sw/sh are the drawn world size once the sprite has
-  // loaded; until then the update skips them.
-  private planetEls: { el: SVGImageElement; label: SVGTextElement | null; placement: PlanetPlacement; sw: number; sh: number; last: string }[] = [];
+  // loaded; until then the update skips them. The labels ride a separate
+  // screen-space pass (updatePlanetLabels).
+  private planetEls: PlanetElEntry[] = [];
   private moonEls: { el: SVGImageElement; placement: MoonPlacement; sw: number; sh: number; last: string }[] = [];
 
   private updatePlanetTransforms(): void {
@@ -2868,10 +3491,6 @@ export class FlightScreen {
       entry.el.setAttribute('y', String(entry.placement.y - entry.sh / 2));
       entry.el.setAttribute('width', String(entry.sw));
       entry.el.setAttribute('height', String(entry.sh));
-      if (entry.label) {
-        entry.label.setAttribute('x', String(entry.placement.x));
-        entry.label.setAttribute('y', String(entry.placement.y - entry.sh / 2 - 10));
-      }
     }
     for (const entry of this.moonEls) {
       if (entry.sw <= 0) continue;
@@ -2882,6 +3501,640 @@ export class FlightScreen {
       entry.el.setAttribute('y', String(entry.placement.y - entry.sh / 2));
       entry.el.setAttribute('width', String(entry.sw));
       entry.el.setAttribute('height', String(entry.sh));
+    }
+  }
+
+  // --- the planet labels (the reference's PlanetLabel.cpp) --------------------
+  // One label per named planet, built at view build; the geometry updates per
+  // frame in screen space. The reference (PlanetLabel::Draw :93-132): a ring
+  // pair around the planet (RingShader at radius + INNER_SPACE, widths 2.3 /
+  // 1.3, arc fractions .9 / .6 — :106-108), a leader line from the ring out
+  // LINE_LENGTH px along the label angle (:121-124), the name at font 18 and
+  // the government at font 14 below it (:127-130), and a distance fade — the
+  // label hides 600 px past the screen centre and eases from .6 down to the
+  // .5 cap as it moves out (:95-102). The hostility barbs (:110-116) are not
+  // mirrored — this build models no planet politics on the flight screen.
+  private createPlanetLabel(planet: SystemPlanet, index: number): PlanetLabelView {
+    const group = document.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'flight-planet-label-group');
+    group.setAttribute('data-planet-name', planet.name ?? '');
+    const arcs: SVGPathElement[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const arc = document.createElementNS(SVG_NS, 'path');
+      arc.setAttribute('class', i === 0
+        ? 'flight-planet-label-ring'
+        : 'flight-planet-label-ring flight-planet-label-ring--outer');
+      arcs.push(arc);
+      group.appendChild(arc);
+    }
+    const leader = document.createElementNS(SVG_NS, 'line');
+    leader.setAttribute('class', 'flight-planet-label-leader');
+    group.appendChild(leader);
+    const name = document.createElementNS(SVG_NS, 'text');
+    name.setAttribute('class', 'flight-planet-label-name');
+    name.textContent = planet.name ?? '';
+    group.appendChild(name);
+    const government = document.createElementNS(SVG_NS, 'text');
+    government.setAttribute('class', 'flight-planet-label-government');
+    group.appendChild(government);
+    this.planetLabelGroup?.appendChild(group);
+    return {
+      group,
+      arcs,
+      leader,
+      name,
+      government,
+      // The reference's preference order (LINE_ANGLES, PlanetLabel.cpp:41),
+      // assigned per planet by index — the deterministic spread standing in
+      // for the reference's overlap search (:174-195).
+      angle: PLANET_LABEL_LINE_ANGLES[index % PLANET_LABEL_LINE_ANGLES.length],
+      lastGovernment: '',
+    };
+  }
+
+  // The per-frame label pass: project each planet to screen space, lay the
+  // ring/leader/text out at the reference's sizes, and fade with distance.
+  private updatePlanetLabels(): void {
+    if (!this.planetLabelGroup || !this.mapRect.width) return;
+    const zoom = this.zoom();
+    const cx = this.mapRect.width / 2;
+    const cy = this.mapRect.height / 2;
+    for (const entry of this.planetEls) {
+      const label = entry.label;
+      if (!label || entry.sw <= 0) continue;
+      const planet = entry.placement.planet;
+      const sx = cx + (entry.placement.x - this.state.x) * zoom;
+      const sy = cy + (entry.placement.y - this.state.y) * zoom;
+      const radiusPx = this.planetRadius(planet) * zoom;
+      // The distance fade (PlanetLabel.cpp:95-102): offset = the screen
+      // distance from the centre minus the planet's radius.
+      const offset = Math.hypot(sx - cx, sy - cy) - radiusPx;
+      const alpha = planetLabelAlpha(offset);
+      if (alpha <= 0) {
+        if (label.group.style.display !== 'none') label.group.style.display = 'none';
+        continue;
+      }
+      if (label.group.style.display === 'none') label.group.style.display = '';
+      label.group.style.opacity = alpha.toFixed(3);
+      const rad = (label.angle * Math.PI) / 180;
+      const ux = Math.sin(rad);
+      const uy = -Math.cos(rad);
+      const ringR = radiusPx + PLANET_LABEL_INNER_SPACE;
+      // The ring pair (:106-108): the inner arc at radius + INNER_SPACE
+      // (width 2.3, fraction .9, starting at the label angle); the outer arc
+      // GAP px further out (width 1.3, fraction .6), its start reduced so the
+      // circumference loses GAP px — the reference's outerAngle.
+      const outerAngle = label.angle - 360 * PLANET_LABEL_GAP / (2 * Math.PI * Math.max(radiusPx, 1));
+      label.arcs[0].setAttribute('d', this.arcPath(sx, sy, ringR, label.angle, 0.9 * 360));
+      label.arcs[1].setAttribute('d', this.arcPath(sx, sy, ringR + PLANET_LABEL_GAP, outerAngle, 0.6 * 360));
+      // The leader line (:121-124): from the ring's edge out LINE_LENGTH px.
+      const fromX = sx + ux * (ringR + PLANET_LABEL_LINE_GAP);
+      const fromY = sy + uy * (ringR + PLANET_LABEL_LINE_GAP);
+      const toX = fromX + ux * PLANET_LABEL_LINE_LENGTH;
+      const toY = fromY + uy * PLANET_LABEL_LINE_LENGTH;
+      label.leader.setAttribute('x1', fromX.toFixed(1));
+      label.leader.setAttribute('y1', fromY.toFixed(1));
+      label.leader.setAttribute('x2', toX.toFixed(1));
+      label.leader.setAttribute('y2', toY.toFixed(1));
+      // The texts at the leader's end, anchored away from the planet (the
+      // reference centres them in the label box, :197-202).
+      const anchor = ux > 0.25 ? 'start' : ux < -0.25 ? 'end' : 'middle';
+      const textX = toX + (ux > 0.25 ? 4 : ux < -0.25 ? -4 : 0);
+      label.name.setAttribute('x', textX.toFixed(1));
+      label.name.setAttribute('y', (toY + 5).toFixed(1));
+      label.name.setAttribute('text-anchor', anchor);
+      label.government.setAttribute('x', textX.toFixed(1));
+      label.government.setAttribute('y', (toY + 5 + PLANET_LABEL_GOVERNMENT_FONT + 2).toFixed(1));
+      label.government.setAttribute('text-anchor', anchor);
+      // The government line (:147, :157): "(DisplayName)", or "(No
+      // government)" — the planet's override, else its system's.
+      const spec = this.landable.find(l => l.planet === planet)?.spec ?? null;
+      const govName = spec?.government || this.system?.government || '';
+      const info = govName ? this.governments?.get(govName) : undefined;
+      const government = govName ? `(${info?.displayName ?? govName})` : '(No government)';
+      if (government !== label.lastGovernment) {
+        label.lastGovernment = government;
+        label.government.textContent = government;
+      }
+    }
+  }
+
+  // An SVG arc path: the point at (cx, cy, r, startDeg) sweeping sweepDeg
+  // degrees clockwise-on-screen (this build's angle convention: 0 = up,
+  // clockwise — the reference's, Angle.cpp:49).
+  private arcPath(cx: number, cy: number, r: number, startDeg: number, sweepDeg: number): string {
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const x0 = cx + r * Math.sin(toRad(startDeg));
+    const y0 = cy - r * Math.cos(toRad(startDeg));
+    const x1 = cx + r * Math.sin(toRad(startDeg + sweepDeg));
+    const y1 = cy - r * Math.cos(toRad(startDeg + sweepDeg));
+    const large = Math.abs(sweepDeg) > 180 ? 1 : 0;
+    const sweepFlag = sweepDeg >= 0 ? 1 : 0;
+    return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${large} ${sweepFlag} ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  }
+
+  // --- the mini-map (the reference's MiniMap.cpp) ----------------------------
+  // The translucent mini star-chart the reference draws at the hud's "mini-
+  // map" point (MiniMap.cpp:148-292, drawn by Engine.cpp:1348-1349 after the
+  // system's Step at :497): the current system and its links as rings in
+  // their government colours, the jump links between them, the system names,
+  // and the mission pointers (MapPanel::DrawPointer). The center lerps
+  // between systems (MiniMap::Step :55-144); the display gate is the
+  // reference's Preferences::MinimapDisplay (see MINIMAP_DISPLAY_MODE — this
+  // build defaults to "always on").
+  //
+  // Two reductions, documented: the reference's ring colour is the system's
+  // GOVERNMENT colour (this build's GovernmentInfo carries no colour field),
+  // so a seen, inhabited system's ring rides the project's accent and an
+  // unknown one stays dim; and the reference's IsInhabited gate reduces to
+  // the player's knowledge (hasSeen) — the universe index carries no
+  // inhabited flag.
+  private buildMiniMapGroup(): void {
+    if (!this.mapSvg) return;
+    const group = document.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'flight-minimap');
+    group.style.display = 'none';
+    this.minimapGroup = group;
+    this.minimapEls = [];
+    this.minimapPointers = [];
+    this.minimapSignature = '';
+    this.mapSvg.appendChild(group);
+  }
+
+  // One engine step of the reference's MiniMap::Step (:55-144): the target
+  // (jump target while jumping/preparing, else the plan's back), the
+  // linger/fade countdowns, and the center lerp.
+  private stepMiniMap(): void {
+    this.minimapStep += 1;
+    // The markers refresh once a second — the reference reads the player's
+    // mission list every frame; the app's resolver is async, and 1 Hz keeps
+    // the pointers honest for the blink cadence without a resolve per step.
+    if (this.minimapStep % 60 === 0) this.refreshMissionMarkers();
+    const ms = this.minimap;
+    if (!this.system || !this.universeIndex) return;
+    const here = this.universeIndex.get(this.system.name);
+    if (!here) return;
+
+    // The target (:69-85): entering hyperspace or holding the jump command →
+    // the jump target (the minimap lingers 300 frames); otherwise the travel
+    // plan's back.
+    const entering = this.hyperspace?.phase === 'entering';
+    const preparing = this.autopilot === 'jump' && !!this.warpTarget;
+    let next: string | null = null;
+    if (entering || preparing) {
+      next = this.warpTarget?.system.name ?? null;
+      ms.displayMinimap = 300;
+    } else if (!this.hyperspace) {
+      next = this.player.travelPlanNext();
+    }
+    const prevTarget = ms.target;
+    ms.target = miniMapNextTarget(next, prevTarget, this.system.name, ms.displayMinimap);
+    const tick = miniMapDisplayTick(ms.displayMinimap, ms.fadeMinimap);
+    ms.displayMinimap = tick.display;
+    ms.fadeMinimap = tick.fade;
+
+    // The center (:116-143): a system change or a new target retargets — the
+    // center half-way between current and target (or on the current); while
+    // entering hyperspace it recentres on the target once the previous lerp
+    // finished; the lerp runs 150 frames.
+    const targetPos = ms.target ? this.universeIndex.get(ms.target)?.pos ?? null : null;
+    const firstPlacement = ms.lastSystem === null;
+    const systemChanged = ms.lastSystem !== this.system.name;
+    ms.lastSystem = this.system.name;
+    if (firstPlacement || systemChanged || ms.target !== prevTarget) {
+      ms.lerpCount = 0;
+      ms.oldCenter = { ...ms.center };
+      ms.targetCenter = targetPos
+        ? { x: 0.5 * (here.pos.x + targetPos.x), y: 0.5 * (here.pos.y + targetPos.y) }
+        : { ...here.pos };
+    } else if (entering && targetPos
+      && (ms.targetCenter.x !== targetPos.x || ms.targetCenter.y !== targetPos.y)
+      && ms.lerpCount >= MINI_MAP_LERP_DURATION) {
+      ms.lerpCount = 0;
+      ms.oldCenter = { ...ms.center };
+      ms.targetCenter = { ...targetPos };
+    }
+    if (firstPlacement) {
+      // Snap — the reference's constructor centres on the player's system
+      // (MiniMap.cpp:49); no lerp from the origin on the first placement.
+      ms.center = { ...ms.targetCenter };
+      ms.oldCenter = { ...ms.targetCenter };
+      ms.lerpCount = MINI_MAP_LERP_DURATION;
+    } else if (ms.lerpCount < MINI_MAP_LERP_DURATION) {
+      const t = ms.lerpCount / MINI_MAP_LERP_DURATION;
+      ms.center = {
+        x: ms.oldCenter.x + (ms.targetCenter.x - ms.oldCenter.x) * t,
+        y: ms.oldCenter.y + (ms.targetCenter.y - ms.oldCenter.y) * t,
+      };
+      ms.lerpCount += 1;
+    }
+  }
+
+  // The mission markers the pointers read (the app's resolver — the same
+  // hook the star map uses).
+  private refreshMissionMarkers(): void {
+    if (!this.getMissionMarkers) return;
+    void Promise.resolve(this.getMissionMarkers())
+      .then((markers) => { if (!this.destroyed) this.missionMarkers = markers; })
+      .catch(() => { /* the pointers simply do not draw */ });
+  }
+
+  // One frame of the mini-map: the gate's alpha, the structure (rebuilt on
+  // change), the positions (they ride the lerped center) and the deadline
+  // blink (the hidden pointers keep their slot — MiniMap.cpp:236-237).
+  private drawMiniMap(): void {
+    const group = this.minimapGroup;
+    if (!group) return;
+    const ms = this.minimap;
+    const alpha = minimapDisplayAlpha(MINIMAP_DISPLAY_MODE, ms.displayMinimap, ms.fadeMinimap);
+    const here = this.system && this.universeIndex ? this.universeIndex.get(this.system.name) : null;
+    if (alpha <= 0 || !here) {
+      if (group.style.display !== 'none') group.style.display = 'none';
+      return;
+    }
+    if (group.style.display === 'none') group.style.display = '';
+    group.style.opacity = alpha.toFixed(3);
+
+    const pointers = selectMiniMapPointers(this.missionMarkers, this.system!.name);
+    const targetPointers = ms.target && ms.target !== this.system!.name
+      ? selectMiniMapPointers(this.missionMarkers, ms.target)
+      : [];
+    const signature = [
+      this.system!.name,
+      ms.target ?? '',
+      pointers.map(p => `${p.angleIndex}:${p.color}`).join(','),
+      targetPointers.map(p => `${p.angleIndex}:${p.color}`).join(','),
+      here.links.join(','),
+    ].join('|');
+    if (signature !== this.minimapSignature) {
+      this.minimapSignature = signature;
+      this.rebuildMiniMap(here, ms.target, pointers);
+    }
+    // The positions ride the center (the reference: position − center +
+    // drawPos, MiniMap.cpp:181).
+    const ox = (this.mapRect.width || 1200) / 2 - ms.center.x;
+    const oy = MINI_MAP_ANCHOR_Y - ms.center.y;
+    for (const item of this.minimapEls) {
+      item.el.setAttribute('transform',
+        `translate(${(item.wx + ox).toFixed(1)}, ${(item.wy + oy).toFixed(1)})`);
+    }
+    // The blink (MiniMap.cpp:230-237): a blinking destination pointer hides
+    // but keeps its slot.
+    for (const p of this.minimapPointers) {
+      p.el.style.display = miniMapPointerHidden(p.slot, this.minimapStep) ? 'none' : '';
+    }
+  }
+
+  // The mini-map's structure: the current system (ring, bright ring, name,
+  // pointers), its links (lines + rings), then the target's when there is
+  // one (the reference's drawSystemLinks, MiniMap.cpp:178-277), plus the
+  // directional arrow to the target (:279-291).
+  private rebuildMiniMap(
+    here: UniverseEntry,
+    targetName: string | null,
+    pointers: MiniMapPointerSlot[],
+  ): void {
+    const group = this.minimapGroup;
+    const universe = this.universeIndex;
+    if (!group || !universe) return;
+    group.innerHTML = '';
+    this.minimapEls = [];
+    this.minimapPointers = [];
+    // The reference's drawnSystems set (:166, :271-276): a link's ring draws
+    // once; the target is pre-seeded so the current pass skips it.
+    const drawnRings = new Set<string>(targetName ? [targetName] : []);
+
+    const svgEl = <T extends SVGElement>(name: string, className: string): T => {
+      const el = document.createElementNS(SVG_NS, name) as T;
+      el.setAttribute('class', className);
+      return el;
+    };
+    const positioned = (el: SVGElement, wx: number, wy: number, parent: SVGGElement): void => {
+      parent.appendChild(el);
+      this.minimapEls.push({ el, wx, wy });
+    };
+
+    const drawSystemLinks = (
+      sysName: string,
+      sys: UniverseEntry,
+      isCurrent: boolean,
+      pointers: MiniMapPointerSlot[],
+    ): void => {
+      // The name (:181-183): right of the ring, vertically centred —
+      // "Unexplored System" when the player does not know it.
+      const name = this.player.hasSeen(sysName) ? sysName : 'Unexplored System';
+      const sysGroup = svgEl<SVGGElement>('g', 'flight-minimap-system');
+      const ring = svgEl<SVGCircleElement>('circle', 'flight-minimap-ring');
+      ring.setAttribute('r', String(MINI_MAP_RING_RADIUS));
+      ring.setAttribute('stroke-width', String(MINI_MAP_RING_WIDTH));
+      // The ring colour (:187-190): the government's when the player can
+      // view an inhabited system, dim otherwise — this build's reduction
+      // (header comment): seen → accent, unknown → dim.
+      if (!this.player.hasSeen(sysName)) ring.classList.add('flight-minimap-ring--dim');
+      sysGroup.appendChild(ring);
+      if (isCurrent) {
+        // The bright ring around the system the player is in (:192-194).
+        const bright = svgEl<SVGCircleElement>('circle', 'flight-minimap-current-ring');
+        bright.setAttribute('r', String(MINI_MAP_CURRENT_RING_RADIUS));
+        bright.setAttribute('stroke-width', String(MINI_MAP_CURRENT_RING_WIDTH));
+        sysGroup.appendChild(bright);
+      }
+      const nameEl = svgEl<SVGTextElement>('text', 'flight-minimap-name');
+      nameEl.setAttribute('x', String(MINI_MAP_OUTER + 2));
+      nameEl.setAttribute('y', '4');
+      nameEl.textContent = name;
+      sysGroup.appendChild(nameEl);
+      positioned(sysGroup, sys.pos.x, sys.pos.y, group);
+
+      // The links (:196-217): the line, shortened LINK_OFFSET at each end,
+      // then the far system's ring (once).
+      for (const linkName of sys.links) {
+        const link = universe.get(linkName);
+        if (!link) continue;
+        const dx = link.pos.x - sys.pos.x;
+        const dy = link.pos.y - sys.pos.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const line = svgEl<SVGLineElement>('line', 'flight-minimap-link');
+        line.setAttribute('x1', String(ux * MINI_MAP_LINK_OFFSET));
+        line.setAttribute('y1', String(uy * MINI_MAP_LINK_OFFSET));
+        line.setAttribute('x2', String(dx - ux * MINI_MAP_LINK_OFFSET));
+        line.setAttribute('y2', String(dy - uy * MINI_MAP_LINK_OFFSET));
+        line.setAttribute('stroke-width', String(MINI_MAP_LINK_WIDTH));
+        sysGroup.appendChild(line);
+        if (drawnRings.has(linkName)) continue;
+        drawnRings.add(linkName);
+        const linkGroup = svgEl<SVGGElement>('g', 'flight-minimap-system');
+        const linkRing = svgEl<SVGCircleElement>('circle', 'flight-minimap-ring');
+        linkRing.setAttribute('r', String(MINI_MAP_RING_RADIUS));
+        linkRing.setAttribute('stroke-width', String(MINI_MAP_RING_WIDTH));
+        if (!this.player.hasSeen(linkName)) linkRing.classList.add('flight-minimap-ring--dim');
+        linkGroup.appendChild(linkRing);
+        positioned(linkGroup, link.pos.x, link.pos.y, group);
+      }
+
+      // The mission pointers (:219-268) — the reference draws them per pass,
+      // on the system being drawn (`from`): the current system's and the
+      // target's alike. They ride the system's group, so they follow the
+      // lerped center with it.
+      for (const slot of pointers) {
+        const angleRad = ((MINI_MAP_POINTER_ANGLE_DELTA * slot.angleIndex) * Math.PI) / 180;
+        const ux = Math.sin(angleRad);
+        const uy = -Math.cos(angleRad);
+        // The pointer triangle (PointerShader's marker reduced): tip out
+        // along the angle, base across it, just past the ring.
+        const tipX = ux * (MINI_MAP_OUTER + 6);
+        const tipY = uy * (MINI_MAP_OUTER + 6);
+        const baseX = -uy;
+        const baseY = ux;
+        const b1X = ux * (MINI_MAP_OUTER - 1) + baseX * 3.5;
+        const b1Y = uy * (MINI_MAP_OUTER - 1) + baseY * 3.5;
+        const b2X = ux * (MINI_MAP_OUTER - 1) - baseX * 3.5;
+        const b2Y = uy * (MINI_MAP_OUTER - 1) - baseY * 3.5;
+        const pointer = svgEl<SVGPathElement>('path',
+          `flight-minimap-pointer flight-minimap-pointer--${slot.color}`);
+        pointer.setAttribute('d',
+          `M ${tipX.toFixed(1)} ${tipY.toFixed(1)} L ${b1X.toFixed(1)} ${b1Y.toFixed(1)} L ${b2X.toFixed(1)} ${b2Y.toFixed(1)} Z`);
+        sysGroup.appendChild(pointer);
+        this.minimapPointers.push({ el: pointer, slot });
+      }
+    };
+
+    drawSystemLinks(this.system!.name, here, true, pointers);
+    const target = targetName ? universe.get(targetName) : null;
+    if (targetName && target && targetName !== this.system!.name) {
+      drawSystemLinks(targetName, target, false,
+        selectMiniMapPointers(this.missionMarkers, targetName));
+      // The directional arrow (:279-291): from the current ring's edge to the
+      // target's — the stem draws dashed only when the jump is NOT a direct
+      // link (a normal jump's stem already drew in the link loop above,
+      // :287-289), the arrowhead two 10px strokes back at ±30° always.
+      const dx = target.pos.x - here.pos.x;
+      const dy = target.pos.y - here.pos.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const fromX = ux * MINI_MAP_LINK_OFFSET;
+      const fromY = uy * MINI_MAP_LINK_OFFSET;
+      const toX = dx - ux * MINI_MAP_LINK_OFFSET;
+      const toY = dy - uy * MINI_MAP_LINK_OFFSET;
+      const arrowGroup = svgEl<SVGGElement>('g', 'flight-minimap-arrow');
+      if (!here.links.includes(targetName)) {
+        const line = svgEl<SVGLineElement>('line', 'flight-minimap-arrow-line');
+        line.setAttribute('stroke-dasharray', '11 4');
+        line.setAttribute('x1', fromX.toFixed(1));
+        line.setAttribute('y1', fromY.toFixed(1));
+        line.setAttribute('x2', toX.toFixed(1));
+        line.setAttribute('y2', toY.toFixed(1));
+        arrowGroup.appendChild(line);
+      }
+      // The heading's angle in this build's convention (0 = up, clockwise).
+      const heading = Math.atan2(ux, -uy);
+      for (const side of [-30, 30]) {
+        const a = heading + (side * Math.PI) / 180;
+        const head = svgEl<SVGLineElement>('line', 'flight-minimap-arrow-head');
+        head.setAttribute('x1', toX.toFixed(1));
+        head.setAttribute('y1', toY.toFixed(1));
+        head.setAttribute('x2', (toX - Math.sin(a) * 10).toFixed(1));
+        head.setAttribute('y2', (toY + Math.cos(a) * 10).toFixed(1));
+        arrowGroup.appendChild(head);
+      }
+      // The arrow rides the current system's frame (its endpoints are local).
+      positioned(arrowGroup, here.pos.x, here.pos.y, group);
+    }
+  }
+
+  // The radar's static furniture: the reference's ui/radar scope sprite
+  // (256×256, interfaces.txt:1281 — the image the reference draws top-left),
+  // the rim circle the contacts clamp to (Radar::Draw :114-126), the
+  // structure group the rings/pointers/dots ride, and the flagship's PLAYER
+  // dot at the centre (the reference draws the flagship like any other
+  // IsYours ship — Engine.cpp:2868-2888).
+  private buildRadarGroup(): void {
+    if (!this.mapSvg) return;
+    const group = document.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'flight-radar');
+    group.setAttribute('transform', `translate(${RADAR_CENTER}, ${RADAR_CENTER})`);
+    const sprite = document.createElementNS(SVG_NS, 'image');
+    sprite.setAttribute('href', contentUrl('images/ui/radar@1x.png'));
+    sprite.setAttribute('x', '-128');
+    sprite.setAttribute('y', '-128');
+    sprite.setAttribute('width', '256');
+    sprite.setAttribute('height', '256');
+    sprite.setAttribute('class', 'flight-radar-scope-sprite');
+    group.appendChild(sprite);
+    const rim = document.createElementNS(SVG_NS, 'circle');
+    rim.setAttribute('r', String(RADAR_RADIUS));
+    rim.setAttribute('class', 'flight-radar-rim');
+    group.appendChild(rim);
+    const structure = document.createElementNS(SVG_NS, 'g');
+    structure.setAttribute('class', 'flight-radar-structure');
+    group.appendChild(structure);
+    // The flagship's dot — the PLAYER colour, at the centre (the camera
+    // rides the ship, so the plot of the player's own position is 0, 0).
+    const playerDot = document.createElementNS(SVG_NS, 'circle');
+    playerDot.setAttribute('r', String(radarDotSize(this.flagshipSpriteSize.w, this.flagshipSpriteSize.h) / 2));
+    playerDot.setAttribute('class', 'flight-radar-dot flight-radar-dot--player');
+    structure.appendChild(playerDot);
+    this.radarPlayerDot = playerDot;
+    this.radarGroup = group;
+    this.radarStructure = structure;
+    this.radarSignature = '';
+    this.radarRings = [];
+    this.radarPointers = [];
+    this.radarDots = [];
+    this.mapSvg.appendChild(group);
+  }
+
+  // The radar's structure for the current system: the stellar-object rings
+  // (FillRadar :2836-2843) and the seen neighbours' rim pointers (:2846-
+  // 2858 — SPECIAL white on the jump target, INACTIVE grey on the rest).
+  // The viewport brackets (:2859-2865) and the hostile-appearance siren
+  // (:2889-2899) are not ported — decoration/audio beyond the view's scope.
+  private rebuildRadar(here: UniverseEntry | null): void {
+    const structure = this.radarStructure;
+    const scene = this.scene;
+    if (!structure || !scene) return;
+    structure.innerHTML = '';
+    // The flagship dot is part of the structure — re-add it. The dot pool
+    // dies with the old structure (its nodes went with innerHTML).
+    if (this.radarPlayerDot) structure.appendChild(this.radarPlayerDot);
+    this.radarRings = [];
+    this.radarPointers = [];
+    this.radarDots = [];
+    this.lastRadarKey = '';
+
+    const circle = (className: string, r: number): SVGCircleElement => {
+      const el = document.createElementNS(SVG_NS, 'circle');
+      el.setAttribute('class', className);
+      el.setAttribute('r', String(r));
+      return el;
+    };
+    // The stars (static placements) and the planets (orbiting — the rings
+    // ride them per frame).
+    for (const placement of scene.stars) {
+      const radius = 110; // the star sprite's drawn radius (buildView: 220 world units)
+      const el = circle(`flight-radar-object flight-radar-object--${objectRadarType(true, false)}`,
+        radarRingSize(radius) - 0.5);
+      structure.appendChild(el);
+      this.radarRings.push({ el, placement, last: '' });
+    }
+    for (const placement of scene.planets) {
+      const named = !!placement.planet.name;
+      const el = circle(`flight-radar-object flight-radar-object--${objectRadarType(false, named)}`,
+        radarRingSize(this.planetRadius(placement.planet)) - 0.5);
+      structure.appendChild(el);
+      this.radarRings.push({ el, placement, last: '' });
+    }
+    // The neighbour pointers — a 10px triangle at the rim radius, pointing
+    // along the neighbour's direction (PointerShader::Add, Radar.cpp:128-132).
+    const targetName = this.warpTarget?.system.name ?? null;
+    for (const linkName of here?.links ?? []) {
+      if (!this.player.hasSeen(linkName)) continue;
+      const entry = this.universeIndex?.get(linkName);
+      if (!entry || !here) continue;
+      const dx = entry.pos.x - here.pos.x;
+      const dy = entry.pos.y - here.pos.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const px = ux * RADAR_POINTER_RADIUS;
+      const py = uy * RADAR_POINTER_RADIUS;
+      // The perpendicular — the triangle's base across the direction.
+      const bx = -uy;
+      const by = ux;
+      const el = document.createElementNS(SVG_NS, 'path');
+      el.setAttribute('class', linkName === targetName
+        ? 'flight-radar-pointer flight-radar-pointer--special'
+        : 'flight-radar-pointer flight-radar-pointer--inactive');
+      el.setAttribute('d', [
+        `M ${(px + ux * 5).toFixed(1)} ${(py + uy * 5).toFixed(1)}`,
+        `L ${(px - ux * 5 + bx * 5).toFixed(1)} ${(py - uy * 5 + by * 5).toFixed(1)}`,
+        `L ${(px - ux * 5 - bx * 5).toFixed(1)} ${(py - uy * 5 - by * 5).toFixed(1)}`,
+        'Z',
+      ].join(' '));
+      structure.appendChild(el);
+      this.radarPointers.push({ el, linkName });
+    }
+  }
+
+  // One frame of the radar: the rings ride their placements (the planets
+  // orbit), the ship dots plot the traffic (FillRadar :2868-2888 — the
+  // status colours read the shared politics instance; the mission NPCs fly
+  // for the player and read PLAYER), every plot camera-relative and clamped
+  // to the rim.
+  private drawRadar(): void {
+    const structure = this.radarStructure;
+    if (!structure || !this.scene || !this.system) return;
+    const here = this.universeIndex?.get(this.system.name) ?? null;
+    // The structure signature: the system, the jump target (the SPECIAL
+    // pointer moves with it) and the neighbour set.
+    const signature = [
+      this.system.name,
+      this.warpTarget?.system.name ?? '',
+      (here?.links ?? []).join(','),
+      this.scene.planets.length,
+      this.scene.stars.length,
+    ].join('|');
+    if (signature !== this.radarSignature) {
+      this.radarSignature = signature;
+      this.rebuildRadar(here);
+    }
+    // The rings ride their placements.
+    for (const ring of this.radarRings) {
+      const key = `${ring.placement.x.toFixed(1)},${ring.placement.y.toFixed(1)}`;
+      if (key === ring.last) continue;
+      ring.last = key;
+      const plot = radarPlot(ring.placement.x, ring.placement.y, this.state.x, this.state.y);
+      ring.el.setAttribute('cx', plot.x.toFixed(1));
+      ring.el.setAttribute('cy', plot.y.toFixed(1));
+    }
+    // The ship dots.
+    const ships = this.traffic.filter(s => !s.dead);
+    const key = ships.map(s => `${s.state.x.toFixed(0)},${s.state.y.toFixed(0)},${s.disabled},${s.npc}`).join(';');
+    if (key !== this.lastRadarKey) {
+      this.lastRadarKey = key;
+      while (this.radarDots.length < ships.length) {
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('class', 'flight-radar-dot');
+        structure.appendChild(dot);
+        this.radarDots.push(dot);
+      }
+      for (let i = 0; i < this.radarDots.length; i += 1) {
+        const dot = this.radarDots[i];
+        const ship = ships[i];
+        if (!ship) {
+          dot.style.display = 'none';
+          continue;
+        }
+        dot.style.display = '';
+        const size = this.trafficSpriteSizes.get(ship) ?? { w: 25, h: 35 };
+        dot.setAttribute('r', String(radarDotSize(size.w, size.h) / 2));
+        const isEnemyGov = this.politicsInstance
+          ? this.politicsInstance.isEnemy(PLAYER_GOVERNMENT, ship.government)
+          : false;
+        const type = shipRadarType({
+          disabled: ship.disabled,
+          // The mission NPCs fly for the player — the reference's IsYours /
+          // escort arm (Engine.cpp:98-99).
+          isYours: ship.npc,
+          governmentIsEnemy: isEnemyGov,
+          targetsPlayer: this.trafficAI.get(ship)?.targetId === 'player',
+        });
+        const className = `flight-radar-dot flight-radar-dot--${type}`;
+        if (dot.getAttribute('class') !== className) dot.setAttribute('class', className);
+      }
+    }
+    // The dots' positions ride every frame (the ships move continuously;
+    // the colour key above change-detects, the plots do not).
+    for (let i = 0; i < this.radarDots.length; i += 1) {
+      const dot = this.radarDots[i];
+      const ship = ships[i];
+      if (!ship || dot.style.display === 'none') continue;
+      const plot = radarPlot(ship.state.x, ship.state.y, this.state.x, this.state.y);
+      dot.setAttribute('cx', plot.x.toFixed(1));
+      dot.setAttribute('cy', plot.y.toFixed(1));
     }
   }
 
@@ -2969,6 +4222,10 @@ export class FlightScreen {
   // then the command phase (DoInitializeMovement + DoMovement), then the
   // asteroid field steps after the ships moved (Engine::Advance).
   private advanceOneStep(): void {
+    // The mini-map steps every engine step regardless of phase (the
+    // reference's Engine::Step runs MiniMap::Step unconditionally —
+    // Engine.cpp:497).
+    this.stepMiniMap();
     if (this.hyperspace) {
       this.stepHyperspace();
       // The thrusters are not commanded in hyperspace or during the landing
@@ -3614,15 +4871,19 @@ export class FlightScreen {
 
   // The per-frame flame transforms: the held fraction scales each flame the
   // way FlareCurve scales the reference's flare sprites — (x², x³) as
-  // (length, width) (Ship.cpp:159-163) — and the gimbal swings the thrust
-  // flames opposite the turn while thrusting (DrawFlareSprites, Ship.cpp:
-  // 180-184: gimbalDirection = (FORWARD || BACK) × -Turn; the per-engine
-  // gimbal degrees are not parsed, so a generic 14° stands in).
+  // (length, width) (Ship.cpp:159-163) — at the engine point's anchor, and
+  // the gimbal swings the thrust flames opposite the turn while thrusting
+  // (DrawFlareSprites, Ship.cpp:180-184: gimbalDirection = (FORWARD || BACK)
+  // × -Turn, scaled by the point's parsed gimbal degrees — the avgi hulls
+  // declare 6°, most ships none). The per-point zoom (the line's third value
+  // or the "zoom" child) multiplies the flare's size (Ship.cpp:194). The
+  // reference's forward/reverse exclusivity (Ship.cpp:2210-2215 — the else-if:
+  // the forward branch wins while its frames are held) is mirrored.
   private refreshFlames(): void {
-    const els = this.flameEls;
-    if (!els) return;
+    const slots = this.flameSlots;
+    if (slots.length === 0) return;
     const held = this.thrustHeld;
-    const key = `${held.forward},${held.reverse},${held.left},${held.right},${this.flameGimbalTurn}`;
+    const key = `${held.forward},${held.reverse},${held.left},${held.right},${this.flameGimbalTurn},${this.shipHalfH.toFixed(2)}`;
     if (key === this.lastFlameKey) return;
     this.lastFlameKey = key;
     const curve = (frames: number): { len: number; wid: number } | null => {
@@ -3631,32 +4892,50 @@ export class FlightScreen {
       return { len: x * x, wid: x * x * x };
     };
     const thrusting = held.forward > 0 || held.reverse > 0;
-    const gimbal = thrusting ? -this.flameGimbalTurn * 14 : 0;
+    // The gimbal's direction (Ship.cpp:180-181): -Turn while thrusting.
+    const gimbalDir = thrusting ? -this.flameGimbalTurn : 0;
     const halfH = this.shipHalfH;
-    const place = (
-      el: SVGPathElement, scale: { len: number; wid: number } | null,
-      tx: number, ty: number, rot: number, maxLen: number, maxHalfWid: number,
-    ): void => {
-      if (!scale) {
-        el.style.display = 'none';
-        return;
-      }
-      el.style.display = '';
-      const len = (maxLen * scale.len).toFixed(2);
-      const wid = (maxHalfWid * scale.wid).toFixed(2);
-      el.setAttribute(
-        'transform',
-        `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) rotate(${rot.toFixed(1)}) scale(${wid}, ${len})`,
-      );
-    };
-    // The stern flame (forward) and the bow flame (reverse) attach at the
-    // hull ends; the turn puffs at the stern sides.
-    place(els.forwardOuter, curve(held.forward), 0, halfH - 2, gimbal, 14, 3.5);
-    place(els.forwardCore, curve(held.forward), 0, halfH - 2, gimbal, 9, 2);
-    place(els.reverseOuter, curve(held.reverse), 0, -(halfH - 2), 180 - gimbal, 10, 3);
-    place(els.reverseCore, curve(held.reverse), 0, -(halfH - 2), 180 - gimbal, 6.5, 1.7);
-    place(els.left, curve(held.left), -8, halfH * 0.4, 90, 5, 2);
-    place(els.right, curve(held.right), 8, halfH * 0.4, -90, 5, 2);
+    // The reference's exclusivity: the forward branch wins while its frames
+    // are held (Ship.cpp:2210-2215).
+    const forwardActive = held.forward > 0;
+    for (const slot of slots) {
+      let scale: { len: number; wid: number } | null = null;
+      if (slot.kind === 'forward') scale = forwardActive ? curve(held.forward) : null;
+      else if (slot.kind === 'reverse') scale = (!forwardActive && held.reverse > 0) ? curve(held.reverse) : null;
+      else if (slot.steeringSide === 'left') scale = curve(held.left);
+      else if (slot.steeringSide === 'right') scale = curve(held.right);
+      // A steering point with no side scales by the forward thrust's frames
+      // (Ship.cpp:200-202 — the NONE arm draws thrustScale).
+      else scale = curve(held.forward);
+      // The anchor: the engine point (world units), or the generic fallback
+      // derived from the loaded sprite's half-height.
+      const point = slot.point;
+      const tx = point ? point.x : slot.fallback === 'side-left' ? -8 : slot.fallback === 'side-right' ? 8 : 0;
+      const ty = point ? point.y
+        : slot.fallback === 'stern' ? halfH - 2
+        : slot.fallback === 'bow' ? -(halfH - 2)
+        : halfH * 0.4;
+      const facing = point ? point.facing : slot.fallbackFacing;
+      const gimbalDeg = point ? point.gimbal : slot.fallbackGimbal;
+      const zoom = point ? point.zoom : 1;
+      const rot = facing + gimbalDir * gimbalDeg;
+      const place = (el: SVGPathElement, maxLen: number, maxWid: number): void => {
+        if (!scale) {
+          el.style.display = 'none';
+          return;
+        }
+        el.style.display = '';
+        const len = (maxLen * scale.len * zoom).toFixed(2);
+        const wid = (maxWid * scale.wid * zoom).toFixed(2);
+        el.setAttribute(
+          'transform',
+          `translate(${tx.toFixed(2)}, ${ty.toFixed(2)}) rotate(${rot.toFixed(1)}) scale(${wid}, ${len})`,
+        );
+      };
+      place(slot.outer, slot.maxLen, slot.maxWid);
+      if (slot.core && slot.coreMaxLen !== null && slot.coreMaxWid !== null)
+        place(slot.core, slot.coreMaxLen, slot.coreMaxWid);
+    }
   }
 
   // The marker shown where the ship is targeted.
@@ -3718,10 +4997,13 @@ export class FlightScreen {
     this.updateAsteroidTransforms();
     this.syncFlotsamElements();
     this.updatePlanetTransforms();
+    this.updatePlanetLabels();
     this.updateTrafficTransforms();
     this.refreshWeaponHud();
     this.refreshIntegrity();
     this.renderEffects();
+    this.drawMiniMap();
+    this.drawRadar();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;
       if (text !== this.lastSpeedText) {

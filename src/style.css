@@ -972,9 +972,9 @@ button { font-family: inherit; }
 
 .mission-entry {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.15rem;
   width: 100%;
   text-align: left;
   padding: 0.5rem 0.7rem;
@@ -986,6 +986,31 @@ button { font-family: inherit; }
   font: inherit;
   cursor: pointer;
 }
+
+/* The entry's title line (name + the deadline badge) — the entry is a
+   column now: the destination line sits under it (owner ask 2026-12-06). */
+.mission-entry-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mission-entry-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The destination line under the title: "→ <planet>". Muted body text —
+   the title keeps the accent, the destination informs. */
+.mission-entry-destination {
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.mission-entry.is-selected .mission-entry-destination { color: var(--accent); }
 
 .mission-entry:hover {
   border-color: var(--border);
@@ -2421,7 +2446,25 @@ button { font-family: inherit; }
 
 .playerinfo-ship-stats { display: flex; flex-direction: column; gap: 0.3rem; }
 
-.playerinfo-footer { display: flex; justify-content: flex-end; }
+.playerinfo-footer { display: flex; justify-content: flex-end; gap: 0.6rem; }
+
+/* The Cargo button beside Done (src/ui/PlayerInfoScreen.ts) — the fleet
+   cargo screen's door (owner ask 2026-12-06). */
+.playerinfo-cargo {
+  font-family: var(--font-ui);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  font-size: 0.95rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 0.6rem 1.2rem;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.playerinfo-cargo:hover { color: var(--accent-bright); border-color: var(--accent); }
 
 .playerinfo-done {
   font-family: var(--font-ui);
@@ -2729,22 +2772,135 @@ button { font-family: inherit; }
 
 .flight-planet { opacity: 0.96; }
 
-.flight-planet-label {
+/* Planet labels — the reference's PlanetLabel layer (PlanetLabel.cpp): a
+   ring pair around the planet (:106-108), a leader line out to the name
+   (font 18, :127) and the government line (font 14, :129) below it. Screen
+   space: the ring scales with the view zoom, the text does not. The old
+   fixed 14px floating text read too small at the flight view's zooms —
+   these are the reference's sizes. */
+.flight-planet-labels { pointer-events: none; }
+
+.flight-planet-label-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.3;
+  opacity: 0.7;
+}
+
+.flight-planet-label-ring--outer {
+  stroke-width: 1.3;
+  opacity: 0.5;
+}
+
+.flight-planet-label-leader {
+  stroke: var(--accent-dim);
+  stroke-width: 1.3;
+}
+
+.flight-planet-label-name {
   fill: var(--accent-bright);
   font-family: var(--font-ui);
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
+  font-size: 18px;
+  text-shadow: 0 0 5px #000, 0 1px 2px #000;
+}
+
+.flight-planet-label-government {
+  fill: var(--text-muted);
+  font-family: var(--font-ui);
+  letter-spacing: 0.06em;
   font-size: 14px;
   text-shadow: 0 0 4px #000;
 }
 
+/* The mini-map — the reference's MiniMap (MiniMap.cpp), drawn at the hud's
+   "mini-map" point (anchor top, center 0 100 — interfaces.txt:1474-1475):
+   translucent rings for the current system and its links, the jump links,
+   the names and the mission pointers. The pointer colours are the data's
+   (interfaces.txt:94-99: "active mission" .2 .7 1., "blocked mission" 0. .4
+   .6, "waypoint" .1 .2 .9). */
+.flight-minimap { pointer-events: none; }
+
+.flight-minimap-ring {
+  fill: none;
+  stroke: var(--accent);
+  opacity: 0.85;
+}
+
+.flight-minimap-ring--dim {
+  stroke: var(--text-dim);
+  opacity: 0.6;
+}
+
+.flight-minimap-current-ring {
+  fill: none;
+  stroke: var(--accent-bright);
+  opacity: 0.9;
+}
+
+.flight-minimap-name {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  fill: var(--text-muted);
+}
+
+.flight-minimap-link { stroke: var(--accent-dim); }
+
+.flight-minimap-arrow-line,
+.flight-minimap-arrow-head {
+  stroke: var(--accent-bright);
+  stroke-width: 1.2;
+}
+
+.flight-minimap-pointer--active { fill: rgb(51, 178, 255); }
+.flight-minimap-pointer--blocked { fill: rgb(0, 102, 153); }
+.flight-minimap-pointer--waypoint { fill: rgb(26, 51, 230); }
+
+/* The radar — the reference's in-flight radar (Radar.cpp + Engine.cpp's
+   FillRadar, drawn at the hud's "radar" point, interfaces.txt:1272-1288):
+   the ui/radar scope sprite top-left, stellar objects as rings, the system's
+   ships as status-coloured dots, the seen neighbours as rim pointers. The
+   colours are the data's (interfaces.txt:139-149). */
+.flight-radar { pointer-events: none; }
+
+.flight-radar-scope-sprite { opacity: 0.95; }
+
+/* The rim — the circle the plots clamp to (Radar::Draw :114-126); the
+   fallback boundary when the scope sprite is missing. */
+.flight-radar-rim {
+  fill: none;
+  stroke: var(--border-soft);
+  stroke-width: 0.75;
+}
+
+.flight-radar-object {
+  fill: none;
+  stroke-width: 1;
+}
+
+.flight-radar-object--star { stroke: rgb(153, 153, 153); }
+.flight-radar-object--friendly { stroke: rgb(102, 153, 255); }
+.flight-radar-object--inactive { stroke: rgba(102, 102, 102, 0.8); }
+
+.flight-radar-pointer--special { fill: rgb(255, 255, 255); }
+.flight-radar-pointer--inactive { fill: rgba(102, 102, 102, 0.9); }
+
+.flight-radar-dot--player { fill: rgb(51, 255, 0); }
+.flight-radar-dot--friendly { fill: rgb(102, 153, 255); }
+.flight-radar-dot--unfriendly { fill: rgb(204, 204, 77); }
+.flight-radar-dot--hostile { fill: rgb(217, 77, 51); }
+.flight-radar-dot--inactive { fill: rgba(102, 102, 102, 0.9); }
+.flight-radar-dot--special { fill: rgb(255, 255, 255); }
+
 .flight-ship { pointer-events: none; }
 .flight-ship image { opacity: 0.96; }
 
-/* The thruster flames (defect 5 — the reference's engine flares, reduced to
-   generic per-kind flames; FlightScreen's thrustHeld block records the
-   reduction). The flames are children of the ship group, so they rotate and
-   landing-scale with the hull; the per-frame transform places and scales
-   them (refreshFlames). */
+/* The thruster flames — the reference's engine flares at the hull's engine
+   points (FlightScreen's buildFlames/refreshFlames record the reduction).
+   The flames are children of the ship group, so they rotate and
+   landing-scale with the hull; the per-frame transform places, rotates and
+   scales them. */
 .flight-flame { pointer-events: none; }
 .flight-flame-forward { fill: #ff8a2a; opacity: 0.8; }
 .flight-flame-core { fill: #ffd76a; opacity: 0.95; }
@@ -2752,15 +2908,49 @@ button { font-family: inherit; }
 
 .flight-hud {
   grid-row: 3;
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 0.7rem;
+  align-items: stretch;
+  gap: 0;
   flex-wrap: wrap;
-  padding: 0.6rem 0.9rem;
-  background: rgba(2, 5, 12, 0.9);
+  padding: 0;
+  background: rgba(2, 5, 12, 0.92);
   border-top: 1px solid var(--border-soft);
   z-index: 5;
 }
+
+/* The HUD's clusters — flat segments divided by hairlines, not cards: the
+   owner's "too html-y" direction reads as a game bar (the reference's hud
+   draws its blocks flush, interfaces.txt:1460-1473). */
+.flight-hud-cluster {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.5rem 0.9rem;
+  min-width: 0;
+}
+
+.flight-hud-cluster + .flight-hud-cluster {
+  border-left: 1px solid var(--border-soft);
+}
+
+.flight-hud-cluster--status {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+  min-width: 9rem;
+}
+
+.flight-hud-cluster--meters { flex-wrap: wrap; align-items: center; }
+
+.flight-hud-cluster--armament {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 0.4rem;
+}
+
+.flight-hud-cluster--commands { flex-wrap: wrap; }
 
 .flight-status {
   font-family: var(--font-ui);
@@ -2795,21 +2985,68 @@ button { font-family: inherit; }
 .flight-warp { pointer-events: none; }
 .flight-warp-streak { stroke: #cfe9ff; stroke-linecap: round; }
 
-.flight-readout { display: flex; gap: 0.45rem; }
-
+/* The meter segments — flat, hairline-divided (no rounded cards): the
+   speed/max numbers and the shields/hull levels with a bar under each (the
+   status-as-bars direction; the reference's hud bars, interfaces.txt:1225-
+   1246). */
 .flight-speed-box {
-  background: rgba(127, 212, 255, 0.05);
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  padding: 0.35rem 0.6rem;
-  text-align: center;
-  min-width: 4.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 4.8rem;
+  padding: 0.1rem 0.7rem;
 }
+
+.flight-speed-box + .flight-speed-box { border-left: 1px solid var(--border-soft); }
 
 .flight-speed-label { font-family: var(--font-ui); letter-spacing: 0.18em; text-transform: uppercase; color: var(--text-dim); font-size: 0.62rem; }
 .flight-speed-value { font-family: var(--font-body); font-size: 0.95rem; color: var(--text); font-variant-numeric: tabular-nums; }
 
+.flight-meter {
+  height: 3px;
+  background: rgba(127, 212, 255, 0.12);
+  overflow: hidden;
+}
+
+.flight-meter-fill {
+  height: 100%;
+  width: 100%;
+  transition: width 0.2s ease;
+}
+
+.flight-meter-fill--shields { background: var(--accent); }
+.flight-meter-fill--hull { background: rgba(143, 217, 143, 0.9); }
+
 .flight-controls { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+
+/* The armament chips — one per mount: the outfit name, its count and the
+   state word (FlightScreen's refreshWeaponHud). */
+.flight-armament-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  border: 1px solid var(--border-soft);
+  padding: 0.14rem 0.55rem;
+  white-space: nowrap;
+}
+
+.flight-armament-chip-name { color: var(--text); }
+
+.flight-armament-chip-state {
+  font-size: 0.64rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.flight-armament-chip-state--ready { color: var(--success); }
+.flight-armament-chip-state--reloading { color: rgba(233, 190, 114, 0.95); }
+.flight-armament-chip-state--tracking { color: var(--accent); }
+.flight-armament-chip-state--idle { color: var(--text-dim); }
+.flight-armament-chip--plain { color: var(--text-dim); }
 
 .flight-button {
   display: inline-flex;
@@ -2857,14 +3094,71 @@ button { font-family: inherit; }
   font-variant-numeric: tabular-nums;
 }
 
-.flight-hint {
-  flex-basis: 100%;
-  font-family: var(--font-body);
-  font-size: 0.7rem;
-  color: var(--text-dim);
-  line-height: 1.5;
-  width: 100%;
+/* The help toggle + panel — the old hint paragraph's new home: a keycap
+   "?" that opens the controls over the map, so the bar reads as a HUD
+   instead of carrying a paragraph of web copy. */
+.flight-help-toggle {
+  font-family: var(--font-ui);
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  min-width: 2rem;
+  min-height: 2rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
 }
+
+.flight-help-toggle:hover { border-color: var(--accent); color: var(--accent-bright); }
+.flight-help-toggle.is-active {
+  border-color: var(--accent);
+  color: var(--accent-bright);
+  background: rgba(127, 212, 255, 0.08);
+}
+
+.flight-help-panel {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0.9rem;
+  right: 0.9rem;
+  max-width: 54rem;
+  margin-inline: auto;
+  background: rgba(4, 8, 16, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.8rem 1rem;
+  z-index: 6;
+}
+
+.flight-help-panel.is-open { display: block; }
+
+/* The help content — grouped key lines (keys first, one line per job), not
+   a paragraph. */
+.flight-hint {
+  display: grid;
+  gap: 0.45rem;
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.flight-help-group { display: flex; gap: 0.7rem; align-items: baseline; }
+
+.flight-help-name {
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-size: 0.7rem;
+  min-width: 4.6rem;
+  flex: 0 0 auto;
+}
+
+.flight-help-line { flex: 1 1 auto; }
 
 /* Star map — the reference's MapPanel pushed over the flight view (the space
    view keeps simulating underneath). */
@@ -3010,12 +3304,11 @@ button { font-family: inherit; }
 .flight-map-button { margin-left: auto; }
 
 @media (max-width: 880px) {
-  .flight-hud { gap: 0.4rem; padding: 0.45rem 0.6rem; }
-  .flight-hint { display: none; }
+  .flight-hud-cluster { padding: 0.4rem 0.6rem; }
+  .flight-hud-cluster--status { min-width: 7rem; }
   .flight-status { min-width: 0; font-size: 0.68rem; }
   .flight-button { padding: 0.42rem 0.55rem; font-size: 0.72rem; }
   .flight-speed-value { font-size: 0.85rem; }
-  .flight-readout { width: 100%; order: 3; }
 }
 
 .flight-target-marker { pointer-events: none; }
@@ -3685,4 +3978,341 @@ body {
 input, textarea {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* =========================================================================
+   Player-surface batch (2026-12-06): the fleet cargo screen, the mission
+   screen's destination lines + map jump, the completion feedback toast, and
+   the map pointer's black backing. Own classes only (.cargo-*, .mission-*,
+   .mission-toast*, .map-mission-marker-backing, .playerinfo-cargo above).
+   ========================================================================= */
+
+/* The mission screen's "view on map" button (the detail pane's map jump) —
+   a quiet ghost button: the detail pane's status line above it carries the
+   accent, the jump does not compete with it. */
+.mission-map-button {
+  display: inline-block;
+  margin-top: 0.7rem;
+  padding: 0.45rem 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.mission-map-button:hover { color: var(--accent-bright); border-color: var(--accent); }
+
+/* The completion feedback toast (Game.showMissionToast) — the landing's
+   mission-completion lines (mission name + payment). The conversation
+   toast's idiom, larger and longer-lived: it is the only feedback a
+   payment-only job gives, and it fades on a timer instead of an animation
+   so reduced-motion keeps it readable. */
+.mission-toast {
+  position: fixed;
+  right: 1.2rem;
+  bottom: 1.2rem;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-width: min(28rem, calc(100vw - 2.4rem));
+  padding: 0.7rem 1rem;
+  background: rgba(4, 14, 9, 0.9);
+  border: 1px solid rgba(126, 231, 135, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5), 0 0 18px rgba(126, 231, 135, 0.12);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.mission-toast.is-shown {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.mission-toast-line {
+  font-family: var(--font-ui);
+  font-size: 0.95rem;
+  letter-spacing: 0.06em;
+  line-height: 1.45;
+  color: var(--success);
+  text-shadow: 0 0 12px rgba(126, 231, 135, 0.4);
+}
+
+/* The map pointer's black backing (MapScreen's DrawPointer port,
+   MapPanel.cpp:209) — decoration under the colored triangle; clicks pass
+   through it to the system ring below. */
+.map-mission-marker-backing { pointer-events: none; }
+
+/* --- the fleet cargo screen (src/ui/CargoScreen.ts) -----------------------
+   An owner-requested surface: the reference has no dedicated cargo panel
+   (its cargo surfaces are the TradingPanel's hold column and the
+   OutfitterPanel's fleet-space checks). The panel idiom is the trading/
+   mission panel's — kicker + title over a two-column body, a footer line
+   and a Back button. The memorable element: the per-ship capacity bar
+   (.cargo-bar), the hold's used space against its cargo space. */
+
+.cargo-screen {
+  display: grid;
+  place-items: center;
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+}
+
+.cargo-inner {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.9rem;
+  width: min(1080px, 100%);
+  height: min(760px, 100%);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 20px 70px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(8px);
+  padding: clamp(0.9rem, 2vw, 1.4rem);
+  overflow: hidden;
+}
+
+.cargo-kicker {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+}
+
+.cargo-title {
+  margin: 0.15rem 0 0;
+  font-size: 1.4rem;
+}
+
+.cargo-meta {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  margin-top: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cargo-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1.4rem;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0.3rem;
+}
+
+.cargo-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.cargo-col-header {
+  font-family: var(--font-ui);
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-size: 0.85rem;
+  border-bottom: 1px solid var(--border-soft);
+  padding-bottom: 0.35rem;
+}
+
+.cargo-section-header {
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+  font-size: 0.78rem;
+  margin-top: 0.2rem;
+}
+
+/* The commodity/outfit tables — flex rows: the name cell takes the slack,
+   the numeric cells stack at the right edge, tabular figures. */
+.cargo-table {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.cargo-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+}
+
+.cargo-row--head {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+}
+
+.cargo-cell { min-width: 0; overflow-wrap: anywhere; }
+.cargo-cell:first-child { flex: 1; }
+
+.cargo-cell:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cargo-row .cargo-cell:nth-child(2) { margin-left: auto; }
+.cargo-row--head .cargo-cell:not(:first-child) { color: inherit; }
+
+/* The minable tag on an outfit row (the harvest registry's tag, the
+   trading screen's sell-path split). */
+.cargo-tag {
+  display: inline-block;
+  margin-left: 0.5rem;
+  font-family: var(--font-ui);
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--success);
+  border: 1px solid rgba(126, 231, 135, 0.4);
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  vertical-align: middle;
+}
+
+/* The mission reservation lines — mission title, then what it carries. */
+.cargo-mission-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.cargo-mission-line {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text);
+  border-left: 2px solid var(--border-soft);
+  padding: 0.15rem 0 0.15rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+/* One owned ship's hold: name + model, the capacity bar, the bunk line and
+   the hold's mission rows. */
+.cargo-ship {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: rgba(127, 212, 255, 0.03);
+}
+
+.cargo-ship-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.cargo-ship-name {
+  font-family: var(--font-ui);
+  font-size: 1.1rem;
+  letter-spacing: 0.1em;
+  color: var(--accent-bright);
+}
+
+.cargo-ship-model {
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.cargo-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  overflow: hidden;
+}
+
+.cargo-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-bright) 100%);
+  box-shadow: 0 0 10px var(--accent-glow);
+  transition: width 0.25s ease;
+}
+
+.cargo-ship-stats {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cargo-ship-holds {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.cargo-empty {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  padding: 0.2rem 0;
+  line-height: 1.5;
+}
+
+.cargo-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.cargo-info {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.cargo-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.cargo-button {
+  padding: 0.55rem 1.3rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.2), rgba(6, 16, 28, 0.85));
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.cargo-button:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 18px rgba(127, 212, 255, 0.25);
+}
+
+@media (max-width: 880px) {
+  .cargo-body { grid-template-columns: 1fr; gap: 1rem; }
 }

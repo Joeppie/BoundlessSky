@@ -55,9 +55,10 @@ import { loadHarvestOutfits, type HarvestOutfit } from '../data/MinablesData';
 import { Economy, type EconomySnapshot } from '../game/Economy';
 import type { OutfitMassLookup } from '../game/CargoHold';
 import { TradingScreen } from '../ui/TradingScreen';
+import { CargoScreen } from '../ui/CargoScreen';
 import { planetHasOutfitter } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
-import { PlayerInfo, createShipHold, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
+import { PlayerInfo, createShipHold, type MissionLandingEvent, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
   writeSave, readSave, applySaveBlob, applyMissionState, loadShipModels,
@@ -70,8 +71,10 @@ import { Date as GameDate } from '../util/Date';
 import type { Ship } from '../game/Ship';
 import { playEnter, playExit } from '../ui/Panel';
 import { DialogScreen } from '../ui/DialogScreen';
+import { MapScreen } from '../ui/MapScreen';
 import { MissionScreen } from '../ui/MissionScreen';
 import { renderMissionText, resolveTimerFireDisplay, type TimerFireDisplay } from '../game/MissionText';
+import { CreditString } from '../util/Format';
 
 interface Screen {
   element: HTMLElement;
@@ -84,10 +87,27 @@ interface Screen {
 }
 
 // One step of the landing's mission dialogs (runLandingMissions): an info
-// dialog or a mission's on-complete conversation.
+// dialog, a mission's on-complete conversation, or the completion feedback
+// toast (owner ask 2026-12-06 — the line that makes a completion visible:
+// the mission's name and the payment it carried).
 type LandingStep =
   | { kind: 'dialog'; title: string; text: string | string[] }
-  | { kind: 'conversation'; mission: Mission; conversationNode: DataNode };
+  | { kind: 'conversation'; mission: Mission; conversationNode: DataNode }
+  | { kind: 'toast'; lines: string[] };
+
+// The completion feedback line — the mission's name and the payment the
+// on-complete action carried (completeMission credits onComplete.paid() to
+// the account, PlayerInfo.ts:1918; the note shows the same amount). The
+// reference completes silently for a payment-only mission (RemoveMission just
+// runs the actions, PlayerInfo.cpp:2857) and shows the conversation for a
+// story mission; this line is the owner-requested feedback on top of both —
+// plain, one line per completion. Exported for tests.
+export function missionCompletionNote(title: string, payment: number): string {
+  const base = `Mission complete: "${title}".`;
+  if (payment > 0) return `${base} You received ${CreditString(payment)}.`;
+  if (payment < 0) return `${base} You paid ${CreditString(-payment)}.`;
+  return base;
+}
 
 // The quest-state debug hook's shapes (Game.questState): one entry per
 // mission of the pool, its lifecycle state read from the conditions.
@@ -950,8 +970,43 @@ export class Game {
       audio: this.audio,
       player: this.player,
       loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
+      // The fleet cargo screen's door (owner ask 2026-12-06): the reference
+      // has no dedicated cargo panel, so the info panel carries the entry.
+      onOpenCargo: () => { void this.openCargoScreen(); },
       onDone: () => this.showScreen(this.planetMenuScreen()),
     });
+  }
+
+  // The fleet cargo screen (owner ask 2026-12-06 — the reference has no
+  // dedicated panel; its cargo surfaces are the TradingPanel's hold column
+  // and the OutfitterPanel's fleet-space checks). The harvest registry rides
+  // in for the minable tag; the mission titles resolve through the live lists
+  // first (the pool may not carry a name the data dropped).
+  private async openCargoScreen(): Promise<void> {
+    let harvestOutfits: Map<string, HarvestOutfit>;
+    try {
+      harvestOutfits = await loadHarvestOutfits((m) => console.warn(m));
+    } catch (err) {
+      console.warn('the cargo screen failed to load the harvest outfits', err);
+      harvestOutfits = new Map();
+    }
+    this.showScreen(new CargoScreen({
+      audio: this.audio,
+      player: this.player,
+      harvestOutfits,
+      missionTitle: (name) => this.missionTitleByName(name),
+      onBack: () => this.showScreen(this.playerInfoScreen()),
+    }));
+  }
+
+  // The mission name → title resolver the cargo screen's rows read: the live
+  // lists first (the reservation keys are accepted missions' names), then the
+  // pool; the fallback is the raw name.
+  private missionTitleByName(name: string): string {
+    const live = this.player.acceptedMissions.find(m => m.name === name)
+      ?? this.player.availableJobs.find(m => m.name === name);
+    if (live) return live.title;
+    return this.missionPool?.missions.find(m => m.name === name)?.title ?? name;
   }
 
   private shipyardScreen(planet: Planet, accessDenied: string | null = null): ShipyardScreen {
@@ -1688,8 +1743,69 @@ export class Game {
       renderText: (mission, text) => this.missionText(mission, text),
       onAcceptAvailable: (mission) => this.acceptAvailableJob(mission),
       onAbort: (mission) => this.confirmAbortMission(mission),
+      // The "view on map" jump (owner ask 2026-12-06): the star map opens
+      // over the panel, focused on the mission's destination system.
+      onViewOnMap: (mission) => { void this.viewMissionOnMap(mission); },
       onBack: () => this.showScreen(this.planetMenuScreen()),
     }));
+  }
+
+  // --- the star map over a planet-side surface (the "view on map" jump) -----
+
+  // The map overlay opened from the mission screen — the reference pushes
+  // MapDetailPanel over the mission panel, which stays open underneath
+  // (MapPanel.cpp's panel stack); this build overlays the map on the current
+  // screen and routes every key to it while it is open (handleGlobalKey).
+  private mapOverlay: MapScreen | null = null;
+
+  // The mission's destination to the map: the destination planet resolves
+  // through the planet→system index, and the map opens centered on that
+  // system, where the mission's pointer already marks it (the markers'
+  // destination ring, MapPanel::DrawMissions). A destination the index does
+  // not resolve opens the plain map. The jump is pinned to the mission
+  // screen it came from: if the player left it while the universe loaded,
+  // the map does not open over the new surface.
+  private async viewMissionOnMap(mission: Mission): Promise<void> {
+    if (this.mapOverlay) return;
+    const from = this.screen;
+    let focusSystem: string | null = null;
+    if (mission.destination) {
+      try {
+        const index = await loadPlanetSystemIndex((m) => console.warn(m));
+        focusSystem = index.get(mission.destination) ?? null;
+      } catch (err) {
+        console.warn(`mission "${mission.name}": the destination system did not resolve`, err);
+      }
+    }
+    if (this.mapOverlay || this.screen !== from) return;
+    this.openMapOverlay(focusSystem);
+  }
+
+  private openMapOverlay(focusSystem: string | null): void {
+    if (this.mapOverlay) return;
+    loadUniverse((m) => console.warn(m)).then((universe) => {
+      // The player may have left the surface while the universe loaded.
+      if (this.mapOverlay || !this.player.isLoaded()) return;
+      const map = new MapScreen({
+        audio: this.audio,
+        player: this.player,
+        universe,
+        onPlot: (name) => this.plotRoute(name),
+        checkDrive: () => this.hasDrive(),
+        missionMarkers: () => this.mapMissionMarkers(),
+        focusSystem,
+        onClose: () => this.closeMapOverlay(),
+      });
+      this.mapOverlay = map;
+      this.app.appendChild(map.element);
+      map.mount();
+    }).catch((err) => console.warn('the star map failed to load', err));
+  }
+
+  private closeMapOverlay(): void {
+    if (!this.mapOverlay) return;
+    this.mapOverlay.unmount();
+    this.mapOverlay = null;
   }
 
   // The available job's accept — the reference's MissionPanel 'a' → Accept
@@ -2003,17 +2119,42 @@ export class Game {
         console.warn(`mission "${event.mission.name}": on-complete conversation "${event.conversationName}" not found`);
       }
     }
+    // The completion feedback (owner ask 2026-12-06): every completion gets
+    // a line — the mission's name and the payment it carried — as the last
+    // step, over the planet menu. A story mission keeps its conversation AND
+    // the line; a payment-only job (the reference completes it silently —
+    // RemoveMission just runs the actions, PlayerInfo.cpp:2857) no longer
+    // feels silent. The line is the feedback on top of the reference's
+    // dialogs, not a replacement for them.
+    const completed = events.filter(
+      (e): e is Extract<MissionLandingEvent, { kind: 'completed' }> => e.kind === 'completed');
+    if (completed.length) {
+      steps.push({
+        kind: 'toast',
+        lines: completed.map(c => missionCompletionNote(
+          this.missionText(c.mission, c.mission.title),
+          c.mission.onComplete?.paid() ?? 0,
+        )),
+      });
+    }
     this.runDialogQueue(steps, pool);
   }
 
   // Walk the landing's dialogs one at a time; the planet menu opens after the
   // last one (the reference's dialog panels pop over the PlanetPanel, and the
-  // mission offer step runs from the panel).
+  // mission offer step runs from the panel). The completion toast is not a
+  // dialog: it shows and the walk moves on, the toast fading over whatever
+  // surface the walk lands on (the planet menu).
   private runDialogQueue(steps: LandingStep[], pool: MissionPool | null): void {
     const next = (): void => {
       const step = steps.shift();
       if (!step) {
         this.enterPlanetMenu();
+        return;
+      }
+      if (step.kind === 'toast') {
+        this.showMissionToast(step.lines);
+        next();
         return;
       }
       if (step.kind === 'dialog') {
@@ -2035,6 +2176,40 @@ export class Game {
       ));
     };
     next();
+  }
+
+  // --- the completion feedback toast ────────────────────────────────────────
+
+  // The toast element and its fade timer — the landing's completion lines
+  // (missionCompletionNote). The element lives on the body beside the corner
+  // HUD: it is not a screen, so the planet menu opening underneath does not
+  // replace it, and it never takes the keyboard.
+  private missionToastEl: HTMLElement | null = null;
+  private missionToastTimer = 0;
+
+  private showMissionToast(lines: string[]): void {
+    if (!this.missionToastEl) {
+      this.missionToastEl = document.createElement('div');
+      this.missionToastEl.className = 'mission-toast';
+      document.body.appendChild(this.missionToastEl);
+    }
+    const el = this.missionToastEl;
+    el.innerHTML = '';
+    for (const line of lines) {
+      const row = document.createElement('div');
+      row.className = 'mission-toast-line';
+      row.textContent = line;
+      el.appendChild(row);
+    }
+    window.clearTimeout(this.missionToastTimer);
+    el.classList.remove('is-shown');
+    // The conversation toast's restart trick: a reflow between the classes
+    // restarts the fade for a second completion.
+    void el.offsetWidth;
+    el.classList.add('is-shown');
+    this.missionToastTimer = window.setTimeout(() => {
+      el.classList.remove('is-shown');
+    }, 5000);
   }
 
   private menuScreen(): MenuScreen {
@@ -2303,6 +2478,13 @@ export class Game {
       return;
     }
     if (this.cheatMenu?.isOpen() && this.cheatMenu.handleKey(event)) return;
+    // The star map overlay (the "view on map" jump) is modal over the
+    // planet-side surface: every key is the map's while it is open — the
+    // surface underneath hears nothing.
+    if (this.mapOverlay) {
+      this.mapOverlay.handleKey(event);
+      return;
+    }
     if (this.screen && this.screen.handleKey(event)) return;
   }
 }

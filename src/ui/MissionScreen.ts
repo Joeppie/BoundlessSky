@@ -13,7 +13,9 @@
 //
 // Deviations from the reference (docs/LIMITS.md): the reference draws the
 // lists over the star map with destination rings and pointers — this screen
-// is a list + detail panel, the destination carried as text; the lists are
+// is a list + detail panel; each entry carries its destination as a line
+// (owner ask 2026-12-06) and the detail pane carries a "view on map" jump
+// that opens the star map focused on the destination's system, the lists are
 // stacked in one column rather than side by side. The available list's
 // keyboard navigation is reduced: up/down arrows walk the accepted list (as
 // before), available jobs are selected by click and accepted with 'a' (the
@@ -31,6 +33,15 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Mission } from '../game/Mission';
 import { MassString } from '../util/Format';
 
+// The destination line under a list entry: "→ <destination planet>". Null
+// when the mission carries no destination — the entry then shows the title
+// alone. The destination is the planet name itself (the mission's text
+// substitutions apply to titles and descriptions, not to locations).
+// Exported for tests.
+export function destinationLine(mission: Mission): string | null {
+  return mission.destination ? `→ ${mission.destination}` : null;
+}
+
 export interface MissionScreenOptions {
   audio: Audio;
   player: PlayerInfo;
@@ -44,6 +55,13 @@ export interface MissionScreenOptions {
   // The abort request for the given mission — the app shows the confirm
   // dialog and aborts (the reference's CallFunctionIfOk path).
   onAbort: (mission: Mission) => void;
+  // The "view on map" request (owner ask 2026-12-06): the app opens the star
+  // map focused on the mission's destination system. The reference's mission
+  // panel draws over the map itself (the destination rings and pointers are
+  // the map's, MapPanel.cpp:1713-1788); this screen is a standalone panel, so
+  // the destination rides each entry as a line and the detail pane carries the
+  // map jump.
+  onViewOnMap?: (mission: Mission) => void;
   onBack: () => void;
 }
 
@@ -54,6 +72,7 @@ export class MissionScreen implements Panel {
   private renderText: (mission: Mission, text: string) => string;
   private onAcceptAvailable: (mission: Mission) => void;
   private onAbort: (mission: Mission) => void;
+  private onViewOnMap?: (mission: Mission) => void;
   private onBack: () => void;
 
   private selectedIndex = 0;
@@ -73,6 +92,7 @@ export class MissionScreen implements Panel {
     this.renderText = options.renderText;
     this.onAcceptAvailable = options.onAcceptAvailable;
     this.onAbort = options.onAbort;
+    this.onViewOnMap = options.onViewOnMap;
     this.onBack = options.onBack;
 
     this.element = createScreen('mission-screen');
@@ -179,16 +199,26 @@ export class MissionScreen implements Panel {
         // DrawList: an available entry dims when the job cannot be accepted
         // (CanAccept — the conditions plus the cargo and bunk space).
         if (!mission.canAccept(this.player)) entry.classList.add('is-dim');
+        const main = document.createElement('span');
+        main.className = 'mission-entry-main';
         const name = document.createElement('span');
         name.className = 'mission-entry-name';
         name.textContent = this.renderText(mission, mission.title);
-        entry.append(name);
+        main.append(name);
         if (mission.deadline) {
           const badge = document.createElement('span');
           badge.className = 'mission-entry-deadline';
           badge.textContent = 'deadline';
           badge.title = mission.deadline.toString();
-          entry.append(badge);
+          main.append(badge);
+        }
+        entry.append(main);
+        const destination = destinationLine(mission);
+        if (destination) {
+          const dest = document.createElement('span');
+          dest.className = 'mission-entry-destination';
+          dest.textContent = destination;
+          entry.append(dest);
         }
         entry.addEventListener('mouseenter', () => this.audio.play('soft'));
         entry.addEventListener('click', () => {
@@ -223,16 +253,26 @@ export class MissionScreen implements Panel {
       // DrawList: the entry dims when the mission is not satisfiable yet, and
       // carries the deadline marker.
       if (!mission.isSatisfiedNow(this.player)) entry.classList.add('is-dim');
+      const main = document.createElement('span');
+      main.className = 'mission-entry-main';
       const name = document.createElement('span');
       name.className = 'mission-entry-name';
       name.textContent = this.renderText(mission, mission.title);
-      entry.append(name);
+      main.append(name);
       if (mission.deadline) {
         const badge = document.createElement('span');
         badge.className = 'mission-entry-deadline';
         badge.textContent = 'deadline';
         badge.title = mission.deadline.toString();
-        entry.append(badge);
+        main.append(badge);
+      }
+      entry.append(main);
+      const destination = destinationLine(mission);
+      if (destination) {
+        const dest = document.createElement('span');
+        dest.className = 'mission-entry-destination';
+        dest.textContent = destination;
+        entry.append(dest);
       }
       entry.addEventListener('mouseenter', () => this.audio.play('soft'));
       entry.addEventListener('click', () => {
@@ -307,6 +347,24 @@ export class MissionScreen implements Panel {
           : 'Accepted — completion conditions not met.';
       }
       this.detailEl.append(status);
+
+      // The map jump (owner ask 2026-12-06): the reference's mission panel
+      // reads the destination off the map drawn under it; this panel carries
+      // the jump — the app opens the star map focused on the destination's
+      // system, where the mission's pointer already marks it
+      // (MapPanel::DrawMissions).
+      if (this.onViewOnMap && selected.destination) {
+        const mapButton = document.createElement('button');
+        mapButton.type = 'button';
+        mapButton.className = 'mission-map-button';
+        mapButton.innerHTML = '<span class="menu-key">m</span> View on map';
+        mapButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+        mapButton.addEventListener('click', () => {
+          this.audio.play('normal');
+          this.onViewOnMap?.(selected);
+        });
+        this.detailEl.append(mapButton);
+      }
     }
 
     this.acceptButton.disabled = !selectedAvailable;
@@ -359,6 +417,18 @@ export class MissionScreen implements Panel {
     if ((event.key === 'A' || (event.key === 'a' && event.shiftKey)) && missions.length > 0) {
       this.abortSelected();
       return true;
+    }
+    // The map jump (owner ask 2026-12-06): 'm' takes the selected mission's
+    // destination to the star map — the same request the detail pane's button
+    // makes. No key in this panel used 'm' before (the screen's case
+    // discipline: lowercase 'm', as lowercase 'a' accepts).
+    if (event.key === 'm' && this.onViewOnMap) {
+      const selected = available[this.availableIndex] ?? missions[this.selectedIndex];
+      if (selected?.destination) {
+        this.audio.play('normal');
+        this.onViewOnMap(selected);
+        return true;
+      }
     }
     if (event.key === 'Escape' || event.key === 'ArrowLeft') {
       this.audio.play('normal');
