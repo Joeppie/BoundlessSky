@@ -2,75 +2,101 @@
 //
 // The reference loads every `phrase "name"` node of its whole data tree into
 // one registry at boot (UniverseObjects.cpp:525-530: Get-or-create, then
-// Load — so 868 entries over 44 files yield 657 distinct names, redefinitions
-// appending sentences, Phrase.cpp:75-80). This build loads a MEASURED
-// subset: the files whose phrases the surfaces it renders reference.
+// Load — redefinitions append sentences, Phrase.cpp:75-80). This loader now
+// does the same: the manifest below is the measured set of files carrying at
+// least one top-level `phrase` node — the whole tree (2026-12-06, the gap-#7
+// follow-up):
+//   - 44 files of the tree's 204 .txt files carry phrase nodes;
+//   - 868 phrase nodes over them (the top: human/hails.txt 205, korath hails
+//     121, human/names.txt 81, successor hails 46, coalition 45);
+//   - 642 distinct names — the 226 redefinitions append (Phrase.cpp:75-80).
+//     (The inventory's earlier "657 distinct" counted distinct raw
+//     `phrase "..."` LINES: 15 of them are comment- or weight-variants of an
+//     already-counted name — e.g. the nine `phrase "successor friendly hail"
+//     # ...` lines — so the parsed registry holds 642. The test re-derives
+//     every count from the real files at test time.)
+//   - Zero references resolve to nothing: a sweep of every `phrase` child and
+//     every `${...}` inside `word` text over the 44 files finds 0 names not
+//     defined tree-wide — the reference's registry never misses, and neither
+//     does this one. (The 18-file subset this replaced left one reference —
+//     coalition.txt's "shakespearean insults" (coalition.txt:1190/1199),
+//     defined in human/hails.txt — dangling as an empty get-or-create.)
+//   - Three phrase nodes carry an unquoted name (`phrase tree` / `tree2` /
+//     `empty`, avgi/windjammers.txt:15/19/23); the reference's hasValue is
+//     Size >= 2 (UniverseObjects.cpp:150, :525-527), so they load under those
+//     names, as here.
 //
-// The measurement (2026-12-06, gap #7):
-//   - data/dialog phrases.txt — the on-visit dialog phrases the intro line's
-//     missions carry (`dialog phrase "generic arrived-without-npc dialog"` at
-//     intro missions.txt:838/1337/2157; the phrase itself at :14-16), plus
-//     the generic payment/visit dialogs the same surface would reach.
-//   - The per-government name files — every `names` / `fighters` value the
-//     23 fleet files FleetData.ts loads reference (Fleet.cpp:89-98 keys,
-//     applied at spawn by Fleet.cpp:526-528). Extracting those values from
-//     the fleet files yields 50 distinct keys; every one is defined in the
-//     17 files below except one reference — "shakespearean insults", used by
-//     a coalition HAIL phrase (coalition.txt:1190/1199), not by any name
-//     phrase, and defined in human/hails.txt, which belongs to the whole-tree
-//     registry of coverage #8, not to this reduction. A cross-file reference
-//     sweep over the 18 files (every `phrase` child and every `${...}` inside
-//     `word` text) confirms: nothing else is unresolved.
-//
-// The reduction, documented: the reference's whole-tree registry never
-// misses — GameData::Phrases().Get creates an empty phrase for an unknown
-// name, so a sub-phrase reference renders empty (Phrase.cpp:158/172). This
-// loader's registry only knows the files above, so:
+// The semantics the reference keeps, kept here:
 //   - internal references (a `phrase` child, a `${...}` inside `word` text)
-//     resolve through get() — the same get-or-create as the reference, so an
-//     unloaded name renders empty exactly like the reference's undefined one;
+//     resolve through get() — get-or-create, Phrase.cpp:158/172;
 //   - ExpandPhrases uses find() — an unknown name falls back to the bare name
 //     (Phrase.cpp:43-44), the reference's own rule for top-level text;
 //   - the consumers that ask for a phrase by name outside that flow
-//     (fleet ship names, the shipyard default, an on-visit dialog phrase)
-//     document their own fallback where they live: hull / model name, or
-//     skip-with-warning for a dialog.
+//     (fleet ship names, the shipyard default, an on-visit dialog phrase, the
+//     hail pools) document their own fallback where they live: hull / model
+//     name, skip-with-warning for a dialog, or the empty render.
 //
 // Loading is memoized like the other data loaders (a failed fetch can be
 // retried; the boot path stays light), and the file order is our own — the
-// reference scans its data directory alphabetically. Order only matters for
-// the load-time cycle guard's view of the world; the guard itself terminates
-// on any order (a cycle is caught whichever side loads second, because both
-// sides hold pointers to the same registry objects).
+// reference scans its data directory alphabetically; this manifest is sorted,
+// the order that listing yields. Order only matters for the load-time cycle
+// guard's view of the world; the guard itself terminates on any order (a
+// cycle is caught whichever side loads second, because both sides hold
+// pointers to the same registry objects).
 
 import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { Phrase, type PhraseRegistry } from '../game/Phrase';
 
-// The files whose `phrase` nodes this build loads, and why (header above).
+// The files whose `phrase` nodes this build loads: every one the tree carries
+// (measured 2026-12-06 — header above; re-derived by the test at test time).
+// Sorted, the order the reference's recursive listing yields.
 export const PHRASE_FILES = [
-  // The on-visit dialogs the intro missions carry (38 phrases).
-  'data/dialog phrases.txt',
-  // The fleet name phrases: every `names`/`fighters` value the fleet files
-  // reference (Fleet.cpp:89-98), per government.
-  'data/human/names.txt',
-  'data/hai/hai.txt',
-  'data/korath/korath.txt',
-  'data/wanderer/wanderers.txt',
-  'data/quarg/quarg.txt',
+  'data/avgi/avgi 0 first contact.txt',
+  'data/avgi/avgi hails.txt',
+  'data/avgi/avgi jobs.txt',
   'data/avgi/avgi.txt',
-  'data/successors/successors.txt',
-  'data/gegno/gegno.txt',
-  'data/remnant/remnant.txt',
+  'data/avgi/windjammers.txt',
   'data/bunrodea/bunrodea.txt',
-  'data/pug/pug.txt',
+  'data/coalition/coalition jobs.txt',
   'data/coalition/coalition.txt',
-  'data/kahet/kahet.txt',
+  'data/dialog phrases.txt',
+  'data/drak/indigenous.txt',
+  'data/gegno/gegno.txt',
+  'data/hai/hai jobs.txt',
+  'data/hai/hai.txt',
+  'data/hai/unfettered jobs.txt',
+  'data/human/boarding missions.txt',
+  'data/human/deep jobs.txt',
+  'data/human/free worlds war jobs.txt',
+  'data/human/hails.txt',
+  'data/human/human missions.txt',
+  'data/human/message buoys.txt',
+  'data/human/names.txt',
+  'data/human/news.txt',
+  'data/human/paradise world jobs.txt',
+  'data/incipias/incipias.txt',
   'data/kahet/aberrant.txt',
   'data/kahet/beyond patir assets.txt',
-  'data/incipias/incipias.txt',
-  'data/drak/indigenous.txt',
+  'data/kahet/kahet.txt',
+  'data/korath/korath hails.txt',
+  'data/korath/korath missions.txt',
+  'data/korath/korath.txt',
+  'data/persons.txt',
+  'data/pug/pug.txt',
+  'data/quarg/quarg news.txt',
+  'data/quarg/quarg.txt',
+  'data/remnant/remnant 1 introduction.txt',
+  'data/remnant/remnant news.txt',
+  'data/remnant/remnant.txt',
+  'data/rulei/rulei.txt',
+  'data/successors/successor 2 ghosts.txt',
+  'data/successors/successor hails.txt',
+  'data/successors/successor jobs.txt',
+  'data/successors/successors.txt',
+  'data/wanderer/wanderer jobs.txt',
+  'data/wanderer/wanderers.txt',
 ];
 
 // The registry: name → Phrase, get-or-create on get() (the reference's

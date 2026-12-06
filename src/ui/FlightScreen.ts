@@ -96,6 +96,7 @@ import { loadOutfitCatalog } from '../data/OutfitterData';
 import { loadGovernments } from '../data/GovernmentData';
 import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
 import { Politics } from '../game/Politics';
+import { hail, playerHailSubstitutions } from '../game/Hails';
 import type { ShipInfo } from '../game/ShipInfo';
 import type { TimerActivationContext } from '../game/MissionTimer';
 import type { TimerMissionFire } from '../game/PlayerInfo';
@@ -249,15 +250,6 @@ const TRAFFIC_FIRE_SOUND_RADIUS = 900;
 // Fleet::Enter entry point, Fleet.cpp:459-462: a random point within 1000
 // of the system center).
 const NPC_ENTRY_RADIUS = 1000;
-
-// Friendly ambient hail lines, in the spirit of the reference's government
-// "friendly hail" phrases (data/human/hails.txt).
-const FRIENDLY_HAILS = [
-  'I just got back from seeing the latest at the club.',
-  'Keep your transponder clear and we won\'t have problems.',
-  'A fine day to be out of the system, isn\'t it?',
-  'We\'re just trading runs — nothing to worry about.',
-];
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
@@ -1705,16 +1697,57 @@ export class FlightScreen {
     this.refreshShipTargetMarker();
   }
 
-  // H — hail the targeted ship with a friendly line (the reference's ambient
-  // hails come from the government's friendly phrase, hails.txt).
+  // H — hail the targeted ship. The reference opens its HailPanel
+  // (MainPanel.cpp:430-467); this build's reduction carries the panel's
+  // message selection — the government's hail pool (enemy or friendly,
+  // Politics::IsEnemy), the mute and language gates, the substitutions —
+  // through src/game/Hails.ts and shows the line in the status message. The
+  // panel's bribe, fuel/energy/repair-assist and tribute actions are not
+  // modeled (docs/LIMITS.md; the Hails.ts header lists them).
   private hailTarget(): void {
-    if (!this.targetShip || this.targetShip.dead) {
+    const ship = this.targetShip;
+    if (!ship || ship.dead) {
       this.setStatusText('Target a ship first (T), then hail it.');
       return;
     }
-    const line = FRIENDLY_HAILS[Math.floor(Math.random() * FRIENDLY_HAILS.length)];
+    const fleet = this.trafficFleet;
+    const flag = this.player.flagship();
+    const outcome = hail({
+      government: ship.government,
+      givenName: ship.givenName,
+      personality: ship.personality,
+      // The reference reads the hull's category for the Drone gate
+      // (HailPanel.cpp:61-62); the catalog carries it.
+      category: fleet?.catalog.get(ship.name)?.category ?? '',
+      // The reference's Ship::IsDisabled: this build's combat destroys
+      // rather than disables (a dead ship cannot be targeted), so the
+      // disabled pools never answer here — the Hails.ts header documents it.
+      isDisabled: false,
+    }, {
+      governments: fleet?.governments ?? null,
+      politics: fleet?.politics ?? null,
+      phrases: fleet?.phrases ?? null,
+      substitutions: playerHailSubstitutions({
+        firstName: this.player.firstName,
+        lastName: this.player.lastName,
+        systemName: this.systemName,
+        previousSystem: this.player.previousSystem,
+        previousPlanet: this.player.previousPlanet,
+        date: this.player.date,
+        flagship: flag ? { givenName: flag.givenName, modelName: flag.model.name } : null,
+      }),
+    });
     this.audio.play('normal');
-    this.setStatusMessage(`${this.targetShip.givenName}: "${line}"`);
+    if (outcome.kind === 'fixed') {
+      // The reference's two canned responses (HailPanel.cpp:66-69) — shown
+      // as-is; they read as the ship's words.
+      this.setStatusMessage(outcome.text);
+    } else if (outcome.text) {
+      this.setStatusMessage(`${ship.givenName}: "${outcome.text}"`);
+    }
+    // An empty ship hail renders nothing: the reference's GetHail "" leaves
+    // the panel message empty and skips the log line (Ship.cpp:1969-1970,
+    // HailPanel.cpp:432-434) — the status line stays untouched.
   }
 
   private refreshShipTargetMarker(): void {

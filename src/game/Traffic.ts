@@ -318,10 +318,9 @@ export function isCarriableHull(model: Ship): boolean {
 // fighters phrase for a hull that can be carried, else the fleet's names
 // phrase — SetGivenName(phrase->Get()). A fleet that states neither leaves
 // the given name empty and the display falls back to the model name
-// (Engine.cpp:126-131); the same fallback covers our reduction of the
-// reference's whole-tree registry (src/data/PhraseData.ts header): a key the
-// loaded phrase files do not define renders the hull name here, where the
-// reference would have found the phrase in a file we did not load.
+// (Engine.cpp:126-131); the same fallback covers a phrase that renders empty
+// (the registry loads the whole tree — src/data/PhraseData.ts header — but a
+// name phrase can still draw "" from its weighted choices).
 export function trafficGivenName(
   def: FleetDefinition,
   model: Ship,

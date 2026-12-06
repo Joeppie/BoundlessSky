@@ -16,9 +16,9 @@
 // The registry the phrases resolve against is the reference's
 // GameData::Phrases() — a whole-tree map whose Get() creates an empty
 // phrase for an unknown name, so a sub-phrase reference never misses (it
-// renders empty). src/data/PhraseData.ts loads the measured subset of files
-// this build's surfaces reference; see its header for the reduction and the
-// fallback each consumption point documents.
+// renders empty). src/data/PhraseData.ts loads every phrase file the data
+// tree carries; see its header for the semantics and the fallback each
+// consumption point documents.
 
 import type { DataNode } from '../data/DataNode.ts';
 

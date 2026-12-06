@@ -725,10 +725,10 @@ export class ShipyardScreen {
     const ship = this.current();
     // A blank name draws the reference's default: the "civilian" phrase
     // (ShipyardPanel.cpp:487-491 — GameData::Phrases().Get("civilian")->Get(),
-    // drawn at purchase). Our registry is a measured subset of the
-    // reference's whole-tree one (src/data/PhraseData.ts header), so a name
-    // it does not define falls back to the model name — the pre-phrase
-    // behavior this screen had before the phrase loader.
+    // drawn at purchase). The registry loads the whole tree
+    // (src/data/PhraseData.ts header); a name it does not define — or a
+    // "civilian" that renders empty — falls back to the model name, the
+    // pre-phrase behavior this screen had before the phrase loader.
     const givenName = this.nameInputValue.trim() || this.defaultShipName(ship);
     const licCost = this.shipLicenseCost(ship);
     // A failure re-arms the panel: the one-shot guard exists for navigation,
