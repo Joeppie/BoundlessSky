@@ -4,14 +4,15 @@
 // SetGivenName(phrase->Get())), a carried fighter (its category is a "bay
 // type", Ship.cpp:1166) drawing the fighters phrase when the fleet states
 // one. Walked headless against the real fleet files and the real name
-// phrases (the Cargo.test.ts pattern).
+// phrases (the Cargo.test.ts pattern). The arrival-rate pins at the foot
+// walk the real map systems.txt through the parser and the traffic tick.
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 import { LoadedPhraseRegistry, parsePhraseFile } from '../data/PhraseData.ts';
-import { Ship, parseShips } from './Ship.ts';
+import { Ship, inheritFromBase, parseShip, parseShips } from './Ship.ts';
 import { parseOutfits, type Outfit } from './Outfit.ts';
 import type { InstalledOutfit } from './ShipInfo.ts';
 import {
@@ -23,7 +24,7 @@ import {
   type TrafficShip,
   type TrafficStepContext,
 } from './Traffic.ts';
-import type { FleetEvent } from './System.ts';
+import { parseSystem, type FleetEvent } from './System.ts';
 
 const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
 const NAMES_FILE = 'endless-sky/data/human/names.txt';
@@ -176,7 +177,6 @@ phrase "test names"
       outfitCatalog: new Map(),
       links: [],
       minFleetPeriod: 600,
-      elapsed: 0,
       seeded: false,
       politics: null,
       governments: null,
@@ -300,5 +300,246 @@ describe('the jump capability reads the live aggregate', () => {
     // A hull with no drive anywhere reads 0 (the control).
     const plain = assembleTrafficShip(hull('Plain', 'Transport'), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
     expect(plain.jumps).toBe(0);
+  });
+});
+
+// --- the arrival rate (the diagnosed bug: the roll bucketed to once per
+// simulated second made the sky 60× too sparse — Rutilicus merchants arrived
+// ≈ once per 10 minutes instead of ≈ once per 10 seconds). The reference
+// rolls every event EVERY step — 60 rolls per simulated second (Engine::
+// SpawnFleets rides the step loop, Engine.cpp:1871; the roll at :2057-2058) —
+// and the frame loop is a fixed-step accumulator at 60 steps/sec (the
+// flight view's advanceOneStep), so stepTraffic rolls once per call. ---
+
+// A seeded generator (an LCG — the JobBoard.test.ts pattern) for the
+// distribution checks: the sample sequence is deterministic, so the test
+// never flakes.
+function seededRand(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+describe('the arrival roll runs every step (Engine.cpp:1871/:2057-2058)', () => {
+  // One fleet event, period 600, one hull per variant, a jump-capable model
+  // and one linked system: every fired roll yields exactly one ship.
+  function arrivalTick(period: number): { tick: TrafficFleetTick; ships: TrafficShip[] } {
+    const def: FleetDefinition = {
+      name: 'Rate Test',
+      government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality: [],
+      namesPhrase: '',
+      fighterNames: '',
+      fighterPersonality: null,
+    };
+    const model = new Ship();
+    model.name = 'Shuttle';
+    model.attributes = { hyperdrive: 1 };
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Rate Test', period }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [{ name: 'There', dx: 1, dy: 0, government: '' }],
+      minFleetPeriod: 600,
+      // The entry seeding already ran — these pins measure the arrival roll.
+      seeded: true,
+      politics: null,
+      governments: null,
+      systemGovernment: 'Republic',
+      phrases: null,
+      raidFleets: [],
+      playerAttraction: () => 0,
+    };
+    return { tick, ships: [] };
+  }
+  const ctx = (rand: () => number): TrafficStepContext => ({
+    planets: [],
+    minables: [],
+    center: { x: 0, y: 0 },
+    exitRadius: 3000,
+    tick: null, // set by the caller
+    visuals: [],
+    rand,
+  });
+
+  it('rolls once per stepTraffic call: 60 calls = one simulated second', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    // rand() = 0: floor(0 · 600) === 0 fires every roll — the reference's
+    // expectation at the fixed rate is 60 steps × 1/600, all firing = 60
+    // arrivals. The bucketed per-second roll gave exactly 1 (one bucket per
+    // simulated second) — this is the pin that would have caught it.
+    for (let i = 0; i < 60; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(60);
+  });
+
+  it('the seeded outcome at the reference rate: ≈ 60·N/period spawns', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(seededRand(1234));
+    stepCtx.tick = tick;
+    // 3600 steps = one simulated minute at 60 steps/sec: the reference
+    // expects 3600/600 = 6 arrivals (Poisson-ish, σ ≈ 2.4). The bucketed
+    // rate gave 60 rolls total → ≈ 0.1. Pin the seeded outcome and a sane
+    // band around the expectation.
+    for (let i = 0; i < 3600; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(7); // the seeded outcome at this pin
+    expect(ships.length).toBeGreaterThanOrEqual(2);
+    expect(ships.length).toBeLessThanOrEqual(14);
+  });
+});
+
+describe('Rutilicus: the real map data at the fixed rate', () => {
+  const SYSTEMS_FILE = 'endless-sky/data/map systems.txt';
+  const SHIPS_FILE = 'endless-sky/data/human/ships.txt';
+
+  function rutilicus() {
+    const root = parseData(readFileSync(SYSTEMS_FILE, 'utf8'));
+    const node = root.children.find(
+      n => n.tokenOr(0) === 'system' && n.tokenOr(1) === 'Rutilicus',
+    );
+    if (!node) throw new Error('system "Rutilicus" not found in map systems.txt');
+    return parseSystem(node);
+  }
+
+  function humanCatalogs() {
+    // The same two passes the production catalog runs (loadShipCatalog,
+    // FleetData.ts:250-277): plain `ship "Name"` nodes first, then variant
+    // nodes (`ship "Base" "Variant name"`, human/variants.txt), which inherit
+    // everything they do not state from their base — the merchant fleets'
+    // variants ("Star Barge (Armed)", "Clipper (Heavy)", ...) live there.
+    const ships = parseShips(parseData(readFileSync(SHIPS_FILE, 'utf8')));
+    const catalog = new Map<string, Ship>();
+    for (const s of ships) if (s.isValid) catalog.set(s.name, s);
+    const variantRoot = parseData(readFileSync('endless-sky/data/human/variants.txt', 'utf8'));
+    for (const node of variantRoot.children) {
+      if (node.tokenOr(0) !== 'ship' || node.getSize() < 3) continue;
+      const base = catalog.get(node.tokenOr(1));
+      const ship = parseShip(node);
+      if (!ship.isValid) continue;
+      ship.name = node.tokenOr(2) || ship.name;
+      if (base) inheritFromBase(ship, base);
+      catalog.set(ship.name, ship);
+    }
+    const outfitCatalog = new Map<string, Outfit>();
+    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+        if (!outfitCatalog.has(o.name)) outfitCatalog.set(o.name, o);
+    }
+    return { catalog, outfitCatalog };
+  }
+
+  it('carries its four fleet events, the names resolving against human/fleets.txt', () => {
+    const system = rutilicus();
+    expect(system.government).toBe('Republic');
+    // The measured map data: the four events in file order (the diagnosis
+    // listed three — the data also carries "Human Miners" 3000).
+    expect(system.fleetEvents).toEqual([
+      { name: 'Small Southern Merchants', period: 600 },
+      { name: 'Large Southern Merchants', period: 2000 },
+      { name: 'Small Militia', period: 6000 },
+      { name: 'Human Miners', period: 3000 },
+    ]);
+    // Every event's name resolves against the real fleet definitions, and
+    // every variant hull resolves against the real ship catalog — the rate
+    // run below spawns real ships, not filtered-out ghosts.
+    const fleetRoot = parseData(readFileSync(FLEETS_FILE, 'utf8'));
+    const { catalog } = humanCatalogs();
+    for (const event of system.fleetEvents) {
+      const node = fleetRoot.children.find(
+        n => n.tokenOr(0) === 'fleet' && n.tokenOr(1) === event.name,
+      );
+      expect(node, `fleet "${event.name}" in human/fleets.txt`).toBeDefined();
+      const def = parseFleetNode(node!);
+      expect(def.government).not.toBe('');
+      for (const variant of def.variants)
+        for (const ship of variant.ships)
+          expect(catalog.has(ship.name), `hull "${ship.name}" in human/ships.txt`).toBe(true);
+    }
+  });
+
+  it('one simulated minute of the tick: merchant arrivals fire at the reference rate', () => {
+    const system = rutilicus();
+    const { catalog, outfitCatalog } = humanCatalogs();
+    const fleetRoot = parseData(readFileSync(FLEETS_FILE, 'utf8'));
+    const defs = new Map<string, FleetDefinition>();
+    for (const event of system.fleetEvents) {
+      const node = fleetRoot.children.find(
+        n => n.tokenOr(0) === 'fleet' && n.tokenOr(1) === event.name,
+      )!;
+      defs.set(event.name, parseFleetNode(node));
+    }
+    // The map data carries no planet governments/services (those live in the
+    // planet files): one synthetic inhabited planet gives the takeoff option
+    // the reference's entry choice reads beside the linked systems.
+    const planets = [{
+      name: 'New Boston', x: 513.86, y: 0, radius: 50,
+      inhabited: true, government: 'Republic',
+    }];
+    const links = system.links.map(name => ({ name, dx: 1, dy: 0, government: '' }));
+    const tickOf = (events: FleetEvent[]): TrafficFleetTick => ({
+      events,
+      defs,
+      catalog,
+      outfitCatalog,
+      links,
+      minFleetPeriod: Math.min(...events.map(e => e.period)),
+      seeded: true,
+      politics: null,
+      governments: null,
+      systemGovernment: 'Republic',
+      phrases: null,
+      raidFleets: [],
+      playerAttraction: () => 0,
+    });
+
+    // The merchant-class arrivals alone (the two Southern Merchants fleets):
+    // the reference rate expects 3600 × (1/600 + 1/2000) ≈ 7.8 triggers in
+    // one simulated minute; the bucketed rate gave ≈ 0.13. The ship count
+    // runs above the trigger count — the weighted variants carry 1-4 hulls
+    // (Small ≈ 1.2 ships/trigger, Large ≈ 2.25). The buggy sky was "a ship
+    // or two after a jump, then nothing" — this is the fix's shape.
+    const merchants = system.fleetEvents.filter(
+      e => e.name === 'Small Southern Merchants' || e.name === 'Large Southern Merchants',
+    );
+    const merchantShips: TrafficShip[] = [];
+    const merchantCtx: TrafficStepContext = {
+      planets,
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick: tickOf(merchants),
+      visuals: [],
+      rand: seededRand(77),
+    };
+    for (let i = 0; i < 3600; i += 1) stepTraffic(merchantShips, merchantCtx);
+    expect(merchantShips.length).toBe(6); // the seeded outcome at this pin
+    expect(merchantShips.length).toBeGreaterThan(0);
+    expect(merchantShips.length).toBeGreaterThanOrEqual(3);
+    expect(merchantShips.length).toBeLessThanOrEqual(20);
+
+    // The whole system's tick at once: all four events together — the
+    // reference rate expects ≈ 9.6 triggers ≈ 13 ships in one simulated
+    // minute (the weighted variants carry 1-4 hulls; Human Miners flies
+    // for the same "Merchant" government as the two merchant fleets).
+    const allShips: TrafficShip[] = [];
+    const allCtx: TrafficStepContext = {
+      planets,
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick: tickOf(system.fleetEvents),
+      visuals: [],
+      rand: seededRand(99),
+    };
+    for (let i = 0; i < 3600; i += 1) stepTraffic(allShips, allCtx);
+    expect(allShips.length).toBe(23); // the seeded outcome at this pin
+    expect(allShips.length).toBeGreaterThan(0);
+    expect(allShips.length).toBeGreaterThanOrEqual(5);
+    expect(allShips.length).toBeLessThanOrEqual(30);
   });
 });

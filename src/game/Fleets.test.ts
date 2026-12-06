@@ -7,6 +7,7 @@ import {
   canJump,
   chooseRoam,
   enterIntent,
+  fleetStrengthCap,
   isDerelict,
   isLingering,
   isSurveillance,
@@ -30,6 +31,7 @@ import {
 } from './Fleets';
 import { Ship } from './Ship';
 import type { Outfit } from './Outfit';
+import type { FleetEvent } from './System';
 import { parseShips } from './Ship';
 import { parseOutfits } from './Outfit';
 import { parseData } from '../data/DataParser';
@@ -293,7 +295,11 @@ describe('rollSeededFleets', () => {
 });
 
 describe('rollArrivalFleets', () => {
-  it('rolls each event once per second by its period', () => {
+  it('rolls each event by its period on every call (the reference rolls every step)', () => {
+    // The math per call is 1/period; the reference's caller (Engine::
+    // SpawnFleets, Engine.cpp:1871) runs it every step — 60 calls per
+    // simulated second. The per-step cadence is pinned in Traffic.test.ts
+    // ("the arrival roll runs every step").
     const defs = new Map([['x', def()]]);
     const catalog = new Map([['Shuttle', ship('Shuttle')]]);
     const noOutfits = new Map<string, Outfit>();
@@ -302,6 +308,161 @@ describe('rollArrivalFleets', () => {
     expect(always).toHaveLength(1);
     const rarely = rollArrivalFleets([{ name: 'x', period: 1000 }], defs, catalog, noOutfits, world(), () => 0.99);
     expect(rarely).toHaveLength(0);
+  });
+});
+
+// --- the anti-mobbing spawn cap (Engine.cpp:2062-2068 reads the strength
+// sums AI::UpdateStrengths maintains, AI.cpp:5195-5227). ---
+
+describe('the spawn cap (Engine.cpp:2062-2068, AI.cpp:5195-5227)', () => {
+  const gov = (name: string, attitudes: Record<string, number> = {}, playerReputation = 0): GovernmentInfo => ({
+    name,
+    displayName: name,
+    initialPlayerReputation: playerReputation,
+    defaultAttitude: 0,
+    attitudeToward: new Map(Object.entries(attitudes)),
+    raidFleets: [],
+  });
+  // Republic and Pirate are enemies; everyone else is neutral to everyone.
+  const warring = new Politics(new Map([
+    ['Republic', gov('Republic', { Pirate: -1 })],
+    ['Pirate', gov('Pirate', { Republic: -1 })],
+  ]));
+  const inSystem = (government: string, cost: number, disabled = false) =>
+    ({ government, cost, disabled });
+
+  it('sums the able ships per government — the disabled out, the player in', () => {
+    // The player (Escort) is Republic's enemy (reputation < 0); Republic and
+    // Pirate are enemies too, but the only Pirate ship is disabled.
+    const playerHostile = new Politics(new Map([
+      ['Republic', gov('Republic', { Pirate: -1 }, -1)],
+    ]));
+    const cap = fleetStrengthCap(
+      [inSystem('Republic', 100), inSystem('Republic', 50), inSystem('Pirate', 40, true)],
+      new Map([['Escort', 30]]),
+      playerHostile,
+    );
+    // The strengths: Republic 150, Escort 30 — the disabled Pirate ship adds
+    // nothing (AI.cpp:5203-5204), so Pirate is not a government present at
+    // all. Republic's in-system enemy is the player: 30.
+    expect(cap!.enemy.get('Republic')).toBe(30);
+    // "The enemy of my enemy is my friend" (AI.cpp:5219-5224): Republic
+    // fights the player, so Republic itself counts among its own allies.
+    expect(cap!.ally.get('Republic')).toBe(150);
+    // Round-trip: Republic (150) is the player government's in-system
+    // enemy; Escort itself counts among its own allies — it fights Republic,
+    // the enemy it is weighed against (AI.cpp:5219-5224 — the allies of the
+    // enemy, each counted once).
+    expect(cap!.enemy.get('Escort')).toBe(150);
+    expect(cap!.ally.get('Escort')).toBe(30);
+  });
+
+  it('the player\'s fleet strength can flip the cap on its own', () => {
+    // The player is Republic's enemy; Republic holds 2000 in-system and the
+    // player 500. Republic's only in-system enemy is the player (500), and
+    // Republic itself is its ally (2000 > 2·500) — a Republic fleet does not
+    // enter. Without the player's ships there is no enemy at all, and the
+    // guard's `if(enemyStrength && ...)` stays off (Engine.cpp:2065).
+    const hostile = new Politics(new Map([
+      ['Republic', gov('Republic', {}, -1)],
+    ]));
+    const cap = fleetStrengthCap(
+      [inSystem('Republic', 2000)],
+      new Map([['Escort', 500]]),
+      hostile,
+    );
+    expect(cap!.enemy.get('Republic')).toBe(500);
+    expect(cap!.ally.get('Republic')).toBe(2000);
+    const capNoPlayer = fleetStrengthCap([inSystem('Republic', 2000)], null, hostile);
+    expect(capNoPlayer!.enemy.get('Republic')).toBe(0);
+  });
+
+  it('a fleet does not enter while its allies in-system far outnumber its enemies', () => {
+    const defs = new Map([
+      ['republic fleet', def({ name: 'republic fleet', government: 'Republic' })],
+      ['pirate fleet', def({ name: 'pirate fleet', government: 'Pirate' })],
+    ]);
+    const catalog = new Map([['Shuttle', ship('Shuttle')]]);
+    const noOutfits = new Map<string, Outfit>();
+    const events: FleetEvent[] = [
+      { name: 'republic fleet', period: 1 },
+      { name: 'pirate fleet', period: 1 },
+    ];
+    // Republic strong (1000) against a weak Pirate (100): a Republic fleet's
+    // allies (Republic itself, 1000 — it fights the Pirate) far outnumber
+    // its enemies (the Pirate, 100) — the Republic arrival is skipped; the
+    // Pirate one enters (its ally total, 100, does not outnumber its
+    // enemies, 1000).
+    const cap = fleetStrengthCap(
+      [inSystem('Republic', 1000), inSystem('Pirate', 100)],
+      null,
+      warring,
+    );
+    const capped = rollArrivalFleets(events, defs, catalog, noOutfits, world(), () => 0.0, cap);
+    expect(capped.map((i) => i.def.name)).toEqual(['pirate fleet']);
+    // Without the cap (no politics — or no guard), both enter.
+    const open = rollArrivalFleets(events, defs, catalog, noOutfits, world(), () => 0.0, null);
+    expect(open).toHaveLength(2);
+  });
+
+  it('a government with no enemies in-system is never capped', () => {
+    // Neutral holds ships against the warring governments but is hostile to
+    // neither: its fleets always enter (enemy strength 0 — the guard's
+    // `if(enemyStrength && ...)`).
+    const gobs = new Politics(new Map([
+      ['Republic', gov('Republic', { Pirate: -1 })],
+      ['Pirate', gov('Pirate', { Republic: -1 })],
+      ['Neutral', gov('Neutral')],
+    ]));
+    const cap = fleetStrengthCap(
+      [inSystem('Neutral', 10), inSystem('Pirate', 1)],
+      null,
+      gobs,
+    );
+    expect(cap!.enemy.get('Neutral')).toBe(0);
+    const defs = new Map([['neutral fleet', def({ name: 'neutral fleet', government: 'Neutral' })]]);
+    const intents = rollArrivalFleets(
+      [{ name: 'neutral fleet', period: 1 }], defs,
+      new Map([['Shuttle', ship('Shuttle')]]), new Map(), world(), () => 0.0, cap,
+    );
+    expect(intents).toHaveLength(1);
+  });
+});
+
+// --- the map-wide fleet events: the measured shape of the reference's
+// "map systems.txt" (the diagnosis behind the arrival-rate fix). ---
+
+describe('the map-wide fleet events (map systems.txt)', () => {
+  it('3213 fleet assignment lines across 591 systems, periods 100-90000', () => {
+    const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
+    let lines = 0;
+    const systems = new Set<string>();
+    let totalSystems = 0;
+    let min = Number.POSITIVE_INFINITY;
+    let max = 0;
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'system') continue;
+      totalSystems += 1;
+      for (const child of node.children) {
+        if (child.tokenOr(0) !== 'fleet') continue;
+        // The parser accepts quoted and unquoted names alike (`fleet "Small
+        // Arach" 700`, `fleet Heliarch 450`); every line in the file carries
+        // a numeric period (measured 2026-12-06: 0 non-numeric).
+        const period = Number(child.tokenOr(2));
+        expect(Number.isFinite(period)).toBe(true);
+        lines += 1;
+        systems.add(node.tokenOr(1));
+        if (period < min) min = period;
+        if (period > max) max = period;
+      }
+    }
+    expect(lines).toBe(3213);
+    // 591 systems carry at least one fleet line; the file holds 685 systems
+    // in all (the diagnosis's "685 systems" is the file's total).
+    expect(systems.size).toBe(591);
+    expect(totalSystems).toBe(685);
+    expect(min).toBe(100);
+    expect(max).toBe(90000);
   });
 });
 

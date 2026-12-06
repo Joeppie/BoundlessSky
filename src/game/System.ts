@@ -75,13 +75,15 @@ export interface SystemAsteroid {
 }
 
 // One fleet-arrival event the system carries (the `fleet "<name>" <period>`
-// lines of map systems.txt): the reference rolls every event once per second
-// by its period (Engine::SpawnFleets) and places five seconds' worth on system
-// entry (Engine::Set).
+// lines of map systems.txt): the reference rolls every event EVERY step by
+// its period — 60 rolls per simulated second (Engine::SpawnFleets, Engine.cpp:
+// 1871/:2057-2058) — and places five seconds' worth on system entry
+// (Engine::Set).
 export interface FleetEvent {
   // The fleet definition's name (resolved against the fleet data files).
   name: string;
-  // The arrival period in seconds.
+  // The arrival period — the reference's period counts steps (one roll per
+  // step, so a period of 600 is ≈ one arrival per 10 seconds).
   period: number;
 }
 

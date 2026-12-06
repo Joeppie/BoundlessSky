@@ -2161,11 +2161,33 @@ export class FlightScreen {
         outfitCatalog,
         links,
         minFleetPeriod: periods.length > 0 ? Math.min(...periods) : 600,
-        elapsed: 0,
         seeded: false,
         politics,
         governments,
         systemGovernment: system.government,
+        // The player's fleet strength for the traffic spawn cap (the
+        // reference counts the player's non-parked, in-system ships among
+        // the strength sums — Engine.cpp:273-277, AI.cpp:5195-5205): every
+        // owned ship flies for the player's government in this system, and
+        // its strength is Ship::Cost() — the chassis plus the LIVE outfit
+        // list's cost (Ship.cpp:1612-1615; Outfit::Add's cost arm sums the
+        // installed outfits, Outfit.cpp:687-692). No parked state is
+        // modeled (docs/LIMITS.md), so every owned ship counts.
+        playerStrength: () => {
+          const strength = new Map<string, number>();
+          if (this.player.ships.length === 0) return strength;
+          let total = 0;
+          for (const owned of this.player.ships) {
+            let cost = owned.model.cost;
+            for (const entry of owned.outfits) {
+              const outfit = outfitCatalog.get(entry.name);
+              if (outfit) cost += outfit.cost * entry.count;
+            }
+            total += cost;
+          }
+          strength.set(PLAYER_GOVERNMENT, total);
+          return strength;
+        },
         phrases,
         raidFleets: raidFleetsFor(system.raidFleets, governments, system.government),
         // The player's fleet attraction to raiding parties: the cargo-space
@@ -2639,8 +2661,9 @@ export class FlightScreen {
     this.asteroidTargetMarker.setAttribute('r', String(ASTEROID_RADIUS + 4));
   }
 
-  // The traffic group. Ships arrive over time (the fleet rolls seed and
-  // per-second entries), so their sprites are created as they arrive.
+  // The traffic group. Ships arrive over time (the fleet rolls the entry
+  // seeding and the per-step arrival rolls), so their sprites are created as
+  // they arrive.
   private trafficGroup: SVGGElement | null = null;
 
   private buildTraffic(): void {

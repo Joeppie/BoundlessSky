@@ -11,10 +11,14 @@
 //   - On system entry the reference places five seconds' worth of fleets
 //     around a random inhabited planet (Engine.cpp:1552-1580: roll each event
 //     with 60/period, then Fleet::Place) — `rollSeededFleets` here.
-//   - Every second it rolls each event by its period and, when one fires,
-//     FLEET ENTERS the system (Engine::SpawnFleets → Fleet::Enter): either it
-//     hyperspaces in from a linked neighbor system, or its ships take off from
-//     an inhabited planet — `rollArrivalFleets` + `chooseEntry` here.
+//   - Every step it rolls each event by its period — 60 rolls per simulated
+//     second: Engine::SpawnFleets runs inside the step loop (Engine.cpp:1871,
+//     the roll at :2057-2058) — and when one fires, FLEET ENTERS the system
+//     (Fleet::Enter): either it hyperspaces in from a linked neighbor system,
+//     or its ships take off from an inhabited planet — `rollArrivalFleets` +
+//     `enterIntent` here. A fleet does not enter while its allies in-system
+//     already far outnumber its enemies (the anti-mobbing cap, Engine.cpp:
+//     2062-2068 — `fleetStrengthCap` here).
 //   - A ship with nowhere to be picks its next move (AI.cpp:2102-2186): a
 //     linked system — weighted toward the direction it faces (11 + 10·dot) —
 //     or a planet it can land on (weight 1 + 40/jumps, so a nearly empty tank
@@ -30,9 +34,14 @@
 //     systems friendly to the fleet's government).
 //   - No jump fuel is modeled: every ship with a drive behaves as if it had
 //     one jump in the tank, and landing refuels it (the reference tracks fuel).
-//   - Raiding parties are absent: their attraction reads the player's
-//     reputations (PlayerInfo::RaidFleetAttraction), and this milestone has
-//     neither combat nor reputation.
+//   - Raiding parties enter on system entry (Engine.cpp:1582-1595, ported in
+//     src/game/Traffic.ts's seeding pass): each raid fleet rolls ten times at
+//     its attraction, which reads the player's fleet attraction and the
+//     hostility question (PlayerInfo::RaidFleetAttraction, PlayerInfo.cpp:
+//     1558-1591). Reductions that stand: the weapon-strength deterrence the
+//     reference subtracts is not modeled, and the system-fleet strength
+//     adjustment and the [0,1] clamp are absent — raid rates run high
+//     (docs/LIMITS.md).
 //   - Formations and cargo are not read (no formation flying, no cargo —
 //     docs/LIMITS.md); ship given names are (src/game/Traffic.ts —
 //     trafficGivenName, Fleet.cpp:526-528).
@@ -393,9 +402,76 @@ export function raidAttraction(
   return 0.005 * (playerAttraction - raid.minAttraction);
 }
 
-// One second of the reference's per-second roll (Engine::SpawnFleets): each
-// event fires when Random::Int(period) === 0. The ally/enemy strength cap
-// (Engine.cpp:2067) is absent — with no combat there is no enemy strength.
+// The in-system strength sums the spawn cap reads (AI::UpdateStrengths,
+// AI.cpp:5195-5227), per government present in the system: `enemy` — the
+// strength (the ships' cost sum, Ship.cpp:1627-1630) of the in-system
+// governments that are its enemies; `ally` — the strength of the in-system
+// governments that are enemies of its enemies ("the enemy of my enemy is my
+// friend", AI.cpp:5219-5224).
+export interface FleetStrengthCap {
+  enemy: Map<string, number>;
+  ally: Map<string, number>;
+}
+
+// The spawn cap's maps (Engine.cpp:2062-2068 reads them): the per-government
+// cost sums of the system's able ships (AI.cpp:5198-5205 — disabled ships do
+// not count; the reference also skips overheated/ionized/energy-hungry ships,
+// AI.cpp:5203-5204, and this build models no heat for traffic ships —
+// TrafficCombat.ts), plus the player's fleet (the reference counts the
+// player's non-parked, in-system ships among them — Engine.cpp:273-277),
+// then the enemy/ally sums over the governments present (AI.cpp:5208-5227).
+// Null without politics — no hostility question, no cap.
+export function fleetStrengthCap(
+  ships: { government: string; cost: number; disabled: boolean }[],
+  playerStrength: Map<string, number> | null,
+  politics: Politics | null,
+): FleetStrengthCap | null {
+  if (!politics) return null;
+  const strengths = new Map<string, number>();
+  const add = (government: string, cost: number): void => {
+    if (!government) return;
+    strengths.set(government, (strengths.get(government) ?? 0) + cost);
+  };
+  for (const ship of ships) {
+    if (ship.disabled) continue;
+    add(ship.government, ship.cost);
+  }
+  if (playerStrength)
+    for (const [government, cost] of playerStrength) add(government, cost);
+
+  const enemy = new Map<string, number>();
+  const ally = new Map<string, number>();
+  for (const [government] of strengths) {
+    let enemyTotal = 0;
+    let allyTotal = 0;
+    const allies = new Set<string>();
+    for (const [other, otherStrength] of strengths) {
+      if (!politics.isEnemy(other, government)) continue;
+      // "Know your enemies." (AI.cpp:5217)
+      enemyTotal += otherStrength;
+      // "The enemy of my enemy is my friend." (AI.cpp:5219-5224) — each ally
+      // counted once, however many enemies it holds.
+      for (const [allyGov, allyStrength] of strengths) {
+        if (allies.has(allyGov)) continue;
+        if (politics.isEnemy(allyGov, other)) {
+          allyTotal += allyStrength;
+          allies.add(allyGov);
+        }
+      }
+    }
+    enemy.set(government, enemyTotal);
+    ally.set(government, allyTotal);
+  }
+  return { enemy, ally };
+}
+
+// The reference's arrival roll (Engine::SpawnFleets, Engine.cpp:2057-2058):
+// each event fires when Random::Int(period) === 0. The reference runs this
+// EVERY step — 60 rolls per simulated second (SpawnFleets rides the step
+// loop, Engine.cpp:1871) — so the caller rolls it once per engine step.
+// `cap` is the in-system strength guard (Engine.cpp:2062-2068): a fleet does
+// not enter while its government has enemies in-system and its allies
+// already far outnumber them.
 export function rollArrivalFleets(
   events: FleetEvent[],
   defs: Map<string, FleetDefinition>,
@@ -403,10 +479,20 @@ export function rollArrivalFleets(
   outfitCatalog: Map<string, Outfit>,
   world: FleetWorld,
   rand: () => number,
+  cap?: FleetStrengthCap | null,
 ): FleetSpawnIntent[] {
   const intents: FleetSpawnIntent[] = [];
   for (const event of events) {
     if (Math.floor(rand() * event.period) !== 0) continue;
+    // The anti-mobbing cap (Engine.cpp:2062-2068): skip the fleet while its
+    // government has enemies in-system and its allies already far outnumber
+    // them. The reference refuses a governmentless fleet here too (:2060-
+    // 2061); enterIntent refuses it the same way.
+    if (cap) {
+      const gov = defs.get(event.name)?.government ?? '';
+      const enemyStrength = gov ? cap.enemy.get(gov) ?? 0 : 0;
+      if (enemyStrength && (gov ? cap.ally.get(gov) ?? 0 : 0) > 2 * enemyStrength) continue;
+    }
     const intent = enterIntent(event, defs, catalog, outfitCatalog, world, rand);
     if (intent) intents.push(intent);
   }

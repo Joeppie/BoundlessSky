@@ -69,6 +69,7 @@ import type { Outfit } from './Outfit';
 import type { FleetDefinition } from '../data/FleetData';
 import {
   chooseRoam,
+  fleetStrengthCap,
   isLingering,
   lingerSeconds,
   placeIntent,
@@ -205,7 +206,7 @@ export interface TrafficVisual {
 
 // The fleet state the traffic tick works against: the system's fleet events,
 // the loaded definitions and catalog, the link directions for the facing-
-// weighted roam choice, and the per-second roll clock.
+// weighted roam choice, and the raiding-party layer.
 export interface TrafficFleetTick {
   events: FleetEvent[];
   defs: Map<string, FleetDefinition>;
@@ -216,8 +217,6 @@ export interface TrafficFleetTick {
   outfitCatalog: Map<string, Outfit>;
   links: FleetLinkDir[];
   minFleetPeriod: number;
-  // Seconds accumulated toward the next per-second roll.
-  elapsed: number;
   // True once the system-entry seeding has run.
   seeded: boolean;
   // The politics layer and the governments, for the raiding parties and the
@@ -225,6 +224,11 @@ export interface TrafficFleetTick {
   politics: Politics | null;
   governments: Map<string, GovernmentInfo> | null;
   systemGovernment: string;
+  // The player's fleet strength per government, for the arrival roll's
+  // anti-mobbing cap (the reference counts the player's non-parked, in-system
+  // ships among the strength sums — Engine.cpp:273-277, AI.cpp:5195-5205).
+  // Absent headless — then the player's ships do not count toward it.
+  playerStrength?: () => Map<string, number>;
   // The phrase registry the traffic ships' given names draw from
   // (Fleet.cpp:526-528). Null until it loads — then ships spawn with the
   // hull name as their given name (the reference's empty-given-name display
@@ -699,16 +703,20 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
         }
       }
     }
-    // The per-second arrival roll (Engine::SpawnFleets).
-    tick.elapsed += STEP_SECONDS;
-    while (tick.elapsed >= 1) {
-      tick.elapsed -= 1;
-      for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, tick.outfitCatalog, world, rand)) {
-        for (const hull of intent.hulls) {
-          for (let c = 0; c < hull.count; c += 1) {
-            const ship = instantiate(intent, ctx, hull.name);
-            if (ship) ships.push(ship);
-          }
+    // The arrival roll (Engine::SpawnFleets): the reference rolls every
+    // event EVERY step — 60 rolls per simulated second (SpawnFleets rides
+    // the step loop, Engine.cpp:1871; the roll at :2057-2058) — so this
+    // rolls once per stepTraffic call (one call = one engine step). The
+    // anti-mobbing cap reads the in-system strengths (AI::UpdateStrengths,
+    // AI.cpp:5195-5227); the reference rebuilds them in AI::Step before
+    // SpawnFleets runs (Engine.cpp:1759/:1871), so they are computed from
+    // the ships this step starts with.
+    const cap = fleetStrengthCap(ships, tick.playerStrength?.() ?? null, tick.politics);
+    for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, tick.outfitCatalog, world, rand, cap)) {
+      for (const hull of intent.hulls) {
+        for (let c = 0; c < hull.count; c += 1) {
+          const ship = instantiate(intent, ctx, hull.name);
+          if (ship) ships.push(ship);
         }
       }
     }
