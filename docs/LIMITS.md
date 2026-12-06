@@ -306,6 +306,18 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
 - **`<capacity>` in blocked messages stays unresolved** — the substitution
   needs the cargo/bunks model (BlockedMessage, Mission.cpp:1186-1236);
   `<conditions>` ("meet"/"do not meet") is filled faithfully.
+- **The mission panel is a list, not the map** — the reference's MissionPanel
+  draws the lists over the star map with destination rings and pointers
+  (DrawMissionSystem); this app's `MissionScreen` carries the destination as a
+  text route line. The reference's "Missions available here:" jobs list has
+  nothing to show (no job-board missions are modeled) and is omitted; the
+  planet-menu button is always shown (the reference gates its "Job Board"
+  button on the planet's job-board service, which is not modeled) and is
+  labeled "Missions" (the map panel's label for the same panel) on the
+  reference's job-board key, `j`. Abort is the reference's: `A` behind the
+  confirm dialog, `--active ++aborted ++failed`, the on-abort action with the
+  on-fail fallback (Mission.cpp:1284-1310). The reference's lowercase `a`
+  accepts an available job — with no job list it does nothing here.
 - **Save/load** — accepted missions are stored by name and re-resolved from
   the pool; resolved deadlines are stored as day/month/year triples and come
   back with the mission. A mission the data no longer defines drops (its

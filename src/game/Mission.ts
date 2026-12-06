@@ -90,6 +90,7 @@ export class Mission {
   onAccept: GameAction;
   onComplete: GameAction;
   onDecline: GameAction | null = null;
+  onAbort: GameAction | null = null;
   onFail: GameAction | null = null;
   // The deadline: a fixed date (`deadline <day> <month> <year>`, resolved at
   // parse) or a relative one (`deadline [base] [multiplier]`, resolved when
@@ -191,6 +192,14 @@ export class Mission {
       return true;
     }
     return false;
+  }
+
+  // Whether the mission's completion conditions are satisfied right now —
+  // the reference's IsSatisfied (Mission.cpp:1105-1149) minus the waypoints,
+  // stopovers, NPC objectives, timers and action feasibility this model does
+  // not have. The mission panel dims the entries this returns false for.
+  isSatisfiedNow(player: { conditions: ConditionsStore }): boolean {
+    return this.toComplete.test();
   }
 
   // Whether the mission may be offered right now at the player's planet —
@@ -299,6 +308,8 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.onAccept = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'decline') {
       mission.onDecline = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'abort') {
+      mission.onAbort = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'fail') {
       mission.onFail = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'complete') {

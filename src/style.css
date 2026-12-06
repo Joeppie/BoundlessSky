@@ -874,6 +874,203 @@ button { font-family: inherit; }
   margin: 0;
 }
 
+/* The confirm form's button row (cancel + ok). */
+.dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.dialog-buttons .dialog-ok,
+.dialog-buttons .dialog-cancel {
+  margin: 0;
+}
+
+/* The mission screen (src/ui/MissionScreen.ts) — the reference's MissionPanel
+   list + detail: the accepted-missions list beside the selected mission's
+   details, abort and back behind the footer. */
+.mission-screen {
+  display: grid;
+  place-items: center;
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+}
+
+.mission-inner {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.9rem;
+  width: min(1080px, 100%);
+  height: min(720px, 100%);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.35), 0 20px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05);
+  backdrop-filter: blur(8px);
+  padding: clamp(0.9rem, 2vw, 1.4rem);
+  overflow: hidden;
+}
+
+.mission-kicker {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+}
+
+.mission-title {
+  margin: 0.15rem 0 0;
+  font-size: 1.4rem;
+}
+
+.mission-meta {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.85rem;
+  margin-top: 0.15rem;
+}
+
+.mission-body {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) 1.4fr;
+  gap: 1rem;
+  min-height: 0;
+}
+
+.mission-list-col {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.mission-list-label {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.1em;
+  font-size: 0.85rem;
+  margin-bottom: 0.5rem;
+}
+
+.mission-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.7rem;
+  margin-bottom: 0.35rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mission-entry:hover {
+  border-color: var(--border);
+}
+
+.mission-entry.is-selected {
+  background: rgba(127, 212, 255, 0.12);
+  border-color: var(--accent);
+}
+
+.mission-entry.is-dim {
+  opacity: 0.55;
+}
+
+.mission-entry-deadline {
+  flex: none;
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--warning, #fc6);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0.1rem 0.45rem;
+}
+
+.mission-empty,
+.mission-detail-empty {
+  color: var(--muted-foreground, #9ab);
+  padding: 0.4rem 0.2rem;
+}
+
+.mission-empty-hint {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+.mission-detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0.4rem;
+}
+
+.mission-detail-title {
+  margin: 0 0 0.6rem;
+  font-size: 1.15rem;
+}
+
+.mission-detail-text {
+  line-height: 1.55;
+  margin: 0 0 0.8rem;
+  white-space: pre-line;
+}
+
+.mission-info {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 0.5rem 0;
+  margin-bottom: 0.6rem;
+  font-size: 0.9rem;
+}
+
+.mission-info-line {
+  padding: 0.12rem 0;
+}
+
+.mission-status {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.mission-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.mission-button {
+  padding: 0.55rem 1.3rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(127, 212, 255,0.2), rgba(6, 16, 28,0.85));
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+
+.mission-button.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mission-button--abort {
+  border-color: var(--destructive, #e66);
+  color: inherit;
+}
+
+@media (max-width: 720px) {
+  .mission-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(120px, 2fr) minmax(120px, 3fr);
+  }
+}
+
 .conversation-inner {
   display: grid;
   grid-template-columns: minmax(240px, 0.9fr) 1.15fr;

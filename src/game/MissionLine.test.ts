@@ -454,6 +454,82 @@ describe('Deadlines (Intro [2 Freighter])', () => {
   });
 });
 
+describe('Abort (the mission panel flow)', () => {
+  // The reference's Mission::Do(ABORT) + RemoveMission (Mission.cpp:1284-1310,
+  // 2857): --active, ++aborted, ++failed (the legacy-compat pair), the on-abort
+  // action falling back to the on-fail one, and an already-failed mission is a
+  // no-op. The panel's abort button/key drives this through the app.
+  it('aborts an accepted mission: the condition triple, out of the list, closed for good', () => {
+    const player = freshPilot();
+    player.grantShip(shipModel('Arrow'), 'Testbed');
+    const pool = poolFor(player);
+    const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
+    player.acceptMission(intro);
+
+    player.abortMission(intro);
+    expect(player.conditions.get('Intro [0]: active')).toBe(0);
+    expect(player.conditions.get('Intro [0]: aborted')).toBe(1);
+    expect(player.conditions.get('Intro [0]: failed')).toBe(1);
+    expect(player.acceptedMissions).toEqual([]);
+    expect(intro.failed).toBe(true);
+    // The failed flag and the repeat cap both close it: never offered again.
+    expect(intro.canOfferAt('New Boston', player)).toBe(false);
+  });
+
+  it('runs the on-fail action when the mission carries no on-abort (the reference fallback)', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Abort"
+	source "A"
+	destination "B"
+	on fail
+		log "Failed at the end."
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    player.acceptMission(mission);
+    player.abortMission(mission);
+    expect(player.logbook.some(e => e.paragraphs.join(' ').includes('Failed at the end.'))).toBe(true);
+    expect(player.conditions.get('Test Abort: aborted')).toBe(1);
+  });
+
+  it('an already-failed mission is a no-op abort (Mission.cpp:1284-1285)', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Abort2"
+	source "A"
+	destination "B"
+	to fail
+		has "test: failed"
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const mission = parseMission(node, player.conditions);
+    player.acceptMission(mission);
+    player.conditions.add('test: failed', 1);
+    player.abortMission(mission);
+    // Untouched: the fail happens at the next landing, not through the abort.
+    expect(player.conditions.get('Test Abort2: active')).toBe(1);
+    expect(player.conditions.get('Test Abort2: aborted')).toBe(0);
+    expect(player.acceptedMissions).toHaveLength(1);
+  });
+
+  it('isSatisfiedNow dims the entries the reference would dim', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Dim"
+	source "A"
+	destination "B"
+	to complete
+		never
+`);
+    const node = root.children.find(n => n.tokenOr(0) === 'mission')!;
+    const dim = parseMission(node, player.conditions);
+    expect(dim.isSatisfiedNow(player)).toBe(false);
+    const plain = parseMission(parseData('mission "Test Plain"\nsource "A"\n').children.find(n => n.tokenOr(0) === 'mission')!, player.conditions);
+    expect(plain.isSatisfiedNow(player)).toBe(true);
+  });
+});
+
 describe('Visit dialogs and to-fail (synthetic missions over the real parser)', () => {
   // The intro line has no `to complete` and no reachable visit dialog (its
   // completion is landing-based), so the visit/fail mechanisms are exercised

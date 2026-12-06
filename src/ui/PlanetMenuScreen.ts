@@ -5,11 +5,12 @@
 // Faithful to the reference's PlanetPanel (endless-sky/source/PlanetPanel.cpp +
 // the "planet" interface): landscape image on top, the description in the
 // center, a left column of service buttons and a right column of buttons —
-// Player Info, Shipyard, Outfitter and Depart — with the same visibility rules
-// (Depart active only when the player has a ship; Shipyard/Outfitter shown for
-// the planet's named shops). Tabs, the outfit details and the shipyard remain
-// honest: unimplemented panels (Spaceport, Bank, Trading, Job Board, Hire
-// Crew) are omitted rather than faked.
+// Missions, Player Info, Shipyard, Outfitter and Depart — with the same
+// visibility rules (Depart active only when the player has a ship;
+// Shipyard/Outfitter shown for the planet's named shops). Tabs, the outfit
+// details and the shipyard remain honest: unimplemented panels (Spaceport,
+// Bank, Trading, Hire Crew) are omitted rather than faked; the mission panel
+// opens from the Missions button (the reference's job-board key, j).
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -26,6 +27,7 @@ export interface PlanetMenuScreenOptions {
   onShipyard: (planet: Planet) => void;
   onOutfitter: (planet: Planet) => void;
   onPlayerInfo: () => void;
+  onMissions: () => void;
   onDepart: () => void;
 }
 
@@ -37,6 +39,7 @@ export class PlanetMenuScreen {
   private onShipyard: (planet: Planet) => void;
   private onOutfitter: (planet: Planet) => void;
   private onPlayerInfo: () => void;
+  private onMissions: () => void;
   private onDepart: () => void;
 
   private planet: Planet | null = null;
@@ -49,6 +52,7 @@ export class PlanetMenuScreen {
   private landscapeEl: HTMLImageElement;
   private descriptionEl: HTMLElement;
   private playerInfoButton: HTMLButtonElement;
+  private missionsButton: HTMLButtonElement;
   private shipyardButton: HTMLButtonElement;
   private outfitterButton: HTMLButtonElement;
   private departButton: HTMLButtonElement;
@@ -60,6 +64,7 @@ export class PlanetMenuScreen {
     this.onShipyard = options.onShipyard;
     this.onOutfitter = options.onOutfitter;
     this.onPlayerInfo = options.onPlayerInfo;
+    this.onMissions = options.onMissions;
     this.onDepart = options.onDepart;
 
     this.element = createScreen('planet-menu-screen');
@@ -83,6 +88,18 @@ export class PlanetMenuScreen {
     this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
     this.playerInfoButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.playerInfoButton.addEventListener('click', () => { this.audio.play('normal'); this.onPlayerInfo(); });
+
+    // The mission panel — the reference's planet-panel button is "_Job Board"
+    // (j), visible when the planet has a job-board service; the map panel's
+    // is "M_issions" (i). This build labels it Missions on the planet panel's
+    // job-board key: no job-board service is modeled, and the panel lists the
+    // accepted missions (docs/LIMITS.md).
+    this.missionsButton = document.createElement('button');
+    this.missionsButton.type = 'button';
+    this.missionsButton.className = 'planet-menu-button planet-menu-button--left planet-menu-missions';
+    this.missionsButton.innerHTML = '<span class="menu-key">J</span> Missions';
+    this.missionsButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    this.missionsButton.addEventListener('click', () => { this.audio.play('normal'); this.onMissions(); });
 
     this.shipyardButton = document.createElement('button');
     this.shipyardButton.type = 'button';
@@ -120,6 +137,9 @@ export class PlanetMenuScreen {
 
     const leftCol = document.createElement('div');
     leftCol.className = 'planet-menu-col planet-menu-col--left';
+    // The reference's planet panel stacks the job-board button above Player
+    // Info (interfaces.txt:1651-1665 — the same x, Job Board over Player Info).
+    leftCol.appendChild(this.missionsButton);
     leftCol.appendChild(this.playerInfoButton);
 
     this.descriptionEl = document.createElement('div');
@@ -189,6 +209,7 @@ export class PlanetMenuScreen {
       }
       this.descriptionEl.innerHTML = '';
       this.playerInfoButton.style.display = 'none';
+      this.missionsButton.style.display = 'none';
       this.shipyardButton.style.display = 'none';
       this.outfitterButton.style.display = 'none';
       this.departButton.style.display = 'none';
@@ -240,6 +261,7 @@ export class PlanetMenuScreen {
     // Buttons.
     this.playerInfoButton.style.display = '';
     this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
+    this.missionsButton.style.display = '';
     this.shipyardButton.style.display = planet.shipyards.length > 0 ? '' : 'none';
     this.shipyardButton.disabled = false;
     this.outfitterButton.style.display = planet.outfitters.length > 0 ? '' : 'none';
@@ -271,6 +293,13 @@ export class PlanetMenuScreen {
     if (canonical === 'i' && !this.loading && !this.failure) {
       this.audio.play('normal');
       this.onPlayerInfo();
+      return true;
+    }
+    // The reference's planet-panel mission-panel key (PlanetPanel.cpp:317-321:
+    // 'j' opens the MissionPanel where the planet has a job board).
+    if (canonical === 'j' && !this.loading && !this.failure) {
+      this.audio.play('normal');
+      this.onMissions();
       return true;
     }
     if (canonical === 's' && this.planet && this.planet.shipyards.length > 0) {

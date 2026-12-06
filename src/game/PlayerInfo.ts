@@ -544,6 +544,32 @@ export class PlayerInfo {
     if (index >= 0) this.acceptedMissions.splice(index, 1);
   }
 
+  // Abort a mission — the reference's Mission::Do(ABORT) + RemoveMission
+  // (Mission.cpp:1284-1310, 2857): an already-failed mission is a no-op;
+  // otherwise --active, ++aborted and ++failed (the legacy-compat flag the
+  // reference keeps setting, :1306-1310), and the on-abort action — falling
+  // back to the on-fail action when the mission carries no on-abort
+  // (:1289-1294, the backwards-compat path). The mission leaves the accepted
+  // list; the failed flag goes on it too, so a re-offer is closed like the
+  // reference's repeat cap closes it.
+  abortMission(mission: Mission): void {
+    if (mission.isFailedNow(this)) return;
+    this.conditions.add(`${mission.name}: active`, -1);
+    this.conditions.add(`${mission.name}: aborted`, 1);
+    this.conditions.add(`${mission.name}: failed`, 1);
+    const action = mission.onAbort ?? mission.onFail;
+    if (action) {
+      action.apply(
+        (entry) => this.addLogEntry(entry),
+        (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
+        this.conditions,
+      );
+    }
+    mission.failed = true;
+    const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
+    if (index >= 0) this.acceptedMissions.splice(index, 1);
+  }
+
   // The landing step — the reference's PlayerInfo::StepMissions mission loop
   // (PlayerInfo.cpp:4890-4968), reduced to this model's triggers: per accepted
   // mission, a failed mission fails (": failed"), a completable one completes

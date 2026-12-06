@@ -57,7 +57,8 @@ import { Date as GameDate } from '../util/Date';
 import type { Ship } from '../game/Ship';
 import { playEnter, playExit } from '../ui/Panel';
 import { DialogScreen } from '../ui/DialogScreen';
-import { replace } from '../util/Format';
+import { MissionScreen } from '../ui/MissionScreen';
+import { replace, CreditString, MassString } from '../util/Format';
 
 interface Screen {
   element: HTMLElement;
@@ -80,7 +81,7 @@ type LandingStep =
 export interface QuestMissionState {
   name: string;
   title: string;
-  state: 'done' | 'failed' | 'active' | 'declined' | 'offered' | 'offerable' | 'blocked' | 'unofferable';
+  state: 'done' | 'aborted' | 'failed' | 'active' | 'declined' | 'offered' | 'offerable' | 'blocked' | 'unofferable';
   source: string | null;
   destination: string;
   payment: number;
@@ -244,6 +245,7 @@ export class Game {
       onShipyard: (planet) => { void this.openShipyard(planet); },
       onOutfitter: (planet) => { void this.openOutfitter(planet); },
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
+      onMissions: () => this.openMissionScreen(),
       // Depart launches from the planet — the reference's TakeOff plays
       // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
       // the space view.
@@ -405,12 +407,16 @@ export class Game {
     const missions = pool.missions.map((mission): QuestMissionState => {
       const c = this.player.conditions;
       const done = c.get(`${mission.name}: done`) > 0;
+      const aborted = c.get(`${mission.name}: aborted`) > 0;
       const failed = c.get(`${mission.name}: failed`) > 0;
       const active = c.get(`${mission.name}: active`) > 0;
       const declined = c.get(`${mission.name}: declined`) > 0;
       const offered = c.get(`${mission.name}: offered`) > 0;
       let state: QuestMissionState['state'];
       if (done) state = 'done';
+      // An abort writes ": aborted" and the legacy ": failed" together
+      // (Mission.cpp:1306-1310) — the abort reading wins.
+      else if (aborted) state = 'aborted';
       else if (failed) state = 'failed';
       else if (active) state = 'active';
       else if (declined) state = 'declined';
@@ -804,7 +810,9 @@ export class Game {
 
   // Substitute a mission's title/description with the same substitutions the
   // mission conversation uses (<planet>, <destination>, <origin>, <trade>,
-  // <while>, plus the player's reserved keys).
+  // <while>, plus the player's reserved keys). The mission's own display
+  // substitutions (the reference's Instantiate, Mission.cpp:1652-1667) ride
+  // on top: cargo, passengers, payment and the resolved deadline.
   private missionText(mission: Mission, text: string): string {
     const subs = new Map<string, string>();
     subs.set('<first>', this.player.firstName);
@@ -813,12 +821,55 @@ export class Game {
     subs.set('<destination>', mission.destination);
     subs.set('<origin>', mission.source);
     for (const [key, value] of mission.substitutions) subs.set(key, value);
+    if (mission.cargoName) {
+      subs.set('<commodity>', mission.cargoName);
+      subs.set('<tons>', MassString(mission.cargoSize));
+      subs.set('<cargo>', `${MassString(mission.cargoSize)} of ${mission.cargoName}`);
+    }
+    subs.set('<bunks>', String(mission.passengers));
+    subs.set('<passengers>', mission.passengers === 1 ? 'passenger' : 'passengers');
+    subs.set('<fare>', mission.passengers === 1 ? 'a passenger' : `${mission.passengers} passengers`);
+    const payment = mission.onComplete.payment !== 0
+      ? mission.onComplete.payment
+      : mission.paymentApparent;
+    if (payment !== 0) subs.set('<payment>', CreditString(Math.abs(payment)));
+    if (mission.deadline) {
+      subs.set('<date>', mission.deadline.toString());
+      subs.set('<day>', mission.deadline.longString());
+    }
     const flag = this.player.flagship();
     if (flag) {
       subs.set('<ship>', flag.givenName);
       subs.set('<model>', flag.model.name);
     }
     return replace(text, subs);
+  }
+
+  // The mission panel (the reference's MissionPanel): the accepted missions,
+  // their details and the abort flow. The list is the player's live one —
+  // the screen is rebuilt after an abort, as the reference's panel updates.
+  private openMissionScreen(): void {
+    this.showScreen(new MissionScreen({
+      audio: this.audio,
+      player: this.player,
+      renderText: (mission, text) => this.missionText(mission, text),
+      onAbort: (mission) => this.confirmAbortMission(mission),
+      onBack: () => this.showScreen(this.planetMenuScreen()),
+    }));
+  }
+
+  // The abort confirm — the reference's DialogPanel::CallFunctionIfOk
+  // (MissionPanel.cpp KeyDown 'A'): "Abort mission \"<name>\"?".
+  private confirmAbortMission(mission: Mission): void {
+    this.showScreen(new DialogScreen({
+      title: 'Missions',
+      text: `Abort mission "${this.missionText(mission, mission.title)}"?`,
+      onOk: () => {
+        this.player.abortMission(mission);
+        this.openMissionScreen();
+      },
+      onCancel: () => this.openMissionScreen(),
+    }));
   }
 
   // The conversation's endpoint, mapped the way the reference maps it
