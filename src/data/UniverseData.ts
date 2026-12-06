@@ -18,8 +18,27 @@ export interface UniverseEntry {
   pos: { x: number; y: number };
   links: string[];
   // The system's government (the systems.txt "government" line) — the fleet
-  // entry choice weighs neighbor governments against the fleet's.
+  // entry choice weighs neighbor governments against the fleet's; the planet
+  // facts' government falls back to it (Planet.cpp:631-634 — "most planets
+  // follow the government of the system they are in").
   government: string;
+  // The system's own attributes (the "attributes" lines, System.cpp:170-171)
+  // — the LocationFilter's system match unions them with the attributes of
+  // the planet objects inside (LocationFilter.cpp:655-670). Optional: the
+  // galaxy index always sets it, but test fixtures build minimal entries.
+  attributes?: string[];
+  // `hidden` (System.cpp:797-801): the system does not appear in view range
+  // except when linked to a visited system — the Visit rule (PlayerInfo.cpp:
+  // 3149-3156) marks a neighbor seen only when it is not hidden or the link
+  // is known. `shrouded` (System.cpp:805-810): the system is not remembered
+  // out of view — HasSeen drops it (PlayerInfo.cpp:3051-3096). Both feed the
+  // knowledge gating the mission offers read (Game.ts's knowledge resolver).
+  hidden?: boolean;
+  shrouded?: boolean;
+  // The names of the system's top-level objects (the named `object` nodes —
+  // the landable planets; nested moons are scenery). The system-attribute
+  // union reads them (LocationFilter.cpp:660-669).
+  planetNames?: string[];
   // The system's trade lines (the "trade" lines, System.cpp:421-422) — the
   // economy layer (src/game/Economy.ts) builds every system's supply state
   // from this index, the way the reference's GameData loads every system at
@@ -36,7 +55,12 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
     if (node.tokenOr(0) !== 'system') continue;
     const name = node.tokenOr(1);
     if (!name || entries.has(name)) continue;
-    const entry: UniverseEntry = { name, pos: { x: 0, y: 0 }, links: [], government: '', trade: [] };
+    const attributes: string[] = [];
+    const planetNames: string[] = [];
+    const entry: UniverseEntry = {
+      name, pos: { x: 0, y: 0 }, links: [], government: '',
+      attributes, hidden: false, shrouded: false, planetNames, trade: [],
+    };
     for (const child of node.children) {
       const key = child.tokenOr(0);
       if (key === 'link') {
@@ -44,6 +68,18 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
         if (link && !entry.links.includes(link)) entry.links.push(link);
       } else if (key === 'government') {
         entry.government = child.tokenOr(1);
+      } else if (key === 'attributes') {
+        // One line may carry several attributes (System.cpp:170-171).
+        for (let i = 1; i < child.getSize(); ++i) attributes.push(child.token(i));
+      } else if (key === 'hidden') {
+        entry.hidden = true;
+      } else if (key === 'shrouded') {
+        entry.shrouded = true;
+      } else if (key === 'object') {
+        // The named top-level objects — the landable planets (the same rule
+        // as indexPlanetsToSystems below).
+        const planetName = child.tokenOr(1);
+        if (planetName) planetNames.push(planetName);
       } else if (key === 'trade' && child.getSize() >= 3) {
         // The system's base prices (System.cpp:421-422) — the economy's
         // per-system state is built from these (src/game/Economy.ts).

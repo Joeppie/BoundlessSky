@@ -225,10 +225,15 @@ describe('MissionTimer on the two real data missions', () => {
     expect(timer.requirePeaceful).toBe(true);
     expect(timer.optional).toBe(false);
     expect(timer.pauses).toBe(false);
-    // The on-timeup conversation is not displayable from a timer yet — the
-    // condition-assignment drift detector warns (MissionTimer.ts header).
+    // The on-timeup conversation parses through GameAction's `conversation`
+    // key (MissionAction.cpp:94-97 — gap #8): the inline node is resident on
+    // the action. The condition-assignment drift warning the old parser
+    // emitted for it is gone because the grammar is now modeled; the timer's
+    // display path still shows text only (the conversation aggregation is the
+    // app layer's, documented).
     expect(timer.onTimeup).not.toBeNull();
-    expect(warnings.some(w => w.includes('conversation'))).toBe(true);
+    expect(timer.onTimeup!.conversationNode).not.toBeNull();
+    expect(warnings.some(w => w.includes('conversation'))).toBe(false);
   });
 
   it('parses "Wanderers: Mereti Observation" (wanderers middle.txt:644)', () => {

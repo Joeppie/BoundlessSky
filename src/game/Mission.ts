@@ -51,6 +51,7 @@ import {
   type TimerActivationContext,
   type TimerActionPlayer,
 } from './MissionTimer.ts';
+import { LocationFilter, parseLocationFilter, type LocationContext } from './LocationFilter.ts';
 import { polya, randomInt } from './Random.ts';
 import { Date as GameDate } from '../util/Date.ts';
 
@@ -64,12 +65,19 @@ import { Date as GameDate } from '../util/Date.ts';
 // systemName is the player's current system (the reference's
 // PlayerInfo::GetSystem) — the NPC presence gates read it; empty when the
 // caller has no system (a ship with no system counts as present,
-// NPC.cpp:556-559).
+// NPC.cpp:556-559). credits / planetName / locationContext feed the action
+// gates the gap-#8 port adds (MissionAction.cpp:223-302 — the credits rule
+// and the system/planet filters) and the LocationFilter matching of the
+// source/destination filters (Mission.cpp:1016-1020); a caller without them
+// reads the reference's null readings — no credits, a filter cannot match.
 export interface MissionPlayer {
   conditions: ConditionsStore;
   hasSpace(mission: Mission): boolean;
   meetsRequirements(required: Map<string, number>): boolean;
   systemName?: string;
+  credits?: number;
+  planetName?: string;
+  locationContext?: LocationContext | null;
 }
 
 export class Mission {
@@ -107,6 +115,27 @@ export class Mission {
   cargoProb = 0;
   source = '';
   destination = '';
+  // The `source` / `destination` LocationFilter forms (Mission.cpp:296-297,
+  // 303-304) — the constraint language the job gates ride on (the measured
+  // 700/748 source and 523/748 destination filter forms). The reference's
+  // CanOffer matches the source filter against the player's planet
+  // (:1019-1020); the destination filter picks the mission's destination at
+  // instantiate when no explicit one is given (:1564-1568 — instantiate-
+  // Location). A key carries one form or the other (ParseMixedSpecificity
+  // warns on a mixture, Mission.cpp:75-81).
+  sourceFilter = new LocationFilter();
+  destinationFilter = new LocationFilter();
+  // The waypoint/stopover LocationFilter forms (Mission.cpp:327-328,
+  // 336-337): at instantiate each filter picks one system/planet at random
+  // (PickSystem/PickPlanet, :1529-1557); a filter that picks nothing fails
+  // the instantiation (:1533, :1555).
+  waypointFilters: LocationFilter[] = [];
+  stopoverFilters: LocationFilter[] = [];
+  // The `complete at` filter (Mission.cpp:305-319): when present, completion
+  // matches the player's planet against it instead of the destination
+  // (CanComplete, :1093-1101). One use in the data at this pin
+  // (successor 2 ghosts myurej).
+  completionFilter: LocationFilter | null = null;
   // The destination name exactly as the file defines it (the reference's
   // template Mission::destination, Mission.cpp:298-302) — `destination` is the
   // effective value, which the offer step may re-resolve (see
@@ -139,13 +168,29 @@ export class Mission {
   hasToComplete = false;
   // Unconditional substitutions (e.g. "<trade>" → "stock up on medical goods").
   substitutions = new Map<string, string>();
-  // The conversation the mission offers — by name (a stock conversation) or
-  // inline in the mission node (MissionAction.cpp:94-97).
+  // The conversation the mission offers — by name (a stock conversation,
+  // resolved tree-wide against the registry) or inline in the mission node
+  // (MissionAction.cpp:94-97). The offer trigger's whole action lives in
+  // onOffer; the two fields below are derived from it (the display surfaces
+  // read them).
+  onOffer: GameAction | null = null;
   onOfferConversation: string | null = null;
   onOfferConversationNode: DataNode | null = null;
-  // The on-complete conversation, same two forms.
+  // The on-complete conversation, same two forms (onComplete's fields).
   onCompleteConversation: string | null = null;
   onCompleteConversationNode: DataNode | null = null;
+  // The on-defer action (the DEFER trigger, Mission.cpp:383): the reference
+  // runs it when the player defers (PlayerInfo::MissionCallback, :2835-2839 —
+  // no condition is written; the mission stays offerable).
+  onDefer: GameAction | null = null;
+  // The on-visit action (the VISIT trigger): the reference's Visit MissionAction
+  // carries dialog/conversation/action children. The display path reads the
+  // two fields below (PlayerInfo.checkLanded fires the visit event; the app
+  // layer renders them); the action itself carries the rest (and any
+  // conversation — three inline ones in the data at this pin, all campaign
+  // content; displaying a visit conversation needs the visit-dialog
+  // aggregation reworked — documented partial).
+  onVisit: GameAction | null = null;
   // The on-visit dialog, in the reference's two DialogSettings line forms
   // (DialogSettings.cpp:132-136 — text or phrase): inline text, or the name
   // of a phrase. The phrase form is rendered through the registry when the
@@ -185,6 +230,13 @@ export class Mission {
   // stopover may name a planet without a spaceport (Mission.cpp:1552-1556).
   stopovers = new Set<string>();
   visitedStopovers = new Set<string>();
+  // The parsed BASE waypoint/stopover sets (the explicit `waypoint <system>`
+  // / `stopover <planet>` lines) — instantiateLocation resets the live sets
+  // to these before its filter picks, so a shared pool entry re-instantiated
+  // at a later landing carries the same observable state the reference's
+  // fresh per-visit Instantiate copy would (the instantiateRandom pattern).
+  baseWaypoints: string[] = [];
+  baseStopovers: string[] = [];
   // Systems the mission highlights without requiring a visit (Mission.h:
   // 293-296 — "systems that don't need to be visited, but which the mission
   // still wants to highlight"): markedSystems draws a waypoint-colored
@@ -249,6 +301,50 @@ export class Mission {
   failed = false;
   // The completed flag — set by PlayerInfo.completeMission.
   completed = false;
+  // `disable mission "<name>"` (UniverseObjects.cpp:122-124 → NeverOffer(),
+  // Mission.cpp:604-607 — the to-offer set becomes never-true). The registry
+  // applies it at pool build (buildMissionPool); the flag reads as a never
+  // passing toOffer. Zero uses in the data at this pin (measured) — the
+  // semantics are carried for the plugins-style use the reference reserves
+  // them for.
+  neverOffer = false;
+  // The validation result (Mission::IsValid, Mission.cpp:677-738, reduced to
+  // the action part the gap-#8 port carries — MissionAction.cpp:181-210): a
+  // dangling stock-conversation name makes the mission invalid, and an
+  // invalid mission is never offered (the reference's own philosophy —
+  // Instantiate's "If anything goes wrong below, this mission should not be
+  // offered", Mission.cpp:1508-1509 — and its load path drops invalid
+  // available missions, PlayerInfo.cpp:3966-3970). Set at pool build by
+  // validate(); null when valid.
+  invalidReason: string | null = null;
+  // --- the carried mission-level keys (Mission.cpp:168-416) ----------------
+  // The reference reads them; this build's mechanics for them are absent and
+  // documented where they live. `color` (unavailable/unselected/selected —
+  // Mission.cpp:396-413) colors the mission-list entry (display-only; this
+  // build's mission panel draws one color). `illegal` (fine + fineMessage —
+  // :1898-1914) and `stealth` (failIfDiscovered) are the contraband flags
+  // the police scan reads (Politics.cpp:273-304 — no scan mechanic here).
+  // `infiltrating` (:274-275) clears hasFullClearance. `clearance`
+  // (:267-271) + its filter and `ignore clearance` (:272-273) gate landing
+  // at the destination (HasClearance, :968-984 — no clearance mechanic here;
+  // the filter still feeds the stopover/destination picks' clearance
+  // argument, :1553, :1566). `uuid` (:174-175) identifies the mission across
+  // saves. `distance calculation settings` (:191-194) tune the reference's
+  // DistanceMap (wormhole strategies, jump-drive assumption) — this build's
+  // distance is the hyperlane BFS alone.
+  colorUnavailable = '';
+  colorUnselected = '';
+  colorSelected = '';
+  illegal = false;
+  fine = 0;
+  fineMessage = '';
+  failIfDiscovered = false;
+  hasFullClearance = true;
+  clearance = '';
+  clearanceFilter = new LocationFilter();
+  ignoreClearance = false;
+  uuid = '';
+  distanceCalcSettings: DataNode | null = null;
 
   constructor(conditions: ConditionsStore) {
     this.toOffer = emptyConditionSet(conditions);
@@ -264,38 +360,108 @@ export class Mission {
   }
 
   // Whether the mission may be offered at the given planet right now — the
-  // reference's CanOffer (Mission.cpp:999), minus the in-flight locations.
-  canOfferAt(planet: string, player: { conditions: ConditionsStore }): boolean {
+  // reference's CanOffer (Mission.cpp:999-1051), minus the in-flight
+  // locations (boarding/assisting/entering/transition — this build's offer
+  // surface routes spaceport/landing only, MissionPool.ts). The action
+  // gates the reference runs here (:1032-1049 — the offer/accept/decline/
+  // defer actions' CanBeDone: the failed-mission rule, the credits rule and
+  // the required outfits) ride on the offer action's require gates (the 18
+  // measured offer actions that carry one).
+  canOfferAt(planet: string, player: MissionPlayer): boolean {
+    if (this.neverOffer) return false;
+    // An invalid mission is never offered. The reference's CanOffer does not
+    // check IsValid itself — it removes invalid missions from the available
+    // lists at load (PlayerInfo.cpp:3966-3970), so CanOffer never sees one.
+    // This build's canOfferAt is the mission-level offer gate the surfaces and
+    // questState read, so it carries the same guarantee here (the offer step's
+    // explicit invalidReason filter is the defense in depth).
+    if (this.invalidReason !== null) return false;
     if (this.failed) return false;
     if (this.source && this.source !== planet) return false;
+    // The source LocationFilter form (Mission.cpp:1019-1020): the filter
+    // matches the player's planet. CanOffer passes no origin (the reference's
+    // Matches default, LocationFilter.h:57). A filter without a location
+    // world cannot match (LocationFilter.cpp:346).
+    if (!this.sourceFilter.isEmpty) {
+      const context = player.locationContext ?? null;
+      if (!context || !planet) return false;
+      if (!this.sourceFilter.matchesPlanet(planet, null, context)) return false;
+    }
     if (!this.toOffer.test()) return false;
     if (this.hasToFail && this.toFail.test()) return false;
     // The repeat cap: ": offered" counts the offers that ended in accept or
     // decline (Mission.cpp:1319-1330), so a unique mission (repeat 1, the
     // default) is offered at most once per pilot — ever.
     if (this.repeatCount > 0 && player.conditions.get(`${this.name}: offered`) >= this.repeatCount) return false;
+    // The offer-surface action gates (Mission.cpp:1032-1049).
+    const isFailed = this.isFailedNow(player);
+    const gate = (action: GameAction | null): boolean => {
+      if (!action) return true;
+      return action.canBeDone(
+        {
+          conditions: player.conditions,
+          credits: player.credits ?? 0,
+          meetsRequirements: required => player.meetsRequirements(required),
+          planetName: player.planetName,
+          systemName: player.systemName,
+        },
+        isFailed,
+        false,
+        player.locationContext ?? null,
+      );
+    };
+    if (!gate(this.onOffer)) return false;
+    if (!gate(this.onAccept)) return false;
+    if (!gate(this.onDecline)) return false;
+    if (!gate(this.onDefer)) return false;
     return true;
   }
 
   // Whether the player may accept the mission right now — the reference's
-  // CanAccept (Mission.cpp:1055): toAccept and HasSpace (the cargo tons and
-  // passenger bunks the mission reserves must fit the fleet's free space,
+  // CanAccept (Mission.cpp:1055-1070): toAccept, the offer/accept actions'
+  // CanBeDone gates (:1060-1068) and HasSpace (the cargo tons and passenger
+  // bunks the mission reserves must fit the fleet's free space,
   // :1074-1089). A mission that passes its conditions but not the space check
   // is the blocked pick — its blocked message carries the "<capacity>" text.
   canAccept(player: MissionPlayer): boolean {
-    return this.toAccept.test() && player.hasSpace(this);
+    if (!this.toAccept.test()) return false;
+    const isFailed = this.isFailedNow(player);
+    const gate = (action: GameAction | null): boolean => {
+      if (!action) return true;
+      return action.canBeDone(
+        {
+          conditions: player.conditions,
+          credits: player.credits ?? 0,
+          meetsRequirements: required => player.meetsRequirements(required),
+          planetName: player.planetName,
+          systemName: player.systemName,
+        },
+        isFailed,
+        false,
+        player.locationContext ?? null,
+      );
+    };
+    if (!gate(this.onOffer)) return false;
+    if (!gate(this.onAccept)) return false;
+    return player.hasSpace(this);
   }
 
   // Whether the mission is complete when landed on the given planet — the
-  // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149):
-  // the destination, the waypoints/stopovers emptiness gate (:1109-1110 —
-  // every waypoint entered and every stopover landed first), the to-complete
-  // conditions, the NPC objectives, the non-optional timers and the
-  // on-complete action's requirements (Intro [2.1 Interceptor]'s five tons
-  // of silicon).
+  // reference's CanComplete (Mission.cpp:1093-1101) + IsSatisfied
+  // (:1105-1149): the destination — or the `complete at` LocationFilter when
+  // the mission carries one (:1095-1098) — then the waypoints/stopovers
+  // emptiness gate (:1109-1110 — every waypoint entered and every stopover
+  // landed first), the to-complete conditions, the COMPLETE action's
+  // CanBeDone (:1117-1119), the NPC objectives, the non-optional timers.
   canCompleteAt(planet: string, player: MissionPlayer): boolean {
     if (this.failed) return false;
-    if (this.destination && this.destination !== planet) return false;
+    if (this.completionFilter) {
+      const context = player.locationContext ?? null;
+      if (!context || !planet) return false;
+      if (!this.completionFilter.matchesPlanet(planet, player.systemName ?? null, context)) return false;
+    } else if (this.destination && this.destination !== planet) {
+      return false;
+    }
     return this.isSatisfiedNow(player);
   }
 
@@ -407,7 +573,22 @@ export class Mission {
     // All non-optional timers must be complete (Mission.cpp:1126-1129).
     for (const timer of this.timers)
       if (timer.gatesCompletion() && !timer.complete) return false;
-    return player.meetsRequirements(this.onComplete.required);
+    // The COMPLETE action's CanBeDone (Mission.cpp:1117-1119): the fines and
+    // outfit transfers it must be able to perform — the credits rule, the
+    // required outfits (Intro [2.1 Interceptor]'s five tons of silicon) and
+    // the action's own filters.
+    return this.onComplete.canBeDone(
+      {
+        conditions: player.conditions,
+        credits: player.credits ?? 0,
+        meetsRequirements: required => player.meetsRequirements(required),
+        planetName: player.planetName,
+        systemName: player.systemName,
+      },
+      this.isFailedNow(player),
+      false,
+      player.locationContext ?? null,
+    );
   }
 
   // Advance the mission's timers one engine step — the reference's
@@ -466,6 +647,92 @@ export class Mission {
   // the weight the payment formula scales by (GameAction.cpp:547).
   payload(): number {
     return this.cargoSize + 10 * this.passengers;
+  }
+
+  // The reference's Instantiate location half (Mission.cpp:1527-1568), run
+  // at the mission's instantiate moment (createJobs for the job list, the
+  // offer step's pick for the offer surface — the same moment instantiateRandom
+  // runs):
+  //   - every waypoint filter picks one system at random (PickSystem,
+  //     :1529-1535); a waypoint that is the player's system is already
+  //     visited (:1536-1538); a filter that picks nothing fails the
+  //     instantiation (:1533 — "If anything goes wrong below, this mission
+  //     should not be offered", :1508-1509);
+  //   - every stopover filter picks one planet (:1550-1557 — stopovers may
+  //     land on planets without a spaceport, :1552-1553, so requireSpaceport
+  //     is false and the clearance argument is the mission's);
+  //   - a mission with no explicit destination but a destination filter picks
+  //     one planet at random (:1564-1568 — requireSpaceport true, the
+  //     reference's default); a null pick fails the instantiation.
+  // The destination fallback (resolveDestinationFallback) runs after, at the
+  // offer step, on the raw name — the picked destination is effective.
+  //
+  // Returns whether the instantiation succeeded. The reference fails the
+  // INSTANCE (hasFailed = true, :1509) and CreateMissions drops it
+  // (PlayerInfo.cpp:4858-4859) — the template is never mutated, so the next
+  // visit retries. This model's shared pool entries mirror that: a failed
+  // pick returns false WITHOUT setting the sticky `failed` flag (the caller
+  // drops the mission for this visit; the next instantiateLocation resets to
+  // the parsed base and retries). A mission that genuinely failed (a passed
+  // deadline, Fail()) keeps its `failed` flag through the separate paths.
+  instantiateLocation(origin: string | null, context: LocationContext | null): boolean {
+    const hasClearance = this.ignoreClearance || this.clearance !== '';
+    // The reference instantiates a fresh copy per visit, so the template is
+    // never mutated; this model's shared pool entries reset the filter-driven
+    // sets to their parsed base first, so re-instantiating at a later landing
+    // carries the same observable state a fresh copy would (the
+    // instantiateRandom pattern — the picks re-roll from the parsed base).
+    if (this.waypointFilters.length > 0) this.waypoints = new Set(this.baseWaypoints);
+    if (this.stopoverFilters.length > 0) this.stopovers = new Set(this.baseStopovers);
+    if (!this.rawDestination && !this.destinationFilter.isEmpty) this.destination = '';
+    for (const filter of this.waypointFilters) {
+      if (!context) return false;
+      const system = filter.pickSystem(origin, context);
+      if (!system) return false;
+      this.waypoints.add(system);
+    }
+    // A waypoint that is the player's system is already visited (the
+    // reference's erase-into-visited, Mission.cpp:1536-1538).
+    if (origin && this.waypoints.delete(origin)) this.visitedWaypoints.add(origin);
+    for (const filter of this.stopoverFilters) {
+      if (!context) return false;
+      const planet = filter.pickPlanet(origin, hasClearance, false, context);
+      if (!planet) return false;
+      this.stopovers.add(planet);
+    }
+    if (!this.rawDestination && !this.destinationFilter.isEmpty) {
+      if (!context) return false;
+      const planet = this.destinationFilter.pickPlanet(origin, hasClearance, true, context);
+      if (!planet) return false;
+      this.destination = planet;
+    }
+    return true;
+  }
+
+  // The reference's Mission::IsValid (Mission.cpp:677-738), reduced to the
+  // part the gap-#8 port carries: every action's MissionAction::Validate
+  // (:712-728 — the named on-enter/on-land actions, the trigger actions and
+  // the generic ones), whose conversation half (MissionAction.cpp:192-202)
+  // rejects a stock-conversation name the registry does not define —
+  // "stock conversation". The reference's other validity checks need content
+  // this build does not model (planet/system pointers resolve by name and
+  // fall back at offer — resolveDestinationFallback; the NPC and required-
+  // outfit checks resolve through registries the missions never dangling-
+  // reference at this pin — measured: 0 dangling named refs tree-wide).
+  // Returns the reason, or null when valid.
+  validate(conversations: Map<string, DataNode>): string | null {
+    const actions: (GameAction | null)[] = [
+      this.onOffer, this.onAccept, this.onDecline, this.onAbort, this.onFail,
+      this.onComplete, this.onDefer, this.onVisit, this.onWaypoint, this.onStopover,
+      ...this.genericOnEnter, ...this.genericOnLand,
+      ...this.onEnter.values(), ...this.onLand.values(),
+    ];
+    for (const action of actions) {
+      if (!action) continue;
+      const reason = validateAction(action, conversations);
+      if (reason !== null) return reason;
+    }
+    return null;
   }
 
   // The payment the job list displays — the reference's DisplayedPayment
@@ -686,6 +953,22 @@ export class Mission {
   }
 }
 
+// The reference's MissionAction::Validate (MissionAction.cpp:181-210), the
+// conversation half the gap-#8 port carries: a stock conversation (a named
+// reference, MissionAction.cpp:96-97) must be defined in the tree-wide
+// registry — an undefined name leaves the registry's get-or-create holding an
+// empty Conversation, and the action validates as "stock conversation"
+// (:192-196), which makes the mission invalid (Mission.cpp:719-721). The
+// reference's other Validate parts need content this build does not resolve
+// by pointer (system/planet filter validity, dialog phrase validity, required
+// outfit definition, the recursive conversation validation, GameAction's own
+// Validate) — documented where they live.
+function validateAction(action: GameAction, conversations: Map<string, DataNode>): string | null {
+  if (action.conversationName !== null && !conversations.has(action.conversationName))
+    return 'stock conversation';
+  return null;
+}
+
 // The "no condition restriction" set (an AND with no children evaluates as
 // true), like the reference's default ConditionSet.
 function emptyConditionSet(conditions: ConditionsStore): ConditionSet {
@@ -727,8 +1010,10 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.nonBlocking = true;
     } else if (key === 'minor') {
       mission.minor = true;
-    } else if (key === 'offer' && hasValue && child.token(1) === 'precedence' && child.getSize() >= 3) {
-      mission.offerPrecedence = child.value(2);
+    } else if (key === 'offer precedence' && hasValue) {
+      // Mission.cpp:236-237 — the whole two-word token is the key; the data
+      // writes it quoted (`"offer precedence" 5`, culture conversations.txt).
+      mission.offerPrecedence = child.value(1);
     } else if (key === 'autosave') {
       mission.autosave = true;
     } else if (key === 'blocked' && hasValue) {
@@ -753,13 +1038,87 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       // `repeat` bare: unlimited (0). `repeat n`: offered while < n (:265).
       mission.repeatCount = child.getSize() >= 2 ? child.value(1) : 0;
     } else if (key === 'source' && hasValue) {
+      // Mission.cpp:291-295 — the explicit planet name; a line that mixes an
+      // explicit choice with extra tokens or filter children traces like the
+      // reference's ParseMixedSpecificity (:75-81).
       mission.source = child.token(1);
-    } else if (key === 'destination' && hasValue) {
+      if (child.getSize() >= 3)
+        onWarn?.(`mission "${mission.name}": Use a location filter to choose from multiple planets (line ${child.lineNumber}).`);
+      if (child.hasChildren())
+        onWarn?.(`mission "${mission.name}": Location filter ignored due to use of explicit planet (line ${child.lineNumber}).`);
+    } else if (key === 'source') {
+      // Mission.cpp:296-297 — the LocationFilter form (the measured 700/748
+      // job blocks' source gates).
+      mission.sourceFilter = parseLocationFilter(child, onWarn);
+    } else if (key === 'destination' && child.getSize() === 2) {
       mission.destination = child.token(1);
       // The template name the fallback keys on (Mission.cpp:298-302 resolves
       // the name against the planet table; the offer step may re-resolve the
       // effective destination — resolveDestinationFallback).
       mission.rawDestination = child.token(1);
+      if (child.hasChildren())
+        onWarn?.(`mission "${mission.name}": Location filter ignored due to use of explicit planet (line ${child.lineNumber}).`);
+    } else if (key === 'destination') {
+      // Mission.cpp:303-304 — the LocationFilter form: at instantiate it
+      // picks the mission's destination when no explicit one is given
+      // (:1564-1568 — instantiateLocation).
+      mission.destinationFilter = parseLocationFilter(child, onWarn);
+    } else if (key === 'complete' && hasValue && child.token(1) === 'at') {
+      // Mission.cpp:305-319 — the `complete at` LocationFilter: completion
+      // matches the player's planet against it instead of the destination
+      // (CanComplete, :1095-1098). An empty filter traces and is ignored
+      // (:312-313).
+      const filter = parseLocationFilter(child, onWarn);
+      if (filter.isEmpty)
+        onWarn?.(`mission "${mission.name}": The "complete at" filter must not be empty. Ignoring this filter (line ${child.lineNumber}).`);
+      else
+        mission.completionFilter = filter;
+    } else if (key === 'complete' && !hasValue) {
+      // Mission.cpp:307-308.
+      onWarn?.(`mission "${mission.name}": Incomplete "complete" option. Follow "complete" with "at" (line ${child.lineNumber}).`);
+    } else if (key === 'uuid' && hasValue) {
+      // Mission.cpp:174-175 — the mission's identifier across saves. Carried;
+      // this build's save schema keys missions by name.
+      mission.uuid = child.token(1);
+    } else if (key === 'distance calculation settings' && child.hasChildren()) {
+      // Mission.cpp:191-194 — the DistanceMap tuning (wormhole strategies,
+      // jump-drive assumption). Carried as the raw node: this build's
+      // distance is the hyperlane BFS alone (LocationFilter.ts).
+      mission.distanceCalcSettings = child;
+    } else if (key === 'color' && child.getSize() >= 3) {
+      // Mission.cpp:396-413 — the mission-list colors (unavailable/
+      // unselected/selected). Carried by name; this build's mission panel
+      // draws one color (display-only mechanic, documented).
+      const value = child.token(1);
+      const color = child.getSize() >= 5
+        ? `${child.value(2)} ${child.value(3)} ${child.value(4)}`
+        : child.token(2);
+      if (value === 'unavailable') mission.colorUnavailable = color;
+      else if (value === 'unselected') mission.colorUnselected = color;
+      else if (value === 'selected') mission.colorSelected = color;
+      else onWarn?.(`mission "${mission.name}": Skipping unrecognized color (line ${child.lineNumber}).`);
+    } else if (parseContraband(mission, child, onWarn)) {
+      // Mission.cpp:223-227, :1898-1914 — `illegal [fine] [message]` and
+      // `stealth` (the mission-level contraband properties; a `cargo` child
+      // carries the deprecated forms, :204-211).
+    } else if (key === 'infiltrating') {
+      // Mission.cpp:274-275 — the mission is landed on without full
+      // clearance. Carried; no clearance mechanic here.
+      mission.hasFullClearance = false;
+    } else if (key === 'clearance') {
+      // Mission.cpp:267-271 — `clearance <name>` (bare: "auto") + its
+      // LocationFilter. Carried; the clearance landing gate (HasClearance,
+      // :968-984) has no counterpart here — the filter still feeds the
+      // picks' clearance argument (:1553, :1566).
+      mission.clearance = child.getSize() === 1 ? 'auto' : child.token(1);
+      mission.clearanceFilter = parseLocationFilter(child, onWarn);
+    } else if (key === 'ignore' && child.getSize() === 2 && child.token(1) === 'clearance') {
+      // Mission.cpp:272-273.
+      mission.ignoreClearance = true;
+    } else if (key === 'failed') {
+      // Mission.cpp:276-277 — the mission starts failed. Zero uses at this
+      // pin (measured); the grammar is carried.
+      mission.failed = true;
     } else if (key === 'deadline') {
       // Fixed: `deadline <day> <month> <year>` (Mission.cpp:180-181).
       // Relative: base/multiplier accumulators (:182-190) — a bare `deadline`
@@ -805,23 +1164,30 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       // the system pre-visited.
       const visited = child.getSize() >= 3 && child.token(2) === 'visited';
       if (visited) mission.visitedWaypoints.add(child.token(1));
-      else mission.waypoints.add(child.token(1));
-    } else if (key === 'waypoint') {
-      // The LocationFilter form (Mission.cpp:327-328) — the filter language
-      // is not the condition model and is not modeled (the same reduction
-      // as NPC's system filter, NPC.ts:449-452).
-      onWarn?.('Skipping "waypoint" location filter — not modeled at intro scale');
+      else {
+        mission.waypoints.add(child.token(1));
+        mission.baseWaypoints.push(child.token(1));
+      }
+    } else if (key === 'waypoint' && child.hasChildren()) {
+      // The LocationFilter form (Mission.cpp:327-328): at instantiate each
+      // filter picks one system at random (instantiateLocation,
+      // PickSystem :1529-1535).
+      mission.waypointFilters.push(parseLocationFilter(child, onWarn));
     } else if (key === 'stopover' && hasValue) {
       // `stopover <planet>` (Mission.cpp:329-335) — a planet the mission
       // requires the player to land on; the `visited` form starts it
       // pre-visited.
       const visited = child.getSize() >= 3 && child.token(2) === 'visited';
       if (visited) mission.visitedStopovers.add(child.token(1));
-      else mission.stopovers.add(child.token(1));
-    } else if (key === 'stopover') {
-      // The LocationFilter form (Mission.cpp:336-337) — not modeled, as
-      // above.
-      onWarn?.('Skipping "stopover" location filter — not modeled at intro scale');
+      else {
+        mission.stopovers.add(child.token(1));
+        mission.baseStopovers.push(child.token(1));
+      }
+    } else if (key === 'stopover' && child.hasChildren()) {
+      // The LocationFilter form (Mission.cpp:336-337): at instantiate each
+      // filter picks one planet (:1550-1557 — stopovers may lack a
+      // spaceport, so the pick requires none).
+      mission.stopoverFilters.push(parseLocationFilter(child, onWarn));
     } else if (key === 'mark' && hasValue) {
       // `mark <system>` (Mission.cpp:338-343) — a highlight-only system;
       // the `unmarked` form (token 2) starts the system unmarked.
@@ -831,11 +1197,13 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
     } else if (key === 'on' && hasValue && child.token(1) === 'enter') {
       // `on enter "<system>"` (Mission.cpp:350-361) — the action that runs
       // when the flagship enters the named system; a bare `on enter` is
-      // generic (its LocationFilter children are not modeled).
+      // generic — its `system`/`planet` LocationFilter children are the
+      // action's trigger filters (MissionAction.cpp:112-125), parsed by
+      // GameAction and matched in canBeDone (:295-300).
       if (child.getSize() >= 3) {
         mission.onEnter.set(child.token(2), GameAction.parse(child, conditions, onWarn));
       } else {
-        mission.genericOnEnter.push(parseGenericOnAction(child, 'on-enter', conditions, onWarn));
+        mission.genericOnEnter.push(GameAction.parse(child, conditions, onWarn));
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'land') {
       // `on land "<planet>"` (Mission.cpp:362-373) — 0 uses at this pin,
@@ -843,7 +1211,7 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       if (child.getSize() >= 3) {
         mission.onLand.set(child.token(2), GameAction.parse(child, conditions, onWarn));
       } else {
-        mission.genericOnLand.push(parseGenericOnAction(child, 'on-land', conditions, onWarn));
+        mission.genericOnLand.push(GameAction.parse(child, conditions, onWarn));
       }
     } else if (key === 'on' && hasValue && child.token(1) === 'waypoint') {
       // The WAYPOINT trigger (Mission.cpp:374-395) — runs when the
@@ -854,11 +1222,13 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       // landed (Do, Mission.cpp:1281-1282).
       mission.onStopover = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'offer') {
-      for (const grand of child.children) {
-        if (grand.tokenOr(0) !== 'conversation') continue;
-        if (grand.getSize() >= 2) mission.onOfferConversation = grand.token(1);
-        else if (grand.hasChildren()) mission.onOfferConversationNode = grand;
-      }
+      // The OFFER trigger's MissionAction (Mission.cpp:374-395): its
+      // conversation is the mission's offer conversation (the two derived
+      // fields the display surfaces read); its other children (log,
+      // conditions) run when the offer is shown (MissionAction.cpp:356).
+      mission.onOffer = GameAction.parse(child, conditions, onWarn);
+      mission.onOfferConversation = mission.onOffer.conversationName;
+      mission.onOfferConversationNode = mission.onOffer.conversationNode;
     } else if (key === 'on' && hasValue && child.token(1) === 'accept') {
       mission.onAccept = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'decline') {
@@ -867,23 +1237,35 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.onAbort = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'fail') {
       mission.onFail = GameAction.parse(child, conditions, onWarn);
+    } else if (key === 'on' && hasValue && child.token(1) === 'defer') {
+      // The DEFER trigger (Mission.cpp:383) — runs when the player defers;
+      // no condition is written (PlayerInfo.cpp:2835-2839).
+      mission.onDefer = GameAction.parse(child, conditions, onWarn);
     } else if (key === 'on' && hasValue && child.token(1) === 'complete') {
+      // The COMPLETE trigger's MissionAction: the on-complete conversation
+      // (derived fields) plus the payment/logs/conditions.
       mission.onComplete = GameAction.parse(child, conditions, onWarn);
-      for (const grand of child.children) {
-        if (grand.tokenOr(0) !== 'conversation') continue;
-        if (grand.getSize() >= 2) mission.onCompleteConversation = grand.token(1);
-        else if (grand.hasChildren()) mission.onCompleteConversationNode = grand;
-      }
+      mission.onCompleteConversation = mission.onComplete.conversationName;
+      mission.onCompleteConversationNode = mission.onComplete.conversationNode;
     } else if (key === 'on' && hasValue && child.token(1) === 'visit') {
-      for (const grand of child.children) {
-        if (grand.tokenOr(0) !== 'dialog') continue;
-        if (grand.tokenOr(1) === 'phrase' && grand.getSize() >= 3) {
-          // The phrase form (MissionAction.cpp:92-93 dialog): carried by
-          // name; the display path resolves it through the phrase registry.
-          mission.onVisitPhrase = grand.token(2);
-        } else if (grand.getSize() >= 2) {
-          mission.onVisitText = grand.tokens.slice(1).join('\n\t');
-        }
+      // The VISIT trigger (Mission.cpp:384): the dialog lines feed the
+      // visit display (the two fields below — PlayerInfo.checkLanded fires
+      // the visit event, the app layer renders them); the action carries the
+      // rest (including any conversation — three inline ones in the data at
+      // this pin, campaign content; the visit-dialog aggregation shows text
+      // only — documented partial).
+      mission.onVisit = GameAction.parse(child, conditions, onWarn);
+      const first = mission.onVisit.dialog.lines[0];
+      if (first) {
+        if (first.phrase !== null) mission.onVisitPhrase = first.phrase;
+        else if (first.text) mission.onVisitText = first.text;
+      }
+      if (mission.onVisit.dialog.lines.length > 1) {
+        // Multi-line visit dialogs render whole (the reference's Text(),
+        // DialogSettings.cpp:92-116); the phrase hook draws named phrases
+        // through the registry at display time — here the raw name stands in
+        // (the display path resolves onVisitPhrase).
+        mission.onVisitText = mission.onVisit.dialog.text(name => name);
       }
     } else {
       // Unrecognized keys warn instead of dropping silently — clearance
@@ -911,25 +1293,27 @@ export function formatList(items: string[]): string {
   return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
 }
 
-// The generic "on enter"/"on land" nodes may carry `system`/`planet`
-// LocationFilter children governing which systems/planets trigger them
-// (MissionAction.cpp:112-125, matched in CanBeDone, MissionAction.cpp:
-// 297-299). The filter language is not the condition model and is not
-// modeled (the same reduction as NPC's system filter): the children are
-// dropped with a warning, the rest of the action parses.
-function parseGenericOnAction(
-  child: DataNode,
-  kind: string,
-  conditions: ConditionsStore,
-  onWarn?: (message: string) => void,
-): GameAction {
-  const filtered = child.children.filter(
-    c => c.tokenOr(0) !== 'system' && c.tokenOr(0) !== 'planet');
-  if (filtered.length === child.children.length)
-    return GameAction.parse(child, conditions, onWarn);
-  onWarn?.(`Skipping ${kind} system/planet location filter — not modeled at intro scale`);
-  const node = new DataNode(child.parent, child.lineNumber);
-  node.tokens = child.tokens;
-  node.children = filtered;
-  return GameAction.parse(node, conditions, onWarn);
+// The mission-level contraband keys (Mission.cpp:223-227, the ParseContraband
+// helper :1898-1914): `illegal [fine] ["message"]` sets the illegal flag plus
+// the optional fine and its message; `stealth` sets failIfDiscovered. Both
+// feed the police scan (Politics.cpp:273-304), which this build does not have
+// — the fields are carried and the MissionPanel reads them for the display.
+function parseContraband(mission: Mission, child: DataNode, onWarn?: (message: string) => void): boolean {
+  const key = child.tokenOr(0);
+  if (key === 'illegal') {
+    mission.illegal = true;
+    for (const token of child.tokens.slice(1)) {
+      if (/^-?\d+$/.test(token)) {
+        mission.fine = parseInt(token);
+        continue;
+      }
+      mission.fineMessage = token;
+    }
+    return true;
+  }
+  if (key === 'stealth') {
+    mission.failIfDiscovered = true;
+    return true;
+  }
+  return false;
 }

@@ -170,6 +170,11 @@ export interface SaveBlob {
   economy?: EconomySnapshot;
   visitedSystems: string[];
   seenSystems: string[];
+  // The planets landed on (PlayerInfo::visitedPlanets, PlayerInfo.h:514) —
+  // the "visited planet: " condition reads them (PlayerInfo.cpp:4654-4660).
+  // Optional: saves written before the whole-tree registry landed lack it and
+  // load with an empty set (the pilot re-lands to refill it).
+  visitedPlanets?: string[];
   travelPlan: string[];
   // The start scenario's identifier — the scenario is resolved back from
   // starts.txt at load (the conversations' <start …> substitutions read it).
@@ -380,6 +385,7 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
     economy,
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
+    visitedPlanets: [...player.visitedPlanets],
     travelPlan: [...player.travelPlan],
     startIdentifier: player.startData?.getIdentifier() ?? null,
   };
@@ -516,9 +522,11 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
     player.specialLogs.set(category, byHeading);
   }
 
-  // "What you know" — the chart knowledge and the travel plan.
+  // "What you know" — the chart knowledge, the landed planets and the travel
+  // plan. visitedPlanets is optional (older saves lack it — an empty set).
   player.visitedSystems = new Set(blob.visitedSystems);
   player.seenSystems = new Set(blob.seenSystems);
+  player.visitedPlanets = new Set(blob.visitedPlanets ?? []);
   player.travelPlan = [...blob.travelPlan];
 
   // The start scenario (for the conversations' <start …> substitutions) and

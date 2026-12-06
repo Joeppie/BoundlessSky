@@ -194,6 +194,41 @@ export class PlayerInfo {
   // contents unknown. PlayerInfo::Visit marks a system visited and everything
   // within the neighbor distance seen.
   seenSystems = new Set<string>();
+  // The planets the pilot has landed on (PlayerInfo::visitedPlanets,
+  // PlayerInfo.h:514): Visit(planet) marks them (PlayerInfo.cpp:3159-3164);
+  // the "visited planet: " condition reads them (:3065-3068).
+  visitedPlanets = new Set<string>();
+  // The system / planet the flagship left last (PlayerInfo.h:487-488):
+  // SetSystem moves previousSystem (PlayerInfo.cpp:986-991), Land moves
+  // previousPlanet (:2106). The "previous system: " / "previous planet: "
+  // conditions read them (:4595-4625).
+  previousSystem = '';
+  previousPlanet = '';
+  // How the flagship entered the current system (PlayerInfo.h:489, default
+  // SystemEntry::TAKE_OFF): Engine::Place sets TAKE_OFF at takeoff
+  // (Engine.cpp:270), the hyperspace exit sets WORMHOLE / JUMP / HYPERDRIVE
+  // (Engine.cpp:1835-1837). The "entered system by: " condition reads it
+  // (:4592-4594). This build's warp path does not distinguish the jump drive
+  // from the hyperdrive at the entry record (documented reduction — the
+  // reference reads flagship->IsUsingJumpDrive() there).
+  entry = 'takeoff';
+  // The location world the mission filters match against (LocationFilter.ts):
+  // the app injects it once it holds the universe and planet-facts indexes
+  // (Game.ts). Null reads the reference's no-world readings — a filter cannot
+  // match (LocationFilter.cpp:346, :636), a pick picks nothing.
+  locationContext: import('./LocationFilter').LocationContext | null = null;
+  // The system-knowledge resolver the star map's hidden/shrouded gating reads
+  // (the app injects it over the universe index — UniverseEntry carries the
+  // flags and the links): Visit's neighbor rule (PlayerInfo.cpp:3149-3156 —
+  // a hidden neighbor is marked seen only when directly linked), HasSeen's
+  // shrouded rules (:3051-3096) and CanView's (:3101-3106). Null keeps the
+  // pre-gating readings (every system known and unshrouded).
+  systemKnowledge: ((name: string) => { hidden: boolean; shrouded: boolean; links: string[] } | undefined) | null = null;
+  // The hop count between two systems over the charted space (the reference's
+  // DistanceMap::Days, knowledge-gated): the "hyperjumps to system: " /
+  // "hyperjumps to planet: " conditions read it (:4688-4717). The app injects
+  // it over the universe index; null reads the reference's no-route -1.
+  hyperjumpDistance: ((from: string, to: string) => number) | null = null;
   // The travel plan — the reference's PlayerInfo::TravelPlan, in the
   // reference's order: front() = the final destination, back() = the next
   // system to jump to (AI.cpp:4487 targets the back; PopTravel pops it on
@@ -253,6 +288,139 @@ export class PlayerInfo {
       if (value <= 1) return 0;
       return randomInt(this.rand, value);
     });
+    this.registerGap8Conditions();
+  }
+
+  // The derived conditions the gap-#8 whole-tree load needs — the date
+  // readers, the account readers/writers, the fleet-space readers, the
+  // knowledge readers and the name readers (the reference registers them in
+  // the same RegisterDerivedConditions, PlayerInfo.cpp:3985-4794; this build
+  // splits them out because the intro scale needed only the fleet trio above).
+  // The reference's providers this build does NOT register, and why:
+  //   - "combat rating" is a PLAIN condition in the reference too —
+  //     HandleEvent writes it on an enemy DISABLE (PlayerInfo.cpp:2894-2901:
+  //     rating += (cost + 250000) / 500000, capped at 2e9); the store reads
+  //     and writes plain entries, so the read side works (0 until written)
+  //     and mission actions can write it. The write path is absent: this
+  //     build's traffic model has no disable event (ships are only destroyed,
+  //     docs/LIMITS.md) — documented.
+  //   - "event: " / "language: " are plain conditions in the reference (no
+  //     provider — verified): campaign events and conversations write them.
+  //     The store's plain readings serve; nothing to register.
+  //   - "reputation: " reads/writes the government's reputation through the
+  //     provider (PlayerInfo.cpp:4724-4737 — global, shared across pilots).
+  //     This build has no government-reputation model: an unregistered name
+  //     keeps the plain-entry semantics (reads 0 until a mission writes it,
+  //     per-pilot) — the documented reduction.
+  //   - the flagship/ship attribute families beyond "ship attribute: " (the
+  //     reference's ~40 providers, :4092-4650) ride ship mechanics this build
+  //     does not model (per-ship holds, bays, parked/destroyed states,
+  //     strength); the data's measured readers are covered below or listed
+  //     as documented partials in the #8 report.
+  private registerGap8Conditions(): void {
+    // The date readers (PlayerInfo.cpp:3987-4015) — the "month" / "day"
+    // gates of the job files read them.
+    this.conditions.provideNamed('day', () => this.date?.day ?? 0);
+    this.conditions.provideNamed('month', () => this.date?.month ?? 0);
+    this.conditions.provideNamed('year', () => this.date?.year ?? 0);
+    this.conditions.providePrefixed('weekday: ', (day) => {
+      if (!this.date) return 0;
+      const number = this.date.weekdayNumber();
+      const names = ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
+      const index = names.indexOf(day.toLowerCase());
+      return index < 0 ? 0 : number === index ? 1 : 0;
+    });
+    this.conditions.provideNamed('days since year start', () => this.date?.daysSinceYearStart() ?? 0);
+    this.conditions.provideNamed('days until year end', () => this.date?.daysUntilYearEnd() ?? 0);
+    this.conditions.provideNamed('days since epoch', () => this.date?.daysSinceEpoch() ?? 0);
+    // The account readers/writers (PlayerInfo.cpp:4019-4060). The reference
+    // clamps to +/- 2^62; the credits setter clamps at 0 like its
+    // SetCredits(clamp(value, 0, limit)).
+    this.conditions.provideNamed('credits', () => this.account.credits, (value) => {
+      this.account.credits = Math.max(0, value);
+    });
+    this.conditions.provideNamed('credit score', () => this.account.creditScore);
+    this.conditions.provideNamed('unpaid mortgages', () => this.account.totalDebt());
+    // The salary income map (PlayerInfo.cpp:4049-4059): "salary: <name>"
+    // reads the entry, writes set it (the reference's SetSalaryIncome).
+    this.conditions.providePrefixed('salary: ',
+      (name) => this.account.salaries.get(name) ?? 0,
+      (name, value) => this.account.salaries.set(name, value));
+    // The fleet-space readers (PlayerInfo.cpp:4294-4318). The reference sums
+    // the in-system ships' attributes and holds; this build keeps every ship
+    // with the player and pools the holds (docs/LIMITS.md), so the fleet sum
+    // is the whole fleet's and the free forms read the pooled hold.
+    this.conditions.provideNamed('cargo space', () =>
+      this.ships.reduce((sum, ship) => sum + (ship.model.attributes['cargo space'] ?? 0), 0));
+    this.conditions.provideNamed('passenger space', () =>
+      this.ships.reduce((sum, ship) => sum + ship.model.bunks - ship.model.requiredCrew, 0));
+    this.conditions.provideNamed('cargo space free', () => this.freeSpace());
+    this.conditions.provideNamed('passenger space free', () =>
+      this.bunkSpace() - this.missionPassengerCount());
+    // The outfit holdings (PlayerInfo.cpp:4388-4417 — the "outfit: " family):
+    // the player's cargo, the current planet's storage and every ship's
+    // installed list, counted by name. Two reductions, documented: the
+    // reference validates the name against GameData::Outfits() first (an
+    // undefined outfit reads 0 — no gate in the tree names one, measured),
+    // and the per-ship holds fold into the pooled cargo (no per-ship holds).
+    this.conditions.providePrefixed('outfit: ', (name) => {
+      let total = this.cargo.get(name);
+      const storage = this.planetName ? this.planetaryStorage.get(this.planetName) : undefined;
+      if (storage) total += storage.get(name);
+      for (const ship of this.ships) total += this.outfitCount(ship, name);
+      return total;
+    });
+    // "ship attribute: " (PlayerInfo.cpp:4196-4207): the sum over owned ships
+    // of the ship attributes block. The reduction this build forces: the map
+    // is the model's parsed aggregate (base attributes + default outfits,
+    // Ship.ts:47-52) — an outfit bought at an outfitter does not recompute
+    // it (the reference recomputes on install), so a gate reading an
+    // attribute only a purchased outfit grants reads 0 (the "quantum
+    // keystone" / "jump drive" gates of the Hai jobs — documented partial).
+    this.conditions.providePrefixed('ship attribute: ', (attribute) =>
+      this.ships.reduce((sum, ship) => sum + (ship.model.attributes[attribute] ?? 0), 0));
+    // "landing access: " (PlayerInfo.cpp:4669-4672): planet->CanLand(flagship).
+    // This build gates no landability (every spec planet is landable,
+    // docs/LIMITS.md), so the reading reduces to "the planet is known and the
+    // pilot has a flagship" — the location index answers the first half when
+    // the app injected it.
+    this.conditions.providePrefixed('landing access: ', (planet) => {
+      if (!this.flagship()) return 0;
+      if (this.locationContext) return this.locationContext.planets.has(planet) ? 1 : 0;
+      return 1;
+    });
+    // The knowledge readers (PlayerInfo.cpp:4654-4672): the visited sets.
+    this.conditions.providePrefixed('visited planet: ', (planet) =>
+      this.visitedPlanets.has(planet) ? 1 : 0);
+    this.conditions.providePrefixed('visited system: ', (system) =>
+      this.visitedSystems.has(system) ? 1 : 0);
+    // The navigation readers (PlayerInfo.cpp:4673-4717): the charted hop
+    // count from the current system. An unknown system or no route reads the
+    // reference's -1 (with the no-resolver case reading -1 too — the
+    // app injects the resolver over the universe index).
+    const hyperspaceTravelDays = (system: string): number => {
+      if (!this.hyperjumpDistance || !this.systemName) return -1;
+      return this.hyperjumpDistance(this.systemName, system);
+    };
+    this.conditions.providePrefixed('hyperjumps to system: ', hyperspaceTravelDays);
+    this.conditions.providePrefixed('hyperjumps to planet: ', (planet) => {
+      const system = this.planetSystemResolver?.(planet);
+      if (!system) return -1;
+      return hyperspaceTravelDays(system);
+    });
+    // The entry/previous readers (PlayerInfo.cpp:4592-4625).
+    this.conditions.providePrefixed('entered system by: ', (entry) =>
+      entry.toLowerCase() === this.entry ? 1 : 0);
+    this.conditions.providePrefixed('previous system: ', (system) =>
+      system === this.previousSystem ? 1 : 0);
+    this.conditions.providePrefixed('previous planet: ', (planet) =>
+      planet === this.previousPlanet ? 1 : 0);
+    // The name readers (PlayerInfo.cpp:4224-4231): the pilot's name, as the
+    // intro's dialog conditions read it ("name: Michael Zahniser").
+    this.conditions.providePrefixed('name: ', (name) =>
+      name === `${this.firstName} ${this.lastName}`.trim() ? 1 : 0);
+    this.conditions.providePrefixed('first name: ', (name) => name === this.firstName ? 1 : 0);
+    this.conditions.providePrefixed('last name: ', (name) => name === this.lastName ? 1 : 0);
   }
 
   clear(): void {
@@ -283,6 +451,10 @@ export class PlayerInfo {
     this.stock = new Map();
     this.visitedSystems = new Set();
     this.seenSystems = new Set();
+    this.visitedPlanets = new Set();
+    this.previousSystem = '';
+    this.previousPlanet = '';
+    this.entry = 'takeoff';
     this.travelPlan = [];
   }
 
@@ -308,6 +480,10 @@ export class PlayerInfo {
   takeOff(): void {
     this.stock = new Map();
     this.availableJobs = [];
+    // The reference's Engine::Place sets the system entry to TAKE_OFF
+    // (Engine.cpp:270) — the flight view's placement after a takeoff. The
+    // "entered system by: " condition reads it (:4592-4594).
+    this.entry = 'takeoff';
     this.updateMissionNpcs();
   }
 
@@ -332,24 +508,98 @@ export class PlayerInfo {
     }
   }
 
-  // Mark a system seen without visiting it (Visit's neighbor marking).
+  // The reference's SetSystem (PlayerInfo.cpp:986-991): the current system
+  // moves — previousSystem records the old one — and the new one becomes
+  // current. The visit marking rides visitCurrentSystem (Game), the way the
+  // reference's EnterSystem → Visit chain runs here.
+  setSystem(name: string): void {
+    if (name && this.systemName && this.systemName !== name) this.previousSystem = this.systemName;
+    if (name) this.systemName = name;
+  }
+
+  // The planet move: Land records the planet it leaves (PlayerInfo.cpp:2106 —
+  // previousPlanet) and Visit(planet) marks the new one visited
+  // (:3159-3164). planetName is set here so the two records and the move stay
+  // one step.
+  landOn(planet: string): void {
+    if (!planet) return;
+    if (this.planetName && this.planetName !== planet) this.previousPlanet = this.planetName;
+    this.planetName = planet;
+    this.visitedPlanets.add(planet);
+  }
+
+  // Mark a system seen without visiting it (Visit's neighbor marking), under
+  // the Visit rule (PlayerInfo.cpp:3149-3156): a hidden neighbor is marked
+  // seen only when the visited system links it directly —
+  // `if(!neighbor->Hidden() || system.Links().contains(neighbor))`.
   markSeen(name: string): void {
     if (name) this.seenSystems.add(name);
   }
 
-  hasSeen(name: string): boolean {
-    return this.seenSystems.has(name);
+  // The Visit rule's neighbor marking: the rule needs the visited system's
+  // links and the neighbor's hidden flag — the knowledge resolver the app
+  // injects over the universe index. Without the resolver every neighbor is
+  // marked (the pre-gating reading).
+  markSeenNeighbor(from: string, neighbor: string): void {
+    if (!neighbor) return;
+    const knowledge = this.systemKnowledge?.(neighbor);
+    if (knowledge && knowledge.hidden) {
+      const links = this.systemKnowledge?.(from)?.links ?? [];
+      if (!links.includes(neighbor)) return;
+    }
+    this.seenSystems.add(neighbor);
+  }
+
+  // The reference's HasSeen (PlayerInfo.cpp:3051-3096): the current system
+  // always; a non-shrouded seen system; a system charted by a visible job or
+  // accepted mission (waypoints, marks, stopovers, destination); then the
+  // shrouded rules — linked to a viewable system, or within the current
+  // system's view range and not hidden; finally KnowsName for the rest. The
+  // view-range reduction: this build has no view-range model, so the current
+  // system's direct links stand in for VisibleNeighbors (:3088-3094).
+  hasSeen(name: string, excludeMissions = false): boolean {
+    if (!name) return false;
+    if (name === this.systemName) return true;
+    const knowledge = this.systemKnowledge?.(name);
+    const shrouded = knowledge?.shrouded ?? false;
+    if (!shrouded && this.seenSystems.has(name)) return true;
+    if (!excludeMissions) {
+      const usesSystem = (mission: Mission): boolean => {
+        if (mission.invisible) return false;
+        if (mission.waypoints.has(name)) return true;
+        if (mission.markedSystems.has(name)) return true;
+        const systemOf = (planet: string): boolean =>
+          this.planetSystemResolver?.(planet) === name;
+        for (const stopover of mission.stopovers)
+          if (systemOf(stopover)) return true;
+        return mission.destination !== '' && systemOf(mission.destination);
+      };
+      if (this.availableJobs.some(usesSystem)) return true;
+      if (this.acceptedMissions.some(usesSystem)) return true;
+    }
+    if (shrouded) {
+      // All systems linked to a system the player can view are visible.
+      if (knowledge && knowledge.links.some(link => this.canView(link))) return true;
+      // A shrouded system not linked to a viewable system must be visible
+      // from the current system (the direct-links reduction above).
+      const currentLinks = this.systemKnowledge?.(this.systemName)?.links ?? [];
+      if (!currentLinks.includes(name)) return false;
+      return !knowledge?.hidden;
+    }
+    return this.knowsName(name);
   }
 
   hasVisited(name: string): boolean {
     return this.visitedSystems.has(name);
   }
 
-  // The reference's CanView: visited systems (or the current one) show their
-  // contents; the mission half of the reference's KnowsName
-  // (PlayerInfo.cpp:3128-3143) reads through here too.
+  // The reference's CanView (PlayerInfo.cpp:3101-3106): a system the player
+  // has visited and that is not shrouded shows its contents; the current one
+  // always does.
   canView(name: string): boolean {
-    return this.visitedSystems.has(name) || name === this.systemName;
+    if (name === this.systemName) return true;
+    const shrouded = this.systemKnowledge?.(name)?.shrouded ?? false;
+    return this.visitedSystems.has(name) && !shrouded;
   }
 
   // The reference's KnowsName (PlayerInfo.cpp:3128-3143): a system counts as
@@ -943,10 +1193,19 @@ export class PlayerInfo {
   createJobs(planet: string, hasJobBoard: boolean, registry: Mission[]): void {
     this.availableJobs = [];
     if (hasJobBoard) {
+      const origin = this.planetSystemResolver?.(planet) ?? null;
       for (const mission of registry) {
         if (mission.location !== 'job') continue;
+        if (mission.invalidReason !== null) continue;
         if (!mission.canOfferAt(planet, this)) continue;
         mission.instantiateRandom(this.rand);
+        // The reference's Instantiate location half runs here too (Mission.
+        // cpp:1527-1568 — CreateMissions instantiates every passer): the
+        // waypoint/stopover/destination filters pick at random. A pick that
+        // fails fails the instantiation and the reference drops it
+        // (:4858-4859 — IsFailed check); the template keeps its non-failed
+        // state, so the next visit retries.
+        if (!mission.instantiateLocation(origin, this.locationContext)) continue;
         // The reference recalculates the tracked systems and drops an
         // instantiation that failed (:4858-4859): a mission that just
         // passed canOfferAt is not failed, and no job block carries a
@@ -1228,10 +1487,32 @@ export class PlayerInfo {
   // MissionAction::Do does: the payment (clamped), the logs, the condition
   // assignments, and the mark/unmark sets (GameAction.cpp:476-499 — the
   // caller's marks land on the owning mission, the named forms on the
-  // accepted missions).
-  private applyMissionAction(mission: Mission, action: GameAction): void {
+  // accepted missions), then the fail half (:481-504). Public: the app's
+  // offer step runs the on-offer action's GameAction half when the offer
+  // shows (MissionAction.cpp:356 — action.Do follows the panel push).
+  applyMissionAction(mission: Mission, action: GameAction): void {
     this.applyGameAction(action);
     action.applyMarks(mission, this.acceptedMissions);
+    this.applyFails(mission, action);
+  }
+
+  // The reference's GameAction::Do fail half (GameAction.cpp:481-504): the
+  // named `fail <mission>` entries fail the accepted missions carrying those
+  // names, then a bare `fail` (failCaller) fails the mission owning the
+  // action — PlayerInfo::FailMission (:2878-2887) marks the mission failed;
+  // this model's failMission applies the fail conditions and the on-fail
+  // action at once and lifts it from the accepted list (the reference lifts
+  // it "when safe" — the observable end state is the same). The reference
+  // applies the action's conditions after the fails (:519); this model
+  // applies them with the rest of the action — no action in the data at this
+  // pin reads its own fail outcome through a condition.
+  private applyFails(owner: Mission, action: GameAction): void {
+    if (action.failNames.length > 0) {
+      for (const mission of [...this.acceptedMissions])
+        if (action.failNames.includes(mission.name)) this.failMission(mission);
+    }
+    if (action.failCaller && this.acceptedMissions.includes(owner))
+      this.failMission(owner);
   }
 
   // The reference's MissionAction::CanBeDone gate this model can mirror

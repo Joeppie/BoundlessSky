@@ -1,7 +1,11 @@
-// The game action performed by a conversation's `action` node — a faithful
-// subset of the reference's GameAction (endless-sky/source/GameAction.h/.cpp).
+// The game action performed by a mission trigger — a port of the reference's
+// MissionAction + GameAction pair (endless-sky/source/MissionAction.h/.cpp,
+// GameAction.h/.cpp) merged the way this build models it: MissionAction
+// wraps GameAction (MissionAction.cpp:86-130 — the dialog/conversation/
+// require/system/planet keys are MissionAction's; the rest fall through to
+// GameAction.LoadSingle).
 //
-// Supported (the forms the start conversation uses):
+// Supported (the forms the data uses):
 // - `log "<message>"` — a plain log entry
 // - `log <category> <heading> "<message>"` — a special log entry, with
 //   continuation children (one paragraph each)
@@ -9,15 +13,37 @@
 // - `mark <system>` / `unmark <system>` — the mission-highlight keys
 //   (GameAction.cpp:226-235; applied by Mission.mark/unmark, Mission.cpp:
 //   870-886, through applyMarks)
+// - `require <name> <count>` (MissionAction.cpp:98-105) — the on-complete
+//   gate, resolved by PlayerInfo.meetsRequirements
+// - `payment` forms (GameAction.cpp:182-190)
+// - `fail "<mission>"` / a bare `fail` (GameAction.cpp:236-239) — the named
+//   form fails the accepted mission carrying that name; the bare form fails
+//   the mission owning the action (failCaller)
+// - `conversation` (inline or stock name, MissionAction.cpp:94-97) and
+//   `dialog` (DialogSettings.ts) — the MissionAction-level keys the gap-#8
+//   port adds: every trigger's action carries them, resolved tree-wide
+//   against the stock-conversation registry (GameData::Conversations().Get)
+// - `system` / `planet` LocationFilter children (MissionAction.cpp:112-125)
+//   — the generic "on enter" / "on land" action's trigger filters, matched
+//   in canBeDone (MissionAction.cpp:295-300)
+// - `can trigger after failure` (MissionAction.cpp:126-127)
+//
+// Carried but not honored (the mechanic is absent in this build — the
+// parse recognizes the grammar so the drift detector stays quiet about it,
+// and apply() warns once when the action fires, the #3 on-trigger pattern):
+// `event` (events are Milestone 4), `message`, `outfit` (the give/take flow;
+// the inventory exists — the action's application does not), `fine`,
+// `give ship` / `take ship` (ship granting), `remove log`.
 //
 // Any other key is treated as a condition assignment, like the reference's
-// else branch — unsupported action kinds (ships, events, music, messages)
-// land in the conditions parser and simply do nothing harmful.
+// else branch.
 
 import { type DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionAssignments } from './ConditionAssignments.ts';
 import type { Mission } from './Mission.ts';
+import { DialogSettings } from './DialogSettings.ts';
+import { LocationFilter, type LocationContext } from './LocationFilter.ts';
 
 export class BookEntry {
   // Paragraphs of text, in document order.
@@ -74,6 +100,41 @@ export class GameAction {
   marksOther = new Map<string, string[]>();
   unmarkOther = new Map<string, string[]>();
   conditions: ConditionAssignments;
+  // The conversation the action carries (MissionAction.cpp:94-97): inline
+  // (a node with children) or by stock name (resolved tree-wide against the
+  // conversation registry at display time). The offer/complete surfaces read
+  // the mission's two fields (onOfferConversation/onCompleteConversation) —
+  // Mission.ts derives them from here.
+  conversationName: string | null = null;
+  conversationNode: DataNode | null = null;
+  // The dialog text the action carries (MissionAction.cpp:92-93), parsed as
+  // DialogSettings. Displayed when the trigger fires and the action carries
+  // no conversation (MissionAction.cpp:322-351 — conversation first, dialog
+  // second, auto-accept last on an offer).
+  dialog = new DialogSettings();
+  // The `fail` forms (GameAction.cpp:236-239): `fail "<mission>"` names an
+  // accepted mission to fail (the applied half iterates the player's
+  // accepted missions, GameAction.cpp:482-490); a bare `fail` sets
+  // failCaller, failing the mission that owns the action
+  // (GameAction.cpp:503-504 — PlayerInfo::FailMission, :2878-2887). The
+  // compatibility missions ride on it: the Archon patch fails itself on
+  // offer (drak missions.txt:147-156), the Spaceport Reminder Resetter the
+  // same (human missions.txt:4422-4432).
+  failNames: string[] = [];
+  failCaller = false;
+  // The generic "on enter" / "on land" action's trigger filters
+  // (MissionAction.cpp:112-125), matched in canBeDone (:295-300) and
+  // converted from a "distance" form on the origin at instantiate
+  // (SetOrigin, :368-370).
+  systemFilter = new LocationFilter();
+  planetFilter = new LocationFilter();
+  // `can trigger after failure` (MissionAction.cpp:126-127): the action runs
+  // even when the mission has failed (except the fail trigger, which always
+  // runs — MissionAction.cpp:226).
+  runsWhenFailed = false;
+  // The carried-but-unhonored keys (header): the raw nodes, warned once at
+  // apply when the action fires.
+  carriedNodes: DataNode[] = [];
 
   constructor(conditions: ConditionsStore) {
     this.conditions = new ConditionAssignments(conditions);
@@ -167,6 +228,52 @@ export class GameAction {
       return;
     }
 
+    // --- the MissionAction-level keys (MissionAction.cpp:86-130) -----------
+
+    if (key === 'conversation') {
+      // MissionAction.cpp:94-97: inline (a node with children) or by stock
+      // name (resolved tree-wide at display time).
+      if (child.hasChildren()) this.conversationNode = child;
+      else if (child.getSize() >= 2) this.conversationName = child.token(1);
+      return;
+    }
+
+    if (key === 'dialog') {
+      this.dialog.load(child, conditions, onWarn);
+      return;
+    }
+
+    if (key === 'system' || key === 'planet') {
+      // MissionAction.cpp:112-125: the filter form is supported only on an
+      // action whose location is empty (the generic on-enter/on-land case) —
+      // the reference traces the unsupported use otherwise.
+      const filter = key === 'system' ? this.systemFilter : this.planetFilter;
+      if (filter.isEmpty && child.hasChildren()) filter.load(child, onWarn);
+      else onWarn?.(`Unsupported use of "${key}" LocationFilter (line ${child.lineNumber}).`);
+      return;
+    }
+
+    if (key === 'can trigger after failure') {
+      this.runsWhenFailed = true;
+      return;
+    }
+
+    if (key === 'fail') {
+      // GameAction.cpp:236-239: `fail <mission>` names the accepted mission
+      // to fail; a bare `fail` fails the mission owning the action.
+      if (child.getSize() >= 2) this.failNames.push(child.token(1));
+      else this.failCaller = true;
+      return;
+    }
+
+    // The carried-but-unhonored keys (header): recognized grammar, no parse
+    // warning — apply() warns once when the action fires.
+    if (key === 'event' || key === 'message' || key === 'outfit' || key === 'fine'
+      || key === 'give' || key === 'take' || key === 'remove') {
+      this.carriedNodes.push(child);
+      return;
+    }
+
     // Everything else is a condition assignment (per the reference's else branch).
     this.conditions.add(child, onWarn);
   }
@@ -176,7 +283,10 @@ export class GameAction {
       && this.required.size === 0 && this.logEntries.length === 0
       && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0
       && this.marks.length === 0 && this.unmarks.length === 0
-      && this.marksOther.size === 0 && this.unmarkOther.size === 0;
+      && this.marksOther.size === 0 && this.unmarkOther.size === 0
+      && this.conversationName === null && this.conversationNode === null
+      && this.dialog.isEmpty() && this.carriedNodes.length === 0
+      && this.failNames.length === 0 && !this.failCaller;
   }
 
   // The reference's GameAction::Instantiate payment line (GameAction.cpp:
@@ -195,6 +305,46 @@ export class GameAction {
   // anyway).
   paid(): number {
     return this.computedPayment ?? this.payment;
+  }
+
+  // The reference's MissionAction::CanBeDone (MissionAction.cpp:223-302),
+  // reduced to the gates this build's model has: the failed-mission rule
+  // (:226-227), the credits rule (:228-229 — the action must not take away
+  // money the player does not have), the required outfits (the count
+  // resolution the caller's meetsRequirements carries — #1's outfit-count
+  // path) and the system/planet filters (:295-300 — the generic on-enter/
+  // on-land action's trigger filters, matched against the player's current
+  // location). The ship-gating rules (action.Ships(), :251-253) have no
+  // counterpart (no ship granting).
+  // `context` is the location world the filters match against; null when the
+  // caller has no world (a filter then cannot match — the reference's Matches
+  // on a null planet/system fails, LocationFilter.cpp:346, :636).
+  canBeDone(
+    player: {
+      conditions: ConditionsStore;
+      credits: number;
+      meetsRequirements(required: Map<string, number>): boolean;
+      planetName?: string;
+      systemName?: string;
+    },
+    isFailed: boolean,
+    triggerIsFail: boolean,
+    context: LocationContext | null,
+  ): boolean {
+    if (isFailed && !this.runsWhenFailed && !triggerIsFail) return false;
+    if (player.credits < -this.paid()) return false;
+    if (this.required.size > 0 && !player.meetsRequirements(this.required)) return false;
+    const planet = player.planetName || null;
+    const origin = player.systemName || null;
+    if (!this.systemFilter.isEmpty) {
+      if (!context || !origin) return false;
+      if (!this.systemFilter.setOrigin(origin).matchesSystem(origin, origin, context)) return false;
+    }
+    if (!this.planetFilter.isEmpty) {
+      if (!context || !planet) return false;
+      if (!this.planetFilter.setOrigin(origin).matchesPlanet(planet, origin, context)) return false;
+    }
+    return true;
   }
 
   // The reference's GameAction::Do mark/unmark portion (GameAction.cpp:
@@ -217,15 +367,22 @@ export class GameAction {
   }
 
   // Apply the action's effects to the player, mirroring the reference's Do().
+  // The carried-but-unhonored keys warn once here — when the action fires
+  // (the #3 on-trigger pattern): the mechanic is absent, the fire is visible.
   apply(
     addLogEntry: (entry: BookEntry) => void,
     addSpecialLog: (category: string, heading: string, entry: BookEntry) => void,
     store: ConditionsStore,
+    onWarn?: (message: string) => void,
   ): void {
     for (const entry of this.logEntries) addLogEntry(entry);
     for (const [category, headings] of this.specialLogEntries) {
       for (const [heading, entry] of headings) addSpecialLog(category, heading, entry);
     }
     this.conditions.apply(store);
+    if (this.carriedNodes.length > 0 && onWarn) {
+      for (const node of this.carriedNodes)
+        onWarn?.(`action key "${node.tokenOr(0)}" is not modeled in this build (line ${node.lineNumber}) — not performed`);
+    }
   }
 }

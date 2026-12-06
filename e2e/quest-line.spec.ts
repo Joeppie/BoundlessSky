@@ -27,6 +27,17 @@ async function landAt(page: Page, planet: string) {
 async function startPilotWithShuttle(page: Page) {
   await page.goto('/');
   await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+  // Pin the random generator for the whole walk. The intro line carries no
+  // random gates, but the whole tree's side events do — Exotic Life: New
+  // Greenland and the New China Mourners are `random < 10`, and with the
+  // offer list rebuilt per step (the pre-fix re-roll) a 10%-per-step gate
+  // opened with near-certainty over the walk's many steps, replacing the
+  // planet menu the spec settles on. player.rand is injected once here and
+  // survives new()/clear() (the generator closure reads it at roll time);
+  // 0.99 fails every `random < N` gate the line's planets could roll.
+  await page.evaluate(() => {
+    (window as any).__boundlessSky.player.rand = () => 0.99;
+  });
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
   await page.keyboard.press('Enter'); // the default scenario
@@ -72,6 +83,31 @@ async function readCompletion(page: Page, contains: string) {
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('.conversation-text').first()).toContainText(contains, { timeout: 15_000 });
   await page.keyboard.press('Enter'); // [done]
+}
+
+// Decline the offered side event: pick the second choice (the declining
+// one), which ends the conversation on `decline` — the chosen choice's text
+// is appended and [done] opens, exactly as acceptOffer's accept path does.
+// Pressing [done] fires onDone(-2) → decline → the planet menu. Used at the
+// line's terminus, where the whole tree's side events ride the offer surface
+// too (see the Hestia block).
+async function declineOffer(page: Page) {
+  await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 20_000 });
+  for (let guard = 0; guard < 10; ++guard) {
+    const choices = page.locator('.conversation-choice');
+    if (await choices.first().isVisible().catch(() => false)) {
+      await page.keyboard.press('ArrowDown'); // move to choice 2 — (Decline.)
+      await page.keyboard.press('Enter');     // pick it
+      continue;
+    }
+    const done = page.locator('.conversation-done');
+    if (await done.isVisible().catch(() => false)) {
+      await page.keyboard.press('Enter');
+      return;
+    }
+    await page.waitForTimeout(120);
+  }
+  throw new Error('the decline conversation never reached [done]');
 }
 
 test('quest line: the transport chain from New Boston to Hestia', async ({ page }) => {
@@ -153,7 +189,11 @@ test('quest line: the transport chain from New Boston to Hestia', async ({ page 
   await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press('Enter');
 
-  // Back at the planet menu — at Hestia, the line closed, nothing left to offer.
+  // At Hestia the line is closed — but the whole tree rides the offer surface
+  // too: "Pookie, Part 1" (human missions.txt:230-249) carries no to-offer
+  // gate and offers here unconditionally. The captain declines the side
+  // event; the menu then settles and the line's closure is verified.
+  await declineOffer(page);
   await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-title')).toHaveText('Hestia');
   state = await questState(page);

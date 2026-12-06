@@ -9,6 +9,7 @@ import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
 import { parseMission } from './Mission.ts';
+import { CargoHold } from './CargoHold.ts';
 
 // Tests mirror the reference's PlayerInfo::New semantics for the start flow:
 // creating a pilot from a scenario applies the scenario's conditions, and
@@ -378,5 +379,303 @@ describe('PlayerInfo', () => {
     player.addSpecialLog('Factions', 'Republic', entry);
 
     expect(player.specialLogs.get('Factions')?.get('Republic')).toBe(entry);
+  });
+});
+
+describe('Derived conditions — the gap-#8 readers (PlayerInfo.cpp:3987-4015 and after)', () => {
+  // The condition providers registerGap8Conditions carries. The oracle
+  // values are hand-computed over the default scenario's date (16 11 3013,
+  // starts.txt:22) and the ships.txt stats the tests quote.
+
+  it('reads the date conditions off the scenario date', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('day')).toBe(16);
+    expect(player.conditions.get('month')).toBe(11);
+    expect(player.conditions.get('year')).toBe(3013);
+    // Zeller's congruence (Date.cpp:346-359 — Saturday = 0): 16 11 3013 is
+    // a Tuesday; the other weekdays read 0.
+    expect(player.conditions.get('weekday: tuesday')).toBe(1);
+    expect(player.conditions.get('weekday: saturday')).toBe(0);
+    // The simplified leap rule (Date.cpp:302-318 — !(Year()%4) alone): 3013
+    // is not a leap year, Nov 16 is day 320 of the year, 45 remain.
+    expect(player.conditions.get('days since year start')).toBe(320);
+    expect(player.conditions.get('days until year end')).toBe(45);
+    // The full Gregorian epoch count (Date.cpp:320-343).
+    expect(player.conditions.get('days since epoch')).toBe(1100430);
+  });
+
+  it('reads and writes the account conditions, clamping credits at zero', () => {
+    const player = makePlayer();
+    // The scenario's account block (starts.txt:26-31): 480000 credits,
+    // score 400, a 480000-principal mortgage.
+    expect(player.conditions.get('credits')).toBe(480000);
+    expect(player.conditions.get('credit score')).toBe(400);
+    expect(player.conditions.get('unpaid mortgages')).toBe(480000);
+    // The credits setter clamps at zero (the reference's
+    // SetCredits(clamp(value, 0, limit)), PlayerInfo.cpp:4019-4030).
+    player.conditions.set('credits', 5000);
+    expect(player.account.credits).toBe(5000);
+    player.conditions.set('credits', -100);
+    expect(player.account.credits).toBe(0);
+  });
+
+  it('reads and writes the salary income map (PlayerInfo.cpp:4049-4059)', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('salary: merchant marine')).toBe(0);
+    player.conditions.set('salary: merchant marine', 2000);
+    expect(player.account.salaries.get('merchant marine')).toBe(2000);
+    expect(player.conditions.get('salary: merchant marine')).toBe(2000);
+  });
+
+  it('sums the fleet space conditions (PlayerInfo.cpp:4294-4318)', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('passenger space')).toBe(0);
+    player.grantShip(parseShip(findShipNode('Shuttle')), 'Watchful');
+    player.grantShip(parseShip(findShipNode('Wasp')), 'Fast');
+    // Shuttle: bunks 6, required crew 1 (ships.txt:3662-3663) → 5 free
+    // bunks; Wasp: bunks 2, crew 1 (ships.txt:4227-4228) → 1.
+    expect(player.conditions.get('passenger space')).toBe(6);
+    // Wasp carries cargo space 10 (ships.txt:4233), the Shuttle 20
+    // (ships.txt:3668).
+    expect(player.conditions.get('cargo space')).toBe(30);
+    // The free forms read the pooled hold: nothing carried, the whole
+    // fleet's space is free (the mission reservations are zero).
+    expect(player.conditions.get('passenger space free')).toBe(6);
+    expect(player.conditions.get('cargo space free')).toBe(30);
+  });
+
+  it('counts the outfit holdings across cargo, storage and ships (PlayerInfo.cpp:4388-4417)', () => {
+    const player = makePlayer();
+    player.account.credits = 1000000;
+    expect(player.conditions.get('outfit: Energy Blaster')).toBe(0);
+    player.buyShip(parseShip(findShipNode('Shuttle')), 'Watchful', CATALOG);
+    // The installed copy counts.
+    player.buyOutfit(player.flagship()!, CATALOG.get('Energy Blaster')!);
+    expect(player.conditions.get('outfit: Energy Blaster')).toBe(1);
+    // Planetary storage counts too.
+    const storage = player.planetaryStorage.get('New Boston') ?? new CargoHold();
+    storage.add('Energy Blaster', 2, player.today());
+    player.planetaryStorage.set('New Boston', storage);
+    expect(player.conditions.get('outfit: Energy Blaster')).toBe(3);
+  });
+
+  it('sums the ship attribute conditions (PlayerInfo.cpp:4196-4207)', () => {
+    const player = makePlayer();
+    player.grantShip(parseShip(findShipNode('Wasp')), 'Fast');
+    // Wasp: cargo space 10, outfit space 150 (ships.txt:4233-4234).
+    expect(player.conditions.get('ship attribute: cargo space')).toBe(10);
+    expect(player.conditions.get('ship attribute: outfit space')).toBe(150);
+    // An attribute no owned ship carries reads 0 (the parsed model does not
+    // recompute on purchase — the documented partial).
+    expect(player.conditions.get('ship attribute: quantum keystone')).toBe(0);
+  });
+
+  it('reads landing access off the flagship and the location index (PlayerInfo.cpp:4669-4672)', () => {
+    const player = makePlayer();
+    // No flagship: no landing access anywhere.
+    expect(player.conditions.get('landing access: New Boston')).toBe(0);
+    player.grantShip(parseShip(findShipNode('Shuttle')), 'Watchful');
+    // With a flagship and no location index, every known planet reads 1
+    // (this build gates no landability — docs/LIMITS.md).
+    expect(player.conditions.get('landing access: New Boston')).toBe(1);
+    // The index answers the known-planet half when the app injected it.
+    player.locationContext = {
+      planets: new Map([['New Boston',
+        { attributes: [], government: 'Republic', system: 'Rutilicus', hasSpaceport: true }]]),
+      systems: new Map(),
+      distance: () => -1,
+      visitedSystems: new Set(),
+      visitedPlanets: new Set(),
+      rand: () => 0,
+    };
+    expect(player.conditions.get('landing access: New Boston')).toBe(1);
+    expect(player.conditions.get('landing access: Nowhere')).toBe(0);
+  });
+
+  it('reads the visited sets (PlayerInfo.cpp:4654-4667)', () => {
+    const player = makePlayer();
+    expect(player.conditions.get('visited system: Rutilicus')).toBe(0);
+    player.visitSystem('Rutilicus');
+    player.landOn('New Boston');
+    expect(player.conditions.get('visited system: Rutilicus')).toBe(1);
+    expect(player.conditions.get('visited planet: New Boston')).toBe(1);
+    expect(player.conditions.get('visited system: Aludra')).toBe(0);
+    expect(player.conditions.get('visited planet: Midgard')).toBe(0);
+  });
+
+  it('reads the charted hop counts and the no-route -1 (PlayerInfo.cpp:4673-4717)', () => {
+    const player = makePlayer();
+    player.hyperjumpDistance = (from, to) => (from === 'Rutilicus' && to === 'Aludra' ? 2 : -1);
+    player.planetSystemResolver = name => (name === 'Aludra Prime' ? 'Aludra' : undefined);
+    expect(player.conditions.get('hyperjumps to system: Aludra')).toBe(2);
+    // An unknown system or no route reads the reference's -1.
+    expect(player.conditions.get('hyperjumps to system: Nowhere')).toBe(-1);
+    expect(player.conditions.get('hyperjumps to planet: Aludra Prime')).toBe(2);
+    // A planet the index does not resolve reads -1.
+    expect(player.conditions.get('hyperjumps to planet: Unknown')).toBe(-1);
+    // Without the injected distance, every read is -1 too.
+    player.hyperjumpDistance = null;
+    expect(player.conditions.get('hyperjumps to system: Aludra')).toBe(-1);
+  });
+
+  it('reads the entry and previous records (PlayerInfo.cpp:4592-4625)', () => {
+    const player = makePlayer();
+    // TakeOff sets the entry to TAKE_OFF (Engine.cpp:270).
+    player.takeOff();
+    expect(player.conditions.get('entered system by: takeoff')).toBe(1);
+    expect(player.conditions.get('entered system by: hyperdrive')).toBe(0);
+    // The warp entry the flight view sets at the jump arrival.
+    player.entry = 'hyperdrive';
+    expect(player.conditions.get('entered system by: hyperdrive')).toBe(1);
+    // The move records: setSystem keeps the old system, landOn the old
+    // planet (PlayerInfo.cpp:986-991, :2106).
+    player.setSystem('Aludra');
+    player.landOn('Midgard');
+    expect(player.conditions.get('previous system: Rutilicus')).toBe(1);
+    expect(player.conditions.get('previous planet: New Boston')).toBe(1);
+    expect(player.conditions.get('previous system: Aludra')).toBe(0);
+    expect(player.conditions.get('previous planet: Midgard')).toBe(0);
+  });
+
+  it('reads the pilot name (PlayerInfo.cpp:4224-4231)', () => {
+    const player = makePlayer();
+    player.setName('Elena', 'Voss');
+    expect(player.conditions.get('name: Elena Voss')).toBe(1);
+    expect(player.conditions.get('name: Ivan Voss')).toBe(0);
+    expect(player.conditions.get('first name: Elena')).toBe(1);
+    expect(player.conditions.get('last name: Voss')).toBe(1);
+    expect(player.conditions.get('first name: Ivan')).toBe(0);
+  });
+});
+
+describe('Knowledge gating — hidden and shrouded systems (PlayerInfo.cpp:3051-3143)', () => {
+  // The synthetic neighborhood: Alpha (current, visited) links Beta, Gamma,
+  // Veil, Cloaked and Delta; Delta is hidden and links Alpha; Epsilon is
+  // hidden and unlinked; Eta (unvisited here) links Zeta; Shrouded links
+  // Eta; Veil is shrouded and links only the unviewable Zeta; Cloaked is
+  // hidden and shrouded, linking only Zeta. The Visit rule (PlayerInfo.cpp:
+  // 3149-3156) checks the visited system's own links for the hidden neighbors.
+
+  function knowledgePlayer(): PlayerInfo {
+    const player = makePlayer();
+    player.systemName = 'Alpha';
+    player.visitSystem('Alpha');
+    const facts: Record<string, { hidden?: boolean; shrouded?: boolean; links: string[] }> = {
+      Alpha: { links: ['Beta', 'Gamma', 'Veil', 'Cloaked', 'Delta'] },
+      Beta: { links: ['Alpha'] },
+      Gamma: { links: ['Alpha'] },
+      Delta: { hidden: true, links: ['Alpha'] },
+      Epsilon: { hidden: true, links: ['Nowhere'] },
+      Eta: { links: ['Zeta'] },
+      Shrouded: { shrouded: true, links: ['Eta'] },
+      Veil: { shrouded: true, links: ['Zeta'] },
+      Cloaked: { hidden: true, shrouded: true, links: ['Zeta'] },
+    };
+    player.systemKnowledge = name => {
+      const fact = facts[name];
+      return fact
+        ? { hidden: fact.hidden ?? false, shrouded: fact.shrouded ?? false, links: fact.links }
+        : undefined;
+    };
+    return player;
+  }
+
+  it('marks a hidden neighbor seen only when the visited system links it (PlayerInfo.cpp:3149-3156)', () => {
+    const player = knowledgePlayer();
+    // Delta: hidden, but Alpha links it directly → marked.
+    player.markSeenNeighbor('Alpha', 'Delta');
+    expect(player.seenSystems.has('Delta')).toBe(true);
+    // Epsilon: hidden, Alpha does not link it → not marked.
+    player.markSeenNeighbor('Alpha', 'Epsilon');
+    expect(player.seenSystems.has('Epsilon')).toBe(false);
+    // Beta: not hidden → marked whatever the links.
+    player.markSeenNeighbor('Alpha', 'Beta');
+    expect(player.seenSystems.has('Beta')).toBe(true);
+  });
+
+  it('hasSeen: the current system, the seen worlds, and the shrouded rules (:3051-3096)', () => {
+    const player = knowledgePlayer();
+    // The current system always.
+    expect(player.hasSeen('Alpha')).toBe(true);
+    // A seen, non-shrouded system.
+    player.visitSystem('Beta');
+    player.markSeenNeighbor('Alpha', 'Beta');
+    expect(player.hasSeen('Beta')).toBe(true);
+    // An unseen, non-shrouded system with nothing charting it.
+    expect(player.hasSeen('Gamma')).toBe(false);
+    // Shrouded, linked to a viewable system (Eta visited, not shrouded).
+    player.visitSystem('Eta');
+    expect(player.hasSeen('Shrouded')).toBe(true);
+    // Shrouded, no viewable link, but a direct link of the current system
+    // and not hidden: visible from here.
+    expect(player.hasSeen('Veil')).toBe(true);
+    // Hidden and shrouded, in the same position: the hidden rule holds it.
+    expect(player.hasSeen('Cloaked')).toBe(false);
+    // A hidden, seen system (Delta was marked above by the linking rule).
+    player.markSeenNeighbor('Alpha', 'Delta');
+    expect(player.hasSeen('Delta')).toBe(true);
+  });
+
+  it('hasSeen: a mission charts its waypoint and destination (:3064-3080)', () => {
+    const player = knowledgePlayer();
+    player.planetSystemResolver = name => (name === 'Midgard' ? 'Beta' : undefined);
+    const root = parseData(`
+mission "Chart Test"
+	waypoint "Zeta"
+	destination "Midgard"
+`);
+    player.acceptMission(parseMission(root.children[0], player.conditions));
+    // The waypoint charts Zeta (the mission-chart check runs for every
+    // visible mission, shrouded or not).
+    expect(player.hasSeen('Zeta')).toBe(true);
+    // The destination charts Beta for KnowsName — which the exclusion
+    // argument does not remove (KnowsName carries its own mission half,
+    // :3135-3137).
+    expect(player.hasSeen('Beta', true)).toBe(true);
+    // An invisible mission charts nothing.
+    const hiddenRoot = parseData(`
+mission "Hidden Chart"
+	invisible
+	waypoint "Gamma"
+`);
+    player.acceptMission(parseMission(hiddenRoot.children[0], player.conditions));
+    expect(player.hasSeen('Gamma')).toBe(false);
+  });
+
+  it('canView: visited and not shrouded, or current (:3101-3106)', () => {
+    const player = knowledgePlayer();
+    expect(player.canView('Alpha')).toBe(true); // current
+    player.visitSystem('Beta');
+    expect(player.canView('Beta')).toBe(true); // visited, not shrouded
+    player.visitSystem('Shrouded');
+    expect(player.canView('Shrouded')).toBe(false); // shrouded
+    expect(player.canView('Gamma')).toBe(false); // unvisited
+  });
+
+  it('knowsName: canView, or a job/mission destination charts the system (:3128-3143)', () => {
+    const player = knowledgePlayer();
+    player.visitSystem('Beta');
+    expect(player.knowsName('Beta')).toBe(true); // canView
+    // No resolver: nothing else is known.
+    expect(player.knowsName('Gamma')).toBe(false);
+    // With the resolver, an available job's destination charts its system.
+    player.planetSystemResolver = name => (name === 'Midgard' ? 'Gamma' : undefined);
+    const root = parseData(`
+mission "Chart Job"
+	job
+	destination "Midgard"
+`);
+    player.availableJobs = [parseMission(root.children[0], player.conditions)];
+    expect(player.knowsName('Gamma')).toBe(true);
+    // An invisible accepted mission does not chart (the reference's
+    // IsVisible check on the mission half).
+    player.availableJobs = [];
+    const hiddenRoot = parseData(`
+mission "Hidden Chart Job"
+	invisible
+	destination "Midgard"
+`);
+    player.acceptMission(parseMission(hiddenRoot.children[0], player.conditions));
+    expect(player.knowsName('Gamma')).toBe(false);
   });
 });

@@ -18,8 +18,14 @@ export interface DialogScreenOptions {
   // The header line (the reference's dialog title; empty hides it).
   title?: string;
   onOk: () => void;
-  // Present → the confirm form: a [ cancel ] button beside the [ ok ], and
-  // Escape cancels (the reference's confirm dialogs bind Escape to cancel).
+  // Present → the confirm form: a cancel button beside the ok, and Escape
+  // cancels (the reference's confirm dialogs bind Escape to cancel). The
+  // reference's mission-offer dialog (DialogPanel::MissionOfferDialog,
+  // isMission = true) labels its pair "Accept" / "Decline" (DialogPanel.cpp:
+  // 305, :311) — okLabel/cancelLabel carry those words; the defaults are the
+  // info/confirm forms' "[ ok ]" / "[ cancel ]".
+  okLabel?: string;
+  cancelLabel?: string;
   onCancel?: () => void;
 }
 
@@ -33,6 +39,8 @@ export class DialogScreen implements Panel {
     this.element = createScreen('dialog-screen');
     this.onOk = options.onOk;
     this.onCancel = options.onCancel ?? null;
+    const okLabel = options.okLabel ?? '[ ok ]';
+    const cancelLabel = options.cancelLabel ?? '[ cancel ]';
 
     const inner = document.createElement('div');
     inner.className = 'dialog-inner';
@@ -59,13 +67,13 @@ export class DialogScreen implements Panel {
     if (this.onCancel) {
       const cancel = document.createElement('button');
       cancel.className = 'conversation-done dialog-cancel';
-      cancel.textContent = '[ cancel ]';
+      cancel.textContent = cancelLabel;
       cancel.addEventListener('click', () => this.cancel());
       buttons.append(cancel);
     }
     const ok = document.createElement('button');
     ok.className = 'conversation-done dialog-ok';
-    ok.textContent = '[ ok ]';
+    ok.textContent = okLabel;
     ok.addEventListener('click', () => this.accept());
     buttons.append(ok);
     inner.append(buttons);

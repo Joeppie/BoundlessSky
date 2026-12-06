@@ -18,10 +18,11 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
-import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
+import { parseIntroMissionPool, buildMissionPool, type MissionPool } from '../data/MissionData.ts';
+import { REGISTRY_FILES, buildMissionRegistry } from '../data/MissionRegistry.ts';
 import { Mission, parseMission } from './Mission.ts';
 import { SHIP_EVENT } from './NPC.ts';
-import { pickMissionOffer, sortMissionOffers } from './MissionPool.ts';
+import { pickMissionOffer, buildOfferList, sortMissionOffers } from './MissionPool.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
@@ -68,6 +69,16 @@ function freshPilot(): PlayerInfo {
 
 function poolFor(player: PlayerInfo): MissionPool {
   return parseIntroMissionPool(introRoot(), player.conditions);
+}
+
+// A single pick: build the offerable list for the planet (the CreateMissions
+// equivalent — PlayerInfo.cpp:4839-4876, evaluated once per landing) and pick
+// from it (the MissionToOffer equivalent — :2554-2568). Mirrors the app's
+// two-phase offer step. Tests that pick repeatedly at one planet build the
+// list ONCE and pick from the same list — the once-per-landing roll semantics
+// are pinned by "the random gate rolls at the visit build, not per pick".
+function pickAt(pool: MissionPool, planet: string, player: PlayerInfo) {
+  return pickMissionOffer(buildOfferList(pool, planet, player), player);
 }
 
 // The credit total a full transport-line walk pays out: Intro [0] 10000 +
@@ -148,14 +159,16 @@ describe('The mission pool (intro missions.txt)', () => {
     expect(warnings.some(w => w.includes('npc'))).toBe(false);
     // The mark and on-enter keys resolve into the waypoint/mark model
     // (gap #4) — the Delve line's Procyon hint (intro missions.txt:2199,
-    // :2211-2212) parses silently now. (The pool's warning count: 54 → 52
-    // — the two Delve [2.1] keys were the last of the mission-key warnings
-    // besides the two `clearance` keys; the rest are the conversation
-    // `action`-node fall-throughs. The 66 of the #7 report predates #3's
-    // 12 npc-block warnings resolving.)
+    // :2211-2212) parses silently now.
     expect(warnings.some(w => w.includes('mark'))).toBe(false);
     expect(warnings.some(w => w.includes('"on" "enter"'))).toBe(false);
-    expect(warnings.length).toBe(52);
+    // Gap #8 closes the file out: the 50 conversation fall-through warnings
+    // (GameAction's else branch used to take the `conversation` and `dialog`
+    // children as condition assignments) and the two `clearance` keys are
+    // parsed grammar now (MissionAction.cpp:92-97, Mission.cpp:267-271). The
+    // drift detector pins the intro file as fully modeled — a pin bump adding
+    // an unparseable key shows up here. (History: 66 → 54 → 52 → 0.)
+    expect(warnings.length).toBe(0);
     // The interceptor tier's escort mission carries its two npc blocks.
     const escort = parseIntroMissionPool(introRoot(), player.conditions).missions
       .find(m => m.name === 'Intro [1 Interceptor]')!;
@@ -185,14 +198,25 @@ describe('Offer gating (CanOffer / CanAccept / the repeat cap)', () => {
     expect(intro.canOfferAt('New Boston', player)).toBe(true);
     expect(intro.canAccept(player)).toBe(false);
     expect(intro.blockedText(player)).toBe('');
-    const pick = pickMissionOffer(pool, 'New Boston', player);
-    expect(pick?.mission.name).toBe('Intro [0]');
-    expect(pick?.blocked).toBe(true);
+    // The pick itself carries the reference's ships gate (PlayerInfo.cpp:
+    // 2556-2557 — MissionToOffer returns null with no ships; HandleBlocked-
+    // Missions the same, :2720-2721): nothing is offered and nothing is
+    // blocked until the pilot owns a ship — the start flow's shipyard opens
+    // over the planet menu (StartConditionsPanel.cpp:266-273) and the first
+    // offer waits for it (PlanetPanel.cpp:186-198).
+    expect(pickAt(pool, 'New Boston', player)).toBeNull();
+
+    // A Fighter does not open the acceptance either (1 > 1 + 0 is false):
+    // the mission is offered but not accepted — the blocked pick.
+    player.grantShip(shipModel('Barb'), 'Fighter One');
+    const blockedPick = pickAt(pool, 'New Boston', player);
+    expect(blockedPick?.mission.name).toBe('Intro [0]');
+    expect(blockedPick?.blocked).toBe(true);
 
     // A ship that is not a Fighter or a Drone opens the acceptance.
     player.grantShip(shipModel('Arrow'), 'Testbed');
     expect(intro.canAccept(player)).toBe(true);
-    const ok = pickMissionOffer(pool, 'New Boston', player);
+    const ok = pickAt(pool, 'New Boston', player);
     expect(ok?.mission.name).toBe('Intro [0]');
     expect(ok?.blocked).toBe(false);
   });
@@ -213,7 +237,7 @@ describe('Offer gating (CanOffer / CanAccept / the repeat cap)', () => {
     const pool = poolFor(player);
     const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
     expect(intro.canOfferAt('New Greenland', player)).toBe(false);
-    expect(pickMissionOffer(pool, 'New Greenland', player)).toBeNull();
+    expect(pickAt(pool, 'New Greenland', player)).toBeNull();
   });
 
   it('accepting or declining closes the mission for good (the repeat cap)', () => {
@@ -304,7 +328,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     const creditsBefore = player.account.credits;
 
     // --- Intro [0]: New Boston → New Greenland ---------------------------
-    let pick = pickMissionOffer(pool, 'New Boston', player);
+    let pick = pickAt(pool, 'New Boston', player);
     expect(pick?.mission.name).toBe('Intro [0]');
     expect(pick?.blocked).toBe(false);
     player.acceptMission(pick!.mission);
@@ -330,7 +354,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     expect(player.acceptedMissions).toEqual([]);
 
     // --- Intro [1 Transport]: New Greenland → New China ------------------
-    pick = pickMissionOffer(pool, 'New Greenland', player);
+    pick = pickAt(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Transport]');
     expect(pick?.blocked).toBe(false);
     player.acceptMission(pick!.mission);
@@ -341,7 +365,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     expect(player.account.credits).toBe(creditsBefore + 10000 + 40000);
 
     // --- Intro [2 Transport]: New China → Earth --------------------------
-    pick = pickMissionOffer(pool, 'New China', player);
+    pick = pickAt(pool, 'New China', player);
     expect(pick?.mission.name).toBe('Intro [2 Transport]');
     player.acceptMission(pick!.mission);
     events = player.checkLanded('Earth');
@@ -349,7 +373,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     expect(player.account.credits).toBe(creditsBefore + 10000 + 40000 + 20000);
 
     // --- Intro [3 Transport]: Earth → Hestia -----------------------------
-    pick = pickMissionOffer(pool, 'Earth', player);
+    pick = pickAt(pool, 'Earth', player);
     expect(pick?.mission.name).toBe('Intro [3 Transport]');
     player.acceptMission(pick!.mission);
     events = player.checkLanded('Hestia');
@@ -365,7 +389,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     // Every step's ": offered" is at the cap: nothing re-offers, at any
     // planet of the line (the repeat cap, Mission.cpp:1029).
     for (const planet of ['New Boston', 'New Greenland', 'New China', 'Earth', 'Hestia']) {
-      expect(pickMissionOffer(pool, planet, player), planet).toBeNull();
+      expect(pickAt(pool, planet, player), planet).toBeNull();
     }
     const done = ['Intro [0]', 'Intro [1 Transport]', 'Intro [2 Transport]', 'Intro [3 Transport]']
       .every(name => player.conditions.get(`${name}: done`) === 1);
@@ -380,12 +404,12 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     const pool = poolFor(player);
     const creditsBefore = player.account.credits;
 
-    let pick = pickMissionOffer(pool, 'New Boston', player);
+    let pick = pickAt(pool, 'New Boston', player);
     expect(pick?.mission.name).toBe('Intro [0]');
     player.acceptMission(pick!.mission);
     player.checkLanded('New Greenland');
 
-    pick = pickMissionOffer(pool, 'New Greenland', player);
+    pick = pickAt(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Freighter]');
     player.acceptMission(pick!.mission);
     // The cargo substitutions the offer text fills from.
@@ -397,7 +421,7 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     expect(player.account.credits).toBe(creditsBefore + 10000 + 30000);
 
     // Intro [2 Freighter] at Heartland carries the rush-delivery deadline.
-    pick = pickMissionOffer(pool, 'Heartland', player);
+    pick = pickAt(pool, 'Heartland', player);
     expect(pick?.mission.name).toBe('Intro [2 Freighter]');
   });
 });
@@ -414,11 +438,11 @@ describe('Deadlines (Intro [2 Freighter])', () => {
     const intro = pool.missions.find(m => m.name === 'Intro [0]')!;
     player.acceptMission(intro);
     player.checkLanded('New Greenland');
-    const pick = pickMissionOffer(pool, 'New Greenland', player);
+    const pick = pickAt(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Freighter]');
     player.acceptMission(pick!.mission);
     player.checkLanded('Heartland');
-    const rush = pickMissionOffer(pool, 'Heartland', player);
+    const rush = pickAt(pool, 'Heartland', player);
     expect(rush?.mission.name).toBe('Intro [2 Freighter]');
     return { player, pool, mission: rush!.mission };
   }
@@ -805,5 +829,328 @@ mission "Test Escort Visit"
     // completes.
     mission.npcs[0].ships[0].system = player.systemName;
     expect(mission.canCompleteAt('B', player)).toBe(true);
+  });
+});
+
+// The whole-tree oracle — the requirement that the loader replaces the pool's
+// SOURCE, not its behavior. The intro line above rides the single-file pool
+// (parseIntroMissionPool); the app rides the whole-tree pool (buildMissionPool
+// over the 86-file registry, 2347 missions). This walks the same New Boston →
+// Hestia transport line against the whole-tree pool and pins that the picks are
+// identical — the 37 culture minor missions (human/culture conversations.txt,
+// `"offer precedence" 5`, `to offer random < 1`) and the rest of the tree do
+// not dislodge the intro line.
+//
+// The random gate is pinned deterministic: the player's injected generator
+// returns 0.99, so `random` reads 99 and every `random < 1` culture gate fails
+// (the reference's Random is the global generator; the test swaps it the way
+// every other roll-reading test does). The SortMissions minor-erasing tail
+// (PlayerInfo.cpp:152-159) is the backstop the line rides on even so.
+describe('The whole-tree pool rides the same intro line', () => {
+  // The whole-tree registry, parsed from the read-only submodule (the 86
+  // manifest files) — the same buildMissionRegistry the app's loader runs.
+  function wholeTreePool(player: PlayerInfo): MissionPool {
+    const roots = REGISTRY_FILES.map(f => parseData(readFileSync('endless-sky/' + f, 'utf8')));
+    const registry = buildMissionRegistry(roots);
+    return buildMissionPool(registry, player.conditions);
+  }
+
+  // The reference's planet-panel step (PlanetPanel::Step, PlanetPanel.cpp:
+  // 96, :190-198) offers one mission per step, and an offer that carries no
+  // conversation and no dialog is accepted with no UI (Mission.cpp:
+  // 1352-1356 — the auto-accept; MissionAction.cpp:344-346): the mission
+  // leaves the available list, its on-offer action runs, and the next step
+  // offers the next mission. At New Boston the whole tree's first step
+  // picks the 0.9.15 compatibility patch — "Archon Personality
+  // Compatibility Patch" (drak missions.txt:146-156): byte-order first
+  // (it and Intro [0] both carry precedence 0), every gate passing — whose
+  // bare "fail" fails it on offer (GameAction.cpp:238-239, :503-504 →
+  // PlayerInfo::FailMission, :2878-2887). The step after it offers Intro
+  // [0] — the first mission that produces UI, which is what the player
+  // (and the e2e) sees.
+  function pickVisibleOffer(pool: MissionPool, planet: string, player: PlayerInfo, shared?: Mission[]) {
+    // One visit = one build (the reference's CreateMissions on Land,
+    // PlayerInfo.cpp:1827-1829): the offerable list is built once for the
+    // planet and the step-loop picks from that fixed list, lifting each
+    // consumed mission out of it (MissionCallback, :2803-2839). `shared` lets
+    // a caller that already drew from this visit's list (the walk's manual
+    // Archon pick) continue on the same list instead of rebuilding.
+    const available = shared ?? buildOfferList(pool, planet, player);
+    let consumed = 0;
+    for (;;) {
+      const pick = pickMissionOffer(available, player);
+      expect(pick, `an offerable mission at ${planet}`).not.toBeNull();
+      const m = pick!.mission;
+      const silent = !pick!.blocked
+        && !m.onOfferConversation && !m.onOfferConversationNode
+        && !(m.onOffer && !m.onOffer.dialog.isEmpty());
+      if (!silent) return pick!;
+      // Consume the silent offer the way the reference does: the accept
+      // (MissionCallback) first, then the action's GameAction half — the
+      // compatibility patch's bare fail fails the caller — and lift it out
+      // of the list so the next step offers the next mission.
+      player.acceptMission(m);
+      if (m.onOffer) player.applyMissionAction(m, m.onOffer);
+      available.splice(available.indexOf(m), 1);
+      if (++consumed > 20) throw new Error(`${planet}: the silent offers never stop`);
+    }
+  }
+
+  it('holds the whole tree: 2347 missions, 54 conversations', () => {
+    const player = freshPilot();
+    const pool = wholeTreePool(player);
+    expect(pool.missions.length).toBe(2347);
+    expect(pool.conversationNodes.size).toBe(54);
+    // Every mission validates (no dangling stock-conversation reference).
+    expect(pool.missions.filter(m => m.invalidReason !== null).map(m => m.name)).toEqual([]);
+  });
+
+  it('the random gate rolls at the visit build, not per pick', () => {
+    const player = freshPilot();
+    const pool = wholeTreePool(player);
+    const exotic = 'Exotic Life: New Greenland';
+
+    // The side event's gate (`random < 10`, culture conversations.txt:923-928)
+    // is evaluated by CreateMissions at the landing — once per visit — not by
+    // each offer step. Pin the roll to PASS (randomInt -> 0 < 10) and the
+    // mission is in the built offerable list.
+    player.rand = () => 0.0;
+    const visit = buildOfferList(pool, 'New Greenland', player);
+    expect(visit.some(m => m.name === exotic)).toBe(true);
+
+    // A fresh visit re-rolls the gate at its build: pinned to FAIL (99 < 10 is
+    // false), the mission is no longer offerable. The roll belongs to the
+    // build — pickMissionOffer scans the fixed list and re-evaluates neither
+    // CanOffer nor the build, so a visit's offerable set is stable across its
+    // picks. (The bug this pins: re-evaluating per step re-threw `random < 10`
+    // every step, turning a 10%-per-landing side event into a near-certain
+    // one — the quest-line walk's flaky menu-settle at its :101 assertion.)
+    player.rand = () => 0.99;
+    const nextVisit = buildOfferList(pool, 'New Greenland', player);
+    expect(nextVisit.some(m => m.name === exotic)).toBe(false);
+  });
+
+  it('walks Intro [0] → [1 Transport] → [2] → [3] with the same picks as the single-file pool', () => {
+    const player = freshPilot();
+    player.rand = () => 0.99; // pin the random gates (see the describe header)
+    player.grantShip(shipModel('Shuttle'), 'Testbed');
+    const pool = wholeTreePool(player);
+    const creditsBefore = player.account.credits;
+
+    // --- Intro [0]: New Boston → New Greenland ---------------------------
+    // One visit to New Boston = one offer step: the list is built once, the
+    // first pick is the Archon compatibility patch (silent — it fails itself
+    // on offer), and the step after it offers Intro [0] from the same list.
+    const bostonOffers = buildOfferList(pool, 'New Boston', player);
+    const archon = pickMissionOffer(bostonOffers, player);
+    expect(archon?.mission.name).toBe('Archon Personality Compatibility Patch');
+    player.acceptMission(archon!.mission);
+    player.applyMissionAction(archon!.mission, archon!.mission.onOffer!);
+    expect(archon!.mission.failed).toBe(true);
+    expect(player.acceptedMissions).not.toContain(archon!.mission);
+    bostonOffers.splice(bostonOffers.indexOf(archon!.mission), 1);
+    let pick = pickVisibleOffer(pool, 'New Boston', player, bostonOffers);
+    expect(pick.mission.name).toBe('Intro [0]');
+    expect(pick.blocked).toBe(false);
+    player.acceptMission(pick.mission);
+    let events = player.checkLanded('New Greenland');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000);
+
+    // --- Intro [1 Transport]: New Greenland → New China ------------------
+    pick = pickVisibleOffer(pool, 'New Greenland', player);
+    expect(pick.mission.name).toBe('Intro [1 Transport]');
+    player.acceptMission(pick.mission);
+    events = player.checkLanded('New China');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 40000);
+
+    // --- Intro [2 Transport]: New China → Earth --------------------------
+    pick = pickVisibleOffer(pool, 'New China', player);
+    expect(pick.mission.name).toBe('Intro [2 Transport]');
+    player.acceptMission(pick.mission);
+    events = player.checkLanded('Earth');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 40000 + 20000);
+
+    // --- Intro [3 Transport]: Earth → Hestia -----------------------------
+    pick = pickVisibleOffer(pool, 'Earth', player);
+    expect(pick.mission.name).toBe('Intro [3 Transport]');
+    player.acceptMission(pick.mission);
+    events = player.checkLanded('Hestia');
+    expect(events[0].kind).toBe('completed');
+    expect(player.account.credits).toBe(creditsBefore + TRANSPORT_PAYMENTS);
+
+    // The line is closed: the intro missions never re-offer (the ": offered"
+    // repeat cap, Mission.cpp:1319-1330). What the line's planets offer
+    // afterwards is the rest of the tree — at Hestia the minor "Pookie,
+    // Part 1" (human missions.txt:230-234), at the others the silent
+    // compatibility set (the Spaceport Reminder Resetter, human
+    // missions.txt:4422-4432, rides the same self-fail path).
+    const lineMissions = new Set(['Intro [0]', 'Intro [1 Transport]', 'Intro [2 Transport]', 'Intro [3 Transport]']);
+    for (const planet of ['New Boston', 'New Greenland', 'New China', 'Earth', 'Hestia']) {
+      // One visit = one build: the list is fixed for the planet, and the
+      // silent offers are lifted from it as they are consumed (the reference
+      // splices availableMissions, PlayerInfo.cpp:2803-2839).
+      const available = buildOfferList(pool, planet, player);
+      let consumed = 0;
+      for (;;) {
+        const rest = pickMissionOffer(available, player);
+        if (!rest) break;
+        const m = rest.mission;
+        const silent = !rest.blocked
+          && !m.onOfferConversation && !m.onOfferConversationNode
+          && !(m.onOffer && !m.onOffer.dialog.isEmpty());
+        if (silent) {
+          player.acceptMission(m);
+          if (m.onOffer) player.applyMissionAction(m, m.onOffer);
+          expect(m.failed, m.name).toBe(true);
+          available.splice(available.indexOf(m), 1);
+          if (++consumed > 20) throw new Error(`${planet}: the silent offers never stop`);
+          continue;
+        }
+        expect(lineMissions.has(m.name), `${planet}: ${m.name} re-offered`).toBe(false);
+        break;
+      }
+    }
+  });
+
+  it('the freighter tier rides the whole tree too', () => {
+    const player = freshPilot();
+    player.rand = () => 0.99;
+    // The Clipper (Light Freighter) opens the Freighter tier — and only it.
+    player.grantShip(shipModel('Clipper'), 'Hold');
+    const pool = wholeTreePool(player);
+    const creditsBefore = player.account.credits;
+
+    let pick = pickVisibleOffer(pool, 'New Boston', player);
+    expect(pick.mission.name).toBe('Intro [0]');
+    player.acceptMission(pick.mission);
+    player.checkLanded('New Greenland');
+
+    pick = pickVisibleOffer(pool, 'New Greenland', player);
+    expect(pick.mission.name).toBe('Intro [1 Freighter]');
+    player.acceptMission(pick.mission);
+    let events = player.checkLanded('Heartland');
+    expect(events[0].kind).toBe('completed');
+    // The verified freighter sum (the single-file pool's own figure).
+    expect(player.account.credits).toBe(creditsBefore + 10000 + 30000);
+
+    // The rest of the freighter line offers and completes at each hop (the
+    // picks are the tier's; the completion is the lifecycle, not a sum).
+    pick = pickVisibleOffer(pool, 'Heartland', player);
+    expect(pick.mission.name).toBe('Intro [2 Freighter]');
+    player.acceptMission(pick.mission);
+    events = player.checkLanded('Ingot');
+    expect(events[0].kind).toBe('completed');
+
+    pick = pickVisibleOffer(pool, 'Ingot', player);
+    expect(pick.mission.name).toBe('Intro [3 Freighter]');
+    player.acceptMission(pick.mission);
+    // The line's final hop lands at Hestia, the same terminus as the transport
+    // tier (intro missions.txt: Intro [3 Freighter] destination "Hestia").
+    events = player.checkLanded('Hestia');
+    expect(events[0].kind).toBe('completed');
+  });
+});
+
+describe('The fail action — the compatibility missions (GameAction.cpp:236-239, :481-504)', () => {
+  // `fail "<mission>"` fails the accepted mission carrying that name; a bare
+  // `fail` (failCaller) fails the mission owning the action. The reference's
+  // applied half (GameAction::Do, GameAction.cpp:481-504) iterates the
+  // player's accepted missions for the named form and calls
+  // PlayerInfo::FailMission (:2878-2887) for both. The offer path runs the
+  // accept first (MissionCallback, MissionAction.cpp:344-346) and the action
+  // second (:356) — the compatibility missions ride that order.
+
+  it('parses the named and the bare forms (GameAction.cpp:236-239)', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Fail Parse"
+	source "A"
+	on offer
+		fail "Other Mission"
+		fail
+`);
+    const mission = parseMission(root.children.find(n => n.tokenOr(0) === 'mission')!, player.conditions);
+    expect(mission.onOffer!.failNames).toEqual(['Other Mission']);
+    expect(mission.onOffer!.failCaller).toBe(true);
+    // An action without either form stays empty of the fail keys.
+    const plain = parseMission(parseData('mission "Test Plain"\nsource "A"\n')
+      .children.find(n => n.tokenOr(0) === 'mission')!, player.conditions);
+    expect(plain.onAccept.failNames).toEqual([]);
+    expect(plain.onAccept.failCaller).toBe(false);
+  });
+
+  it('a named fail lifts the accepted mission out of the list', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Fail Target"
+	source "A"
+mission "Test Fail Caster"
+	source "A"
+	on offer
+		fail "Test Fail Target"
+`);
+    // Parse both missions by name.
+    const missions = root.children.filter(n => n.tokenOr(0) === 'mission').map(n => parseMission(n, player.conditions));
+    const victim = missions.find(m => m.name === 'Test Fail Target')!;
+    const caster = missions.find(m => m.name === 'Test Fail Caster')!;
+    player.acceptMission(victim);
+    expect(player.acceptedMissions).toContain(victim);
+    // The caster's on-offer action fails the target (the reference's
+    // GameAction.cpp:482-490 loop over player.Missions()).
+    player.applyMissionAction(caster, caster.onOffer!);
+    expect(victim.failed).toBe(true);
+    expect(player.acceptedMissions).not.toContain(victim);
+    expect(player.conditions.get('Test Fail Target: failed')).toBe(1);
+    expect(player.conditions.get('Test Fail Target: active')).toBe(0);
+    // The caster itself is untouched (no failCaller on it, and it is not
+    // even accepted).
+    expect(caster.failed).toBe(false);
+  });
+
+  it('a bare fail fails the owning mission — and only when it is accepted', () => {
+    const player = freshPilot();
+    const root = parseData(`
+mission "Test Fail Self"
+	source "A"
+	on offer
+		fail
+`);
+    const self = parseMission(root.children.find(n => n.tokenOr(0) === 'mission')!, player.conditions);
+    // Not accepted: the reference's FailMission iterates the accepted list —
+    // a caller that is not in it is a no-op (PlayerInfo.cpp:2878-2887).
+    player.applyMissionAction(self, self.onOffer!);
+    expect(self.failed).toBe(false);
+    // Accepted: the offer path's order — the accept (MissionCallback) first,
+    // the action second (MissionAction.cpp:344-356) — fails the caller.
+    player.acceptMission(self);
+    player.applyMissionAction(self, self.onOffer!);
+    expect(self.failed).toBe(true);
+    expect(player.acceptedMissions).not.toContain(self);
+    expect(player.conditions.get('Test Fail Self: failed')).toBe(1);
+    // The repeat cap closes it for good (": offered" stands from the accept).
+    expect(self.canOfferAt('A', player)).toBe(false);
+  });
+
+  it('the real tree carries the mechanism on its compatibility missions', () => {
+    const player = freshPilot();
+    const roots = REGISTRY_FILES.map(f => parseData(readFileSync('endless-sky/' + f, 'utf8')));
+    const pool = buildMissionPool(buildMissionRegistry(roots), player.conditions);
+    // The Archon patch (drak missions.txt:147-156): fails the three old
+    // Archon missions by name, then itself.
+    const archon = pool.missions.find(m => m.name === 'Archon Personality Compatibility Patch')!;
+    expect(archon.onOffer!.failNames).toEqual([
+      'Drak guarding Korath space',
+      'Drak guarding Sayaiban',
+      'Drak guarding Void Sprites',
+    ]);
+    expect(archon.onOffer!.failCaller).toBe(true);
+    // The Spaceport Reminder Resetter (human missions.txt:4422-4432): sets
+    // its reminder conditions, then fails itself.
+    const resetter = pool.missions.find(m => m.name === 'Spaceport Reminder Resetter')!;
+    expect(resetter.onOffer!.failNames).toEqual([]);
+    expect(resetter.onOffer!.failCaller).toBe(true);
   });
 });

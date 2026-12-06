@@ -11,11 +11,20 @@
 
 export class ConditionsStore {
   private entries = new Map<string, number>();
-  private namedProviders = new Map<string, () => number>();
+  // The reference's ConditionEntry carries a get function AND an optional set
+  // function (ConditionsStore.cpp:130-150 — operator[] provisions the entry
+  // with the provider, and a write runs the provider's setter); a provider
+  // without a setter is read-only, like the reference's getFunction-only
+  // entries.
+  private namedProviders = new Map<string, { get: () => number; set?: ((value: number) => void) }>();
   // Insertion-ordered: the first prefix that matches the name wins, like the
   // reference's prefix-provider lookup (longest prefixes registered last
   // still match — the reference resolves by prefix match on the entry name).
-  private prefixedProviders: { prefix: string; fn: (nameWithoutPrefix: string) => number }[] = [];
+  private prefixedProviders: {
+    prefix: string;
+    get: (nameWithoutPrefix: string) => number;
+    set?: (nameWithoutPrefix: string, value: number) => void;
+  }[] = [];
 
   // A condition is true when the store holds a non-zero value for it.
   has(name: string): boolean {
@@ -28,17 +37,31 @@ export class ConditionsStore {
     if (this.entries.has(name)) return this.entries.get(name)!;
 
     const named = this.namedProviders.get(name);
-    if (named) return named();
+    if (named) return named.get();
 
-    for (const { prefix, fn } of this.prefixedProviders) {
-      if (name.startsWith(prefix)) return fn(name.slice(prefix.length));
+    for (const { prefix, get } of this.prefixedProviders) {
+      if (name.startsWith(prefix)) return get(name.slice(prefix.length));
     }
 
     return 0;
   }
 
   set(name: string, value: number): void {
-    if (this.isDerived(name)) return; // redundant: derived conditions are read-only
+    // A derived condition with a setter routes the write to it (the
+    // reference's provider set functions — e.g. "salary: " records the income,
+    // "license: " adds or removes the license). One without a setter stays
+    // read-only.
+    const named = this.namedProviders.get(name);
+    if (named) {
+      named.set?.(value);
+      return;
+    }
+    for (const { prefix, set } of this.prefixedProviders) {
+      if (name.startsWith(prefix)) {
+        set?.(name.slice(prefix.length), value);
+        return;
+      }
+    }
     if (value === 0) {
       this.entries.delete(name);
     } else {
@@ -47,29 +70,27 @@ export class ConditionsStore {
   }
 
   add(name: string, value: number): void {
-    if (this.isDerived(name)) return; // silent fail, like the reference
     this.set(name, this.get(name) + value);
   }
 
   // Register a named derived condition (exact-name match, e.g. "total ships").
-  provideNamed(name: string, fn: () => number): void {
-    this.namedProviders.set(name, fn);
+  provideNamed(name: string, get: () => number, set?: (value: number) => void): void {
+    this.namedProviders.set(name, { get, set });
     // A primary value registered before the provider would shadow it; clear it.
     this.entries.delete(name);
   }
 
   // Register a prefixed derived condition (e.g. "ships: " → "ships: Fighter").
-  providePrefixed(prefix: string, fn: (nameWithoutPrefix: string) => number): void {
-    this.prefixedProviders.push({ prefix, fn });
+  providePrefixed(
+    prefix: string,
+    get: (nameWithoutPrefix: string) => number,
+    set?: (nameWithoutPrefix: string, value: number) => void,
+  ): void {
+    this.prefixedProviders.push({ prefix, get, set });
   }
 
   // Apply a set of "set" conditions (from a start scenario's conditions block).
   apply(set: Set<string>): void {
     for (const name of set) this.set(name, 1);
-  }
-
-  private isDerived(name: string): boolean {
-    if (this.namedProviders.has(name)) return true;
-    return this.prefixedProviders.some(p => name.startsWith(p.prefix));
   }
 }

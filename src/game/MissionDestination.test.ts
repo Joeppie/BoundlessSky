@@ -38,7 +38,7 @@ import type { DataNode } from '../data/DataNode.ts';
 import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
 import { indexPlanetsToSystems } from '../data/UniverseData.ts';
 import { parseMission } from './Mission.ts';
-import { pickMissionOffer } from './MissionPool.ts';
+import { pickMissionOffer, buildOfferList } from './MissionPool.ts';
 import { buildMissionMarkers } from './MissionMap.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
@@ -141,6 +141,14 @@ function poolFor(player: PlayerInfo): MissionPool {
   return parseIntroMissionPool(introRoot(), player.conditions);
 }
 
+// A single pick: build the offerable list for the planet (the CreateMissions
+// equivalent — PlayerInfo.cpp:4839-4876, once per landing) and pick from it
+// (the MissionToOffer equivalent — :2554-2568). Mirrors the app's two-phase
+// offer step.
+function pickAt(pool: MissionPool, planet: string, player: PlayerInfo) {
+  return pickMissionOffer(buildOfferList(pool, planet, player), player);
+}
+
 function missionByName(pool: MissionPool, name: string) {
   const mission = pool.missions.find(m => m.name === name);
   if (!mission) throw new Error(`mission "${name}" not found in the pool`);
@@ -197,11 +205,18 @@ describe('The pool sweep against the planet data (drift guard)', () => {
 
 describe('Midgard Intro [1 Transport Alt] — destination Norn', () => {
   // The pilot the offer step sees: a Transport ship (the tier the mission's
-  // toOffer gates on) and the Midgard line's first mission done. The Shuttle
-  // (6 bunks − 1 crew = 5) carries the mission's two passengers.
+  // toOffer gates on) and the Midgard line's first mission done. The Alt and
+  // non-Alt [1 Transport] missions are mutually exclusive on the fleet's
+  // passenger space (the reference's "passenger space" condition,
+  // PlayerInfo.cpp:4301-4306 — bunks − required crew summed over the fleet):
+  // the Alt mission gates `"passenger space" < 5`, the non-Alt `>= 5`. The
+  // Arrow (Transport, 5 bunks − 1 crew = 4) lands on the Alt side and still
+  // carries the mission's two passengers. (The Shuttle — 6 − 1 = 5 — offers
+  // the non-Alt mission instead; that is the reference's behavior, and the
+  // reason this pilot flies the Arrow.)
   function midgardPilot(): PlayerInfo {
     const player = freshPilot();
-    player.grantShip(shipModel('Shuttle'), 'Testbed');
+    player.grantShip(shipModel('Arrow'), 'Testbed');
     player.conditions.add('Midgard Intro [0]: done', 1);
     player.planetName = 'Asgard';
     return player;
@@ -212,7 +227,7 @@ describe('Midgard Intro [1 Transport Alt] — destination Norn', () => {
     const pool = poolFor(player);
     const { isLandable, planetToSystem } = landability();
 
-    const pick = pickMissionOffer(pool, 'Asgard', player);
+    const pick = pickAt(pool, 'Asgard', player);
     expect(pick?.mission.name).toBe('Midgard Intro [1 Transport Alt]');
     expect(pick?.blocked).toBe(false);
     const mission = pick!.mission;
@@ -288,7 +303,7 @@ describe('Midgard Intro [2 Transport Alt] — source Norn', () => {
       expect(mission.canOfferAt(planet, player), `canOfferAt(${planet})`).toBe(false);
     }
     // The offer step picks nothing at the line's next planet either.
-    expect(pickMissionOffer(pool, 'Asgard', player)?.mission.name).not.toBe('Midgard Intro [2 Transport Alt]');
+    expect(pickAt(pool, 'Asgard', player)?.mission.name).not.toBe('Midgard Intro [2 Transport Alt]');
   });
 });
 

@@ -105,7 +105,7 @@ describe('Mission grammar (the keys the quest line uses)', () => {
     const mission = parseOne(`
 	priority
 	non-blocking
-	offer precedence 3
+	"offer precedence" 3
 	invisible
 	autosave
 `);

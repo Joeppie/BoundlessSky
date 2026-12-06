@@ -38,6 +38,13 @@ export class Account {
   credits = 0;
   creditScore = 400;
   mortgages: Mortgage[] = [];
+  // The salary income map (the reference's Accounts::salariesIncome —
+  // Accounts.h): "salary: <name>" reads and writes it (PlayerInfo.cpp:
+  // 4049-4059 — SetSalaryIncome). Mission actions write it ("salary: Turner
+  // Incorporated" = 2000, hai missions.txt); the crew-wage mechanics the
+  // reference runs it through (CrewSalariesOwed, the monthly pay day) are
+  // not modeled — the condition is carried (docs/LIMITS.md).
+  salaries = new Map<string, number>();
 
   constructor(node?: DataNode, clearFirst = true) {
     if (node) this.load(node, clearFirst);
@@ -48,6 +55,7 @@ export class Account {
       this.credits = 0;
       this.creditScore = 400;
       this.mortgages = [];
+      this.salaries.clear();
     }
     for (const child of node.children) {
       const key = child.tokens[0];

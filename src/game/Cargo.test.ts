@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
 import { parseMission, type Mission } from './Mission.ts';
-import { pickMissionOffer } from './MissionPool.ts';
+import { pickMissionOffer, buildOfferList } from './MissionPool.ts';
 import { buildMissionMarkers } from './MissionMap.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
@@ -58,6 +58,15 @@ function poolFor(player: PlayerInfo): MissionPool {
   return parseIntroMissionPool(introRoot(), player.conditions);
 }
 
+// A single pick: build the offerable list for the planet (the CreateMissions
+// equivalent — PlayerInfo.cpp:4839-4876, once per landing) and pick from it
+// (the MissionToOffer equivalent — :2554-2568). Mirrors the app's two-phase
+// offer step; the once-per-landing roll semantics are pinned in
+// MissionLine.test.ts.
+function pickAt(pool: MissionPool, planet: string, player: PlayerInfo) {
+  return pickMissionOffer(buildOfferList(pool, planet, player), player);
+}
+
 // A pilot with a ship and Intro [0] accepted, with the pool bound to the
 // player's conditions.
 function pilotWithIntro(ship: string): { player: PlayerInfo; intro: Mission } {
@@ -103,7 +112,7 @@ describe('Mission cargo and passenger reservations (CargoHold::AddMissionCargo)'
 
     // Intro [1 Freighter]: 48 tons of vaccines + James.
     const pool = poolFor(player);
-    const pick = pickMissionOffer(pool, 'New Greenland', player);
+    const pick = pickAt(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Freighter]');
     expect(pick?.blocked).toBe(false);
     player.acceptMission(pick!.mission);
@@ -151,7 +160,7 @@ describe('Mission cargo and passenger reservations (CargoHold::AddMissionCargo)'
     const transport = pool.missions.find(m => m.name === 'Intro [1 Transport]')!;
     expect(transport.canOfferAt('New Greenland', player)).toBe(true);
     expect(transport.canAccept(player)).toBe(false); // 5 passengers > 4 bunks
-    const pick = pickMissionOffer(pool, 'New Greenland', player);
+    const pick = pickAt(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Transport]');
     expect(pick?.blocked).toBe(true);
     // BlockedMessage: one bunk short → "another bunk" (Mission.cpp:1207-1213).

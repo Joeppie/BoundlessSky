@@ -137,19 +137,22 @@ mission "Test Marks"
     expect([...mission.unmarkedSystems]).toEqual(['Already Gone']);
   });
 
-  it('warns on the LocationFilter forms — not the condition model (Mission.cpp:327-328, :336-337)', () => {
+  it('parses the LocationFilter forms (Mission.cpp:327-328, :336-337)', () => {
     const warnings: string[] = [];
-    parseOne(`
+    const mission = parseOne(`
 mission "Test Filters"
 	waypoint
 		system "Alpha Centauri"
 	stopover
 		planet "Aera"
 `, new ConditionsStore(), (m) => warnings.push(m));
-    expect(warnings).toEqual([
-      'Skipping "waypoint" location filter — not modeled at intro scale',
-      'Skipping "stopover" location filter — not modeled at intro scale',
-    ]);
+    // The filter language is modeled now (gap #8): each form parses into its
+    // filter list, and the picks resolve at instantiate (instantiateLocation).
+    expect(warnings).toEqual([]);
+    expect(mission.waypointFilters.length).toBe(1);
+    expect([...mission.waypointFilters[0].systems]).toEqual(['Alpha Centauri']);
+    expect(mission.stopoverFilters.length).toBe(1);
+    expect([...mission.stopoverFilters[0].planets]).toEqual(['Aera']);
   });
 
   it('parses on enter/on land named and generic, on waypoint/on stopover', () => {
@@ -173,25 +176,31 @@ mission "Test Triggers"
     expect(mission.onStopover).not.toBeNull();
   });
 
-  it('warns on the generic on-enter/on-land LocationFilter children (MissionAction.cpp:112-125)', () => {
+  it('parses the generic on-enter/on-land LocationFilter children (MissionAction.cpp:112-125)', () => {
     const warnings: string[] = [];
-    parseOne(`
+    const mission = parseOne(`
 mission "Test Generic Filter"
 	on enter
 		system
 			attributes "rim"
 		log "Entered the rim."
 `, new ConditionsStore(), (m) => warnings.push(m));
-    expect(warnings).toEqual(['Skipping on-enter system/planet location filter — not modeled at intro scale']);
+    // GameAction carries the system/planet filters (MissionAction.cpp:112-125)
+    // and canBeDone matches them against the player's location (:295-300).
+    expect(warnings).toEqual([]);
+    const enter = mission.genericOnEnter[0];
+    expect(enter.systemFilter.isEmpty).toBe(false);
+    expect(enter.systemFilter.attributes).toEqual([['rim']]);
+    expect(enter.logEntries.length).toBe(1);
   });
 
   it('the real Delve [2.1] mark and on-enter parse silently (intro missions.txt:2199, :2211-2212)', () => {
     const player = freshPilot();
     const warnings: string[] = [];
     const pool = parseIntroMissionPool(introRoot(), player.conditions, (m) => warnings.push(m));
-    // No warning mentions the Delve line's mark / on-enter keys anymore
-    // (the pool's remaining warnings are the conversation fall-throughs
-    // and the two clearance keys — MissionLine.test.ts pins the count).
+    // No warning mentions the Delve line's mark / on-enter keys anymore —
+    // gap #8 parses the whole intro file silently now (MissionLine.test.ts
+    // pins the count at 0).
     expect(warnings.some(w => w.includes('Delve Intro [2.1'))).toBe(false);
     const mission = pool.missions.find(m => m.name === 'Delve Intro [2.1 Interceptor]')!;
     expect([...mission.markedSystems]).toEqual(['Procyon']);

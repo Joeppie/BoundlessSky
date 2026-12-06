@@ -37,6 +37,13 @@ export class Date {
   }
 
   private weekday(): string {
+    const DAYS = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    return DAYS[this.weekdayNumber()];
+  }
+
+  // The reference's Date::WeekdayNumberOffset (Date.cpp:346-359): Zeller's
+  // congruence, Saturday = 0 (the Weekday() table, :362).
+  weekdayNumber(): number {
     let day = this.day;
     let month = this.month;
     let year = this.year;
@@ -44,9 +51,28 @@ export class Date {
       year -= 1;
       month += 12;
     }
-    const offset = (day + Math.floor((13 * (month + 1)) / 5) + year + Math.floor(year / 4) + 6 * Math.floor(year / 100) + Math.floor(year / 400)) % 7;
-    const DAYS = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-    return DAYS[offset];
+    return (day + Math.floor((13 * (month + 1)) / 5) + year + Math.floor(year / 4) + 6 * Math.floor(year / 100) + Math.floor(year / 400)) % 7;
+  }
+
+  // The reference's Date::DaysSinceYearStart (Date.cpp:302-309): the day
+  // count from January 1. NOTE the reference's SIMPLIFIED leap rule here —
+  // `!(Year() % 4)` alone, no century exclusion (unlike the full Gregorian
+  // count in daysSinceEpoch and the reference's own advance()) — a faithful
+  // port keeps the quirk (the "day" / "month" / "year" conditions read it).
+  daysSinceYearStart(): number {
+    if (!this.valid()) return 0;
+    const MDAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let result = this.day + MDAYS[this.month - 1];
+    // Add 1 if this is a leap year and it is after February.
+    if (this.month > 2 && !(this.year % 4)) ++result;
+    return result;
+  }
+
+  // The reference's Date::DaysUntilYearEnd (Date.cpp:313-318) — the same
+  // simplified leap rule.
+  daysUntilYearEnd(): number {
+    if (!this.valid()) return 0;
+    return (this.year % 4 ? 365 : 366) - this.daysSinceYearStart();
   }
 
   // The reference's Date::DaysSinceEpoch — day number in the reference's

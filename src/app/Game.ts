@@ -24,9 +24,10 @@ import { OutfitterScreen } from '../ui/OutfitterScreen';
 import { CheatMenuScreen } from '../ui/CheatMenuScreen';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
-import { loadPlanet, loadPlanetSpecNames } from '../data/PlanetData';
+import { loadPlanet, loadPlanetSpecNames, loadPlanetFacts } from '../data/PlanetData';
 import { loadSystem } from '../data/SystemData';
 import { loadUniverse, planRoute, type UniverseEntry } from '../data/UniverseData';
+import type { LocationContext, PlanetFacts, SystemFacts } from '../game/LocationFilter';
 import { NEIGHBOR_DISTANCE } from '../game/System';
 import { loadStarMasses } from '../data/StarsData';
 import { loadMinables } from '../data/MinablesData';
@@ -43,7 +44,7 @@ import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { loadPhrases } from '../data/PhraseData';
 import { Phrase, type PhraseRegistry } from '../game/Phrase';
-import { pickMissionOffer } from '../game/MissionPool';
+import { pickMissionOffer, buildOfferList } from '../game/MissionPool';
 import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
 import { loadCommodities } from '../data/CommoditiesData';
@@ -522,8 +523,11 @@ export class Game {
       checkDrive: () => this.hasDrive(),
       getMissionMarkers: () => this.mapMissionMarkers(),
       onLand: (spec, system) => {
-        this.player.systemName = system.name;
-        this.player.planetName = spec.name;
+        // The reference's Land records the planet move (previousPlanet,
+        // PlayerInfo.cpp:2106) and Visit(planet) marks it visited
+        // (:3159-3164); SetSystem keeps the current system in step.
+        this.player.setSystem(system.name);
+        this.player.landOn(spec.name);
         // The reference's landing step: StepMissions runs the mission
         // fail/complete/visit dialogs, then the PlanetPanel opens and its
         // step offers the next mission (PlayerInfo.cpp:1823-1829).
@@ -534,7 +538,15 @@ export class Game {
         // (Engine::EnterSystem → AdvanceDate) — the arrival re-places the
         // planets on the new date.
         this.advanceDateWithDeadlineCheck();
-        this.player.systemName = system.name;
+        // SetSystem moves previousSystem (PlayerInfo.cpp:986-991); the
+        // hyperspace exit sets the system entry (Engine.cpp:1835-1837). The
+        // reduction: this warp path does not distinguish the jump drive from
+        // the hyperdrive (the reference reads flagship->IsUsingJumpDrive()),
+        // so the entry records "hyperdrive". planetName is the arrival view's
+        // target, not a landing — the reference marks the planet visited only
+        // at Land (onLand → landOn).
+        this.player.setSystem(system.name);
+        this.player.entry = 'hyperdrive';
         this.player.planetName = planetName ?? '';
         // The reference's system-entry mission routing: the flagship's
         // JUMP event (Engine.cpp:491-495 → PlayerInfo.cpp:2903-2904 →
@@ -631,7 +643,12 @@ export class Game {
   // (the e2e walks the quest line's completion path through this).
   landAt(planetName: string): boolean {
     if (!this.player.isLoaded()) return false;
-    this.player.planetName = planetName;
+    // landOn records the planet move (previousPlanet) and the visit
+    // (visitedPlanets) the way the reference's Land does (PlayerInfo.cpp:
+    // 2106, :3159-3164). The debug surface does not move the system (the
+    // e2e walks the line planet-by-planet; the missions resolve by planet
+    // name through the planet→system index).
+    this.player.landOn(planetName);
     this.resumeScene = 'planet';
     void this.runLandingMissions();
     return true;
@@ -752,12 +769,16 @@ export class Game {
 
   // --- star map knowledge and routing --------------------------------------
 
-  // The reference's PlayerInfo::Visit: mark the current system visited and
-  // seen, plus everything within the neighbor distance seen (links included —
-  // VisibleNeighbors). Called on game start and on every system entry.
+  // The reference's PlayerInfo::Visit (PlayerInfo.cpp:3149-3156): mark the
+  // current system visited and seen, plus everything within the neighbor
+  // distance seen (links included — VisibleNeighbors), under the hidden rule
+  // (`if(!neighbor->Hidden() || system.Links().contains(neighbor))`). Called
+  // on game start and on every system entry.
   private async visitCurrentSystem(): Promise<void> {
     const name = this.player.systemName;
     if (!name) return;
+    // The knowledge resolver the Visit rule's hidden check reads.
+    await this.injectPlayerLocation();
     let universe: Map<string, UniverseEntry>;
     try {
       universe = await loadUniverse((m) => console.warn(m));
@@ -767,12 +788,12 @@ export class Game {
     this.player.visitSystem(name);
     const here = universe.get(name);
     if (!here) return;
-    for (const link of here.links) this.player.markSeen(link);
+    for (const link of here.links) this.player.markSeenNeighbor(name, link);
     for (const entry of universe.values()) {
       if (entry.name === name) continue;
       const dx = entry.pos.x - here.pos.x;
       const dy = entry.pos.y - here.pos.y;
-      if (Math.hypot(dx, dy) <= NEIGHBOR_DISTANCE) this.player.markSeen(entry.name);
+      if (Math.hypot(dx, dy) <= NEIGHBOR_DISTANCE) this.player.markSeenNeighbor(name, entry.name);
     }
   }
 
@@ -908,6 +929,108 @@ export class Game {
     return pool;
   }
 
+  // The location world the mission filters match against (LocationFilter.ts):
+  // the galaxy index (systems, links, attributes, hidden/shrouded, planet
+  // names) and the planet-facts index (attributes, government, system,
+  // spaceport). Memoized over the fetches — the indexes are global; the
+  // per-player context (which references the player's live visited sets) is
+  // wired by injectPlayerLocation.
+  private locationWorld: Promise<{
+    universe: Map<string, UniverseEntry>;
+    planetFacts: Map<string, PlanetFacts>;
+  }> | null = null;
+
+  private ensureLocationWorld(): Promise<{
+    universe: Map<string, UniverseEntry>;
+    planetFacts: Map<string, PlanetFacts>;
+  }> {
+    if (!this.locationWorld) {
+      this.locationWorld = Promise.all([
+        loadUniverse((m) => console.warn(m)),
+        loadPlanetFacts((m) => console.warn(m)),
+      ]).then(([universe, planetFacts]) => ({ universe, planetFacts }));
+      // A failed attempt must not poison later attempts.
+      this.locationWorld.catch(() => { this.locationWorld = null; });
+    }
+    return this.locationWorld;
+  }
+
+  // Wire the player's location context, knowledge resolver and hyperjump
+  // distance. The context references the player's live visited sets, so it is
+  // (re)built per player — the offer step, the job-board step and the visit
+  // marking all call it before they read the world. The distance is the
+  // reference's DistanceMap::Days reduced to the hyperlane BFS under the
+  // knowledge gate (the same gate planRoute applies: a hop is takeable when
+  // the far end is seen and one end is visited); -1 when there is no route.
+  async injectPlayerLocation(): Promise<void> {
+    let world: { universe: Map<string, UniverseEntry>; planetFacts: Map<string, PlanetFacts> };
+    try {
+      world = await this.ensureLocationWorld();
+    } catch {
+      return;
+    }
+    const { universe, planetFacts } = world;
+    // The planet facts with the reference's government fallback: a planet
+    // without an explicit government follows its system's (Planet.cpp:631-634).
+    const planets = new Map<string, PlanetFacts>();
+    for (const [name, facts] of planetFacts) {
+      const system = facts.system ? universe.get(facts.system) : undefined;
+      planets.set(name, {
+        attributes: facts.attributes,
+        government: facts.government || system?.government || '',
+        system: facts.system,
+        hasSpaceport: facts.hasSpaceport,
+      });
+    }
+    const systems = new Map<string, SystemFacts>();
+    for (const [name, entry] of universe) {
+      systems.set(name, {
+        government: entry.government,
+        attributes: entry.attributes ?? [],
+        links: entry.links,
+        planetNames: entry.planetNames ?? [],
+      });
+    }
+    const player = this.player;
+    const distance = (from: string, to: string): number => {
+      if (!universe.has(from) || !universe.has(to)) return -1;
+      if (from === to) return 0;
+      const reached = new Set<string>([from]);
+      const queue: Array<[string, number]> = [[from, 0]];
+      while (queue.length > 0) {
+        const [cur, d] = queue.shift()!;
+        const entry = universe.get(cur);
+        if (!entry) continue;
+        for (const link of entry.links) {
+          if (reached.has(link)) continue;
+          // The knowledge gate (DistanceMap::CheckLink, reduced to the
+          // hyperlane graph): the far end must be seen and one end visited.
+          if (!player.seenSystems.has(link)) continue;
+          if (!player.visitedSystems.has(cur) && !player.visitedSystems.has(link)) continue;
+          if (link === to) return d + 1;
+          reached.add(link);
+          queue.push([link, d + 1]);
+        }
+      }
+      return -1;
+    };
+    player.locationContext = {
+      planets,
+      systems,
+      distance,
+      visitedSystems: player.visitedSystems,
+      visitedPlanets: player.visitedPlanets,
+      rand: () => player.rand(),
+    };
+    player.systemKnowledge = (name) => {
+      const entry = universe.get(name);
+      return entry
+        ? { hidden: entry.hidden ?? false, shrouded: entry.shrouded ?? false, links: entry.links }
+        : undefined;
+    };
+    player.hyperjumpDistance = distance;
+  }
+
   // Missions offered during the current planet visit, and missions whose
   // blocked message was shown during it. The reference rebuilds its offer list
   // on every landing (CreateMissions in Land, PlayerInfo.cpp:1827) — these two
@@ -916,6 +1039,16 @@ export class Game {
   // landing, and a blocked mission's message shows once per visit.
   private offeredThisVisit = new Set<string>();
   private blockedShown = new Set<string>();
+  // The offerable list for the current visit — the reference's availableMissions
+  // after CreateMissions (PlayerInfo.cpp:4839-4876). Built once per landing
+  // (runLandingMissions at the visit boundary; lazily by runOfferStep for the
+  // start flow, where no landing step ran) and read by every step-loop pick:
+  // the CanOffer evaluation (and any `random` gate it carries) runs at the
+  // build, not per pick. null = not built for this visit; [] = built and
+  // empty. A mission consumed during the visit (offered and accepted/declined/
+  // deferred, or silently auto-accepted) is lifted from it by the caller — the
+  // reference's MissionCallback splices/pops it (PlayerInfo.cpp:2803-2839).
+  private offerCache: Mission[] | null = null;
 
   // The reference's planet-panel step: offer the mission the planet offers
   // (PlanetPanel.cpp:186-198 → MissionToOffer, falling back to
@@ -929,83 +1062,194 @@ export class Game {
     let pool: MissionPool;
     try {
       pool = await this.ensureMissionPool();
+      // The location world the pick's filter instantiation reads (the
+      // reference's DistanceMap + planet table are always present).
+      await this.injectPlayerLocation();
     } catch (err) {
       console.warn('mission pool failed to load', err);
       return;
     }
     if (!this.player.isLoaded()) return;
-    const pick = pickMissionOffer(pool, this.player.planetName, this.player);
-    if (!pick) return;
+    // The offerable list is the reference's availableMissions after
+    // CreateMissions (PlayerInfo.cpp:4839-4876) — built ONCE per landing.
+    // runLandingMissions builds it at the visit boundary; the start flow
+    // (shipyard leave → first menu entry) has no landing step, so the build
+    // runs lazily here. Either way the CanOffer evaluation — and any `random`
+    // gate it carries — rolls once per visit, not once per step (the
+    // reference's CreateMissions runs on Land, :1827-1829; MissionToOffer
+    // scans the fixed list, :2554-2568).
+    if (this.offerCache === null)
+      this.offerCache = buildOfferList(pool, this.player.planetName, this.player);
+    // The reference's planet-panel step (PlanetPanel::Step, PlanetPanel.cpp:
+    // 96, :190-198) offers one mission per step: an offer that carries no
+    // conversation and no dialog is accepted with no UI (Mission.cpp:
+    // 1352-1356 — the auto-accept; MissionAction.cpp:344-346 — the no-
+    // conversation/no-dialog branch), MissionCallback lifts it out of the
+    // available list, its on-offer action runs, and the next step offers the
+    // next mission. The loop runs until a mission produces UI — its
+    // conversation or dialog — or none is offerable. The compatibility
+    // missions ride the silent path: at New Boston the whole tree's first
+    // step picks the Archon patch (byte-order first, every gate passing),
+    // which fails itself on offer (GameAction.cpp:503-504), so the step
+    // after it offers Intro [0] — the first mission that produces UI, which
+    // is what the player (and the e2e) sees.
+    for (;;) {
+      if (!this.player.isLoaded()) return;
+      const pick = pickMissionOffer(this.offerCache, this.player);
+      if (!pick) return;
 
-    // The reference instantiates every offerable mission at every landing
-    // (CreateMissions, PlayerInfo.cpp:4862); the instantiation's destination
-    // fallback (Mission.cpp:1570-1578) replaces a destination that is not a
-    // valid planet with the player's planet. This build's validity rule and
-    // the fallback itself: Mission.resolveDestinationFallback. The pick's
-    // mission carries the resolved destination into its offer text, its
-    // acceptance (the deadline resolves from it) and its completion.
-    await this.applyDestinationFallback(pick.mission, this.player.planetName);
+      // The reference instantiates every offerable mission at every landing
+      // (CreateMissions, PlayerInfo.cpp:4862); the instantiation's destination
+      // fallback (Mission.cpp:1570-1578) replaces a destination that is not a
+      // valid planet with the player's planet. This build's validity rule and
+      // the fallback itself: Mission.resolveDestinationFallback. The pick's
+      // mission carries the resolved destination into its offer text, its
+      // acceptance (the deadline resolves from it) and its completion.
+      await this.applyDestinationFallback(pick.mission, this.player.planetName);
 
-    if (pick.blocked) {
-      // Can be offered but not accepted: the reference shows the mission's
-      // blocked message (HandleBlockedMissions). A mission without one stays
-      // silent — the reference's BlockedMessage is empty for those
-      // (Mission.cpp:1187-1189), the intro mission among them.
-      if (this.blockedShown.has(pick.mission.name)) return;
-      // The reference's BlockedMessage: "<conditions>" from the mission
-      // (Mission.cpp:1216), "<capacity>" from the player's free space
-      // (:1186-1236 — PlayerInfo.capacityText).
-      const blocked = pick.mission.blockedText(this.player)
-        .replace('<capacity>', this.player.capacityText(pick.mission));
-      const text = this.missionText(pick.mission, blocked);
-      if (!text) return;
-      this.blockedShown.add(pick.mission.name);
-      this.showScreen(new DialogScreen({
-        title: 'Missions',
-        text,
-        onOk: () => this.enterPlanetMenu(),
-      }));
-      return;
+      if (pick.blocked) {
+        // Can be offered but not accepted: the reference shows the mission's
+        // blocked message (HandleBlockedMissions). A mission without one stays
+        // silent — the reference's BlockedMessage is empty for those
+        // (Mission.cpp:1187-1189), the intro mission among them.
+        if (this.blockedShown.has(pick.mission.name)) return;
+        // The reference's BlockedMessage: "<conditions>" from the mission
+        // (Mission.cpp:1216), "<capacity>" from the player's free space
+        // (:1186-1236 — PlayerInfo.capacityText).
+        const blocked = pick.mission.blockedText(this.player)
+          .replace('<capacity>', this.player.capacityText(pick.mission));
+        const text = this.missionText(pick.mission, blocked);
+        if (!text) return;
+        this.blockedShown.add(pick.mission.name);
+        this.showScreen(new DialogScreen({
+          title: 'Missions',
+          text,
+          onOk: () => this.enterPlanetMenu(),
+        }));
+        return;
+      }
+
+      if (this.offeredThisVisit.has(pick.mission.name)) return;
+      this.offeredThisVisit.add(pick.mission.name);
+      const showedUi = await this.offerMission(pool, pick.mission);
+      if (showedUi) return;
+      // Silent: the mission was accepted with no UI (and its on-offer action
+      // ran — the compatibility missions' fails fail them). Lift it from the
+      // cached list — the reference's MissionCallback splices the accepted
+      // mission out of availableMissions (PlayerInfo.cpp:2803-2820) — and the
+      // next step offers the next mission.
+      this.liftFromOfferCache(pick.mission);
     }
-
-    if (this.offeredThisVisit.has(pick.mission.name)) return;
-    this.offeredThisVisit.add(pick.mission.name);
-    await this.offerMission(pool, pick.mission);
   }
 
-  // Show one mission's offer: its on-offer conversation, or — when the mission
-  // carries none — the reference's automatic accept (Mission.cpp:1352-1356).
-  private async offerMission(pool: MissionPool, mission: Mission): Promise<void> {
+  // Lift a mission from the cached offerable list — the reference's
+  // MissionCallback splice (accept, PlayerInfo.cpp:2803-2820) and pop_front
+  // (decline / defer, :2831-2839) lifting it out of availableMissions. A
+  // mission offered and resolved during the visit never re-rides the list.
+  private liftFromOfferCache(mission: Mission): void {
+    if (!this.offerCache) return;
+    const index = this.offerCache.indexOf(mission);
+    if (index >= 0) this.offerCache.splice(index, 1);
+  }
+
+  // The reference's CreateMissions offer half (PlayerInfo.cpp:4839-4876) for
+  // the current planet: build the offerable list once and cache it. The build
+  // reads the location world (the reference's DistanceMap + planet table are
+  // always present at CreateMissions), so it injects it first. A failed load
+  // leaves the cache null — runOfferStep retries the build lazily on the next
+  // pick.
+  private async buildOfferCache(): Promise<void> {
+    let pool: MissionPool;
+    try {
+      pool = await this.ensureMissionPool();
+      await this.injectPlayerLocation();
+    } catch (err) {
+      console.warn('mission pool failed to load', err);
+      return;
+    }
     if (!this.player.isLoaded()) return;
+    this.offerCache = buildOfferList(pool, this.player.planetName, this.player);
+  }
+
+  // Show one mission's offer — the reference's Mission::Do(OFFER) with the UI
+  // (PlanetPanel.cpp:193-195 → MissionAction.cpp:316-357): the on-offer
+  // conversation when the action carries one, else its dialog text (the
+  // MissionOfferDialog's Accept/Decline pair, DialogPanel.cpp:159-172, :305,
+  // :311), else the automatic accept (Mission.cpp:1352-1356). The action's
+  // GameAction half (logs, conditions, marks, fails) runs when the offer
+  // shows (MissionAction.cpp:356 — action.Do follows the panel push).
+  // Returns whether the offer produced UI — a silent auto-accept returns
+  // false and the caller's step loop offers the next mission.
+  private async offerMission(pool: MissionPool, mission: Mission): Promise<boolean> {
+    if (!this.player.isLoaded()) return false;
     // A relative deadline resolves before the offer shows: the offer text
     // fills <day>/<date> from it (the reference resolves at Instantiate,
     // Mission.cpp:1639-1640).
     await this.resolveMissionDeadline(mission);
-    if (!this.player.isLoaded()) return;
+    if (!this.player.isLoaded()) return false;
 
     const conversationNode = mission.onOfferConversationNode
       ?? (mission.onOfferConversation
         ? pool.conversationNodes.get(mission.onOfferConversation) ?? null
         : null);
-    if (!conversationNode) {
-      // No on-offer conversation: the reference auto-accepts the offer.
-      await this.acceptOfferedMission(mission);
-      this.enterPlanetMenu();
-      return;
+    const runOfferAction = (): void => {
+      if (mission.onOffer) this.player.applyMissionAction(mission, mission.onOffer);
+    };
+    if (conversationNode) {
+      runOfferAction();
+      this.showScreen(new ConversationScreen(
+        this.audio,
+        this.player,
+        {
+          mode: 'mission',
+          mission,
+          conversationNode,
+          substitutions: pool.substitutions,
+          phrases: this.phrases,
+          title: this.missionText(mission, mission.title),
+          onDone: (endpoint) => this.finishMission(mission, endpoint),
+        },
+      ));
+      return true;
     }
-    this.showScreen(new ConversationScreen(
-      this.audio,
-      this.player,
-      {
-        mode: 'mission',
-        mission,
-        conversationNode,
-        substitutions: pool.substitutions,
-        phrases: this.phrases,
+    // No conversation: the action's dialog, when it carries one (the
+    // reference's MissionOfferDialog), renders through the same phrase +
+    // substitution layer the mission text uses. Named phrase lines draw
+    // through the registry; an anonymous phrase falls back to its node text
+    // (the phrase hook receives the empty name — documented partial).
+    const dialog = mission.onOffer?.dialog;
+    if (dialog && !dialog.isEmpty()) {
+      const raw = dialog.text(name => {
+        if (!name) return '';
+        const phrase = this.phrases?.find(name);
+        return phrase ? phrase.get() : name;
+      });
+      const text = this.missionText(mission, raw);
+      runOfferAction();
+      this.showScreen(new DialogScreen({
         title: this.missionText(mission, mission.title),
-        onDone: (endpoint) => this.finishMission(mission, endpoint),
-      },
-    ));
+        text,
+        okLabel: '[ Accept ]',
+        cancelLabel: '[ Decline ]',
+        onOk: () => {
+          void this.finishMission(mission, -1);
+        },
+        onCancel: () => {
+          void this.finishMission(mission, -2);
+        },
+      }));
+      return true;
+    }
+    // No conversation, no dialog: the reference auto-accepts the offer
+    // (Mission.cpp:1352-1356 — MissionCallback(ACCEPT)), then runs the
+    // action's GameAction half (MissionAction.cpp:356). The accept carries
+    // no UI, so the caller's step loop offers the next mission — the planet
+    // menu is already on screen. The compatibility missions fail themselves
+    // here (GameAction.cpp:503-504 — the bare fail), lifting them out of
+    // the offerable set for the rest of the visit.
+    await this.acceptOfferedMission(mission);
+    runOfferAction();
+    return false;
   }
 
   // Resolve a mission's relative deadline from the star map (the reference's
@@ -1169,8 +1413,20 @@ export class Game {
     } else if (endpoint === -2 || endpoint === -5) {
       this.player.declineMission(mission);
     } else if (endpoint === -3 || endpoint === -6) {
+      // Defer: no condition is written (the mission stays offerable —
+      // Mission::Do(DEFER) writes none, PlayerInfo.cpp:2835-2839), the visit
+      // set keeps it from re-popping now, and the on-defer action runs
+      // (Mission.cpp:383, the DEFER trigger).
       this.offeredThisVisit.add(mission.name);
+      if (mission.onDefer) this.player.applyMissionAction(mission, mission.onDefer);
     }
+    // Every endpoint lifts the mission out of the available list — the
+    // reference's MissionCallback splices it into the accepted list (accept,
+    // PlayerInfo.cpp:2803-2820) or pops it (decline / defer, :2831-2839); the
+    // cached list mirrors that, so the mission never re-rides this visit's
+    // picks. (A deferred mission writes no condition and re-offers at the next
+    // landing — the visit boundary rebuilds the list.)
+    this.liftFromOfferCache(mission);
     // The conversation pops and the player is back on the planet either way —
     // the planet menu, here. No splash: the player never left the planet.
     this.enterPlanetMenu();
@@ -1212,6 +1468,10 @@ export class Game {
       // The KnowsName mission half (PlayerInfo.cpp:3131-3143) reads the
       // planet→system index through the resolver.
       this.player.planetSystemResolver = (name) => index.get(name);
+      // The location world the job list's filter instantiation and the
+      // source/destination filters match against (the reference's DistanceMap
+      // + planet table are always present at CreateMissions).
+      await this.injectPlayerLocation();
       const registry = await this.ensureJobRegistry();
       if (!this.player.isLoaded()) return;
       this.player.createJobs(this.player.planetName, planet.services.has('job board'), registry);
@@ -1222,23 +1482,21 @@ export class Game {
   }
 
   // The job mission registry the availableJobs lifecycle reads — the
-  // reference's GameData::Missions() registry (PlayerInfo.cpp:4851). The
-  // job files' load is coverage #8's whole-tree registry: measured
-  // 2026-12-06 (docs/PARITY-INVENTORY.md #6), the 748 job blocks' gates
-  // are not faithful under this build's condition model — 700 of them
-  // carry a `source` LocationFilter (government/attributes/near/neighbor/
-  // not) and 523 a `destination` one (government/distance), which
-  // Mission.ts does not parse (they would drop the gate and offer every
-  // job everywhere), their `to offer` sets read derived conditions the
-  // store does not register (combat rating, month, day, event:, salary:,
-  // language:, landing access:, cargo/passenger space, credits, outfit
-  // (...):), and 8 offer actions carry `require` gates the CanOffer
-  // action check (Mission.cpp:1035-1049) does not model. So the scoped
-  // load is deferred there; until #8 lands the registry is empty and the
-  // lifecycle runs over it — the list stays empty, the mechanics stay
-  // wired.
+  // reference's GameData::Missions() registry (PlayerInfo.cpp:4851). This is
+  // coverage #8's whole-tree registry: the mission pool (every mission of the
+  // 83-file registry, parsed per run against the live conditions store) IS
+  // the reference's GameData::Missions() here. The job files' gates that #6
+  // measured as unfaithful now parse and evaluate: the 700 `source` and 523
+  // `destination` LocationFilters (LocationFilter.ts), the derived conditions
+  // they read (registerGap8Conditions — day/month, cargo/passenger space,
+  // credits, salary:, outfit:, combat rating, landing access:, visited,
+  // hyperjumps, ...), and the offer-action `require` gates (CanOffer's action
+  // check, Mission.cpp:1032-1049, via Mission.canOfferAt). The documented
+  // partials remain: the in-flight locations (boarding/assisting/entering/
+  // transition) are not offer surfaces here, and the combat-rating write path
+  // (the enemy-DISABLE event) has no counterpart in the traffic model.
   private async ensureJobRegistry(): Promise<Mission[]> {
-    return [];
+    return (await this.ensureMissionPool()).missions;
   }
 
   // The reference's Instantiate tail for the available jobs (Mission.cpp:
@@ -1297,8 +1555,19 @@ export class Game {
   private async runLandingMissions(): Promise<void> {
     this.offeredThisVisit.clear();
     this.blockedShown.clear();
+    // The visit boundary: the offerable list is rebuilt at this landing —
+    // the null makes the next pick's step build it for the new planet (the
+    // build below runs it now, at landing time).
+    this.offerCache = null;
     const events = this.player.checkLanded(this.player.planetName);
     await this.runJobBoardStep();
+    // The offer half of CreateMissions runs here too (PlayerInfo.cpp:
+    // 4839-4876) — after StepMissions (checkLanded above wrote the completion
+    // conditions the build's CanOffer gates read) and before the planet panel
+    // opens. Building at landing time puts the visit's `random` rolls at the
+    // landing itself — the reference evaluates CanOffer once per Land, not
+    // once per offer step.
+    await this.buildOfferCache();
     if (events.length === 0) {
       this.enterPlanetMenu();
       return;
@@ -1486,6 +1755,16 @@ export class Game {
       const mission = pool?.missions.find(m => m.name === name) ?? null;
       if (!mission) {
         console.warn(`save load: accepted mission "${name}" is not in the data — dropped`);
+        continue;
+      }
+      // The reference pauses an active-but-invalid mission on load
+      // (PlayerInfo.cpp:3960-3964 — "effectively pausing them until necessary
+      // data is restored"); this build has no inactive list, so it drops the
+      // mission with a warning (its conditions still restored above). An
+      // invalid mission is one whose stock-conversation reference dangles
+      // (Mission.invalidReason) — a data change since the save.
+      if (mission.invalidReason !== null) {
+        console.warn(`save load: accepted mission "${name}" is invalid (${mission.invalidReason}) — dropped`);
         continue;
       }
       if (!this.player.acceptedMissions.some(m => m.name === mission.name)) {

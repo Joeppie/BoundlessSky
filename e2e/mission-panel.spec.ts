@@ -10,6 +10,14 @@ import { test, expect, type Page } from '@playwright/test';
 async function startPilotWithShuttle(page: Page) {
   await page.goto('/');
   await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+  // Pin the random generator (as quest-line.spec.ts does): the whole tree's
+  // random-gated side events at New Boston would otherwise ride the offer
+  // surface after the abort and break the "the aborted mission never re-
+  // offers" check. player.rand survives new()/clear(); 0.99 fails every
+  // `random < N` gate.
+  await page.evaluate(() => {
+    (window as any).__boundlessSky.player.rand = () => 0.99;
+  });
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
   await page.keyboard.press('Enter'); // the default scenario
@@ -59,17 +67,24 @@ test('mission panel: list, details, the cancel path and the abort', async ({ pag
   await page.locator('.planet-menu-missions').click();
   await expect(page.locator('.mission-screen')).toBeVisible({ timeout: 15_000 });
 
-  // The list: the accepted mission, its substituted title, no deadline badge.
+  // The list: the reference's DrawPanel draws the job board's available jobs
+  // over the accepted missions (gap #6) — "Missions available here:" then
+  // "Your current missions:". The accepted mission is scoped away from the
+  // job entries (the first .mission-entry is a job now).
+  await expect(page.locator('.mission-available-label')).toHaveText('Missions available here:');
+  await expect(page.locator('.mission-job-entry').first()).toBeVisible();
   await expect(page.locator('.mission-list-label')).toHaveText('Your current missions:');
-  await expect(page.locator('.mission-entry').first()).toContainText('Passenger to New Greenland');
-  await expect(page.locator('.mission-entry-deadline')).toHaveCount(0);
+  await expect(page.locator('.mission-entry:not(.mission-job-entry)').first()).toContainText('Passenger to New Greenland');
+  await expect(page.locator('.mission-entry:not(.mission-job-entry) .mission-entry-deadline')).toHaveCount(0);
 
-  // The details: the substituted description, the route, and what the
-  // mission carries — the accept-time reservation in the hold.
-  await expect(page.locator('.mission-detail-title')).toContainText('Passenger to New Greenland');
-  await expect(page.locator('.mission-detail-text')).toContainText('ride along with you to New Greenland');
-  await expect(page.locator('.mission-info')).toContainText('New Boston → New Greenland');
-  await expect(page.locator('.mission-info')).toContainText('Carrying: 1 passenger');
+  // The details pane prefers the available selection (the reference's
+  // DrawMissionInfo :938-945 — the available selection when the list is
+  // non-empty): it shows the selected job, not the accepted mission. Its
+  // title is the first job entry's, and the status offers the accept.
+  const firstJobName = (await page.locator('.mission-job-entry .mission-entry-name').first().textContent())?.trim();
+  expect(firstJobName).toBeTruthy();
+  await expect(page.locator('.mission-detail-title')).toHaveText(firstJobName!);
+  await expect(page.locator('.mission-status')).toContainText('Available');
 
   // The cancel path: A opens the confirm; Escape cancels — the mission stays.
   await page.keyboard.press('A');
@@ -77,7 +92,7 @@ test('mission panel: list, details, the cancel path and the abort', async ({ pag
   await expect(page.locator('.dialog-body')).toContainText('Abort mission "Passenger to New Greenland"?');
   await page.keyboard.press('Escape');
   await expect(page.locator('.mission-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.mission-entry').first()).toContainText('Passenger to New Greenland');
+  await expect(page.locator('.mission-entry:not(.mission-job-entry)').first()).toContainText('Passenger to New Greenland');
 
   // The abort: A → confirm → ok. The conditions carry the reference's triple
   // (--active, ++aborted, ++failed) and the mission leaves the list.
@@ -123,12 +138,25 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   await acceptOffer(page);
   await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
 
-  // The markers hook: one marker, satisfied, at New Greenland's system.
+  // The markers hook: the accepted mission's destination pointer, plus the
+  // job board's pointers (gap #6 — one per available job at its destination's
+  // system). Filter to the destination kind for the accepted mission.
   const markers = await page.evaluate(() => (window as any).__boundlessSky.mapMissionMarkers());
-  expect(markers).toHaveLength(1);
-  expect(markers[0].system).toBeTruthy();
-  expect(markers[0].satisfied).toBe(true);
-  expect(markers[0].name).toBe('Passenger to New Greenland');
+  const dest = markers.filter((m: any) => m.kind === 'destination');
+  expect(dest).toHaveLength(1);
+  expect(dest[0].system).toBeTruthy();
+  expect(dest[0].satisfied).toBe(true);
+  expect(dest[0].name).toBe('Passenger to New Greenland');
+  // The job pointers ride the same surface (MapPanel.cpp:1734-1745,
+  // :1778-1787): the can-accept split colours them, and they never blink
+  // (daysLeft null). With the Shuttle's bunk reserved for Intro [0]'s
+  // passenger, the jobs needing space the Shuttle lacks are unavailable.
+  const jobPointers = markers.filter((m: any) => m.kind === 'available job' || m.kind === 'unavailable job');
+  expect(jobPointers.length).toBeGreaterThan(0);
+  for (const j of jobPointers) {
+    expect(j.daysLeft).toBeNull();
+    expect(j.satisfied).toBe(true);
+  }
 
   // Depart and open the star map: the marker draws (async — the planet→system
   // index resolves after the map opens). The map needs the flight scene
@@ -138,8 +166,13 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
   await page.keyboard.press('m');
   await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator('.map-mission-marker').first()).toBeVisible({ timeout: 15_000 });
-  const title = await page.locator('.map-mission-marker').first().locator('title').textContent();
+  // The destination marker is the one whose tooltip carries no kind suffix
+  // (MapScreen draws job pointers as "<name> (<kind>)"); select it by title.
+  const destMarker = page.locator('.map-mission-marker', {
+    has: page.locator('title', { hasText: 'Passenger to New Greenland' }),
+  });
+  await expect(destMarker).toBeVisible({ timeout: 15_000 });
+  const title = await destMarker.locator('title').textContent();
   expect(title).toBe('Passenger to New Greenland');
 
   // The legend explains the dots while any are on the map.
@@ -154,10 +187,11 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   await expect(page.locator('.map-legend')).toContainText('Unavailable job; cannot accept');
   const legendDots = page.locator('.map-legend-dot');
   await expect(legendDots).toHaveCount(5);
-  // The legend swatches carry the same colors as the marker fills.
+  // The legend swatches carry the same colors as the marker fills: the first
+  // legend row is the active destination color, the destination marker's fill.
   const legendColors = await legendDots.evaluateAll((dots) =>
     dots.map((d) => getComputedStyle(d).backgroundColor));
-  const markerColor = await page.locator('.map-mission-marker').first().getAttribute('fill');
+  const markerColor = await destMarker.getAttribute('fill');
   expect(legendColors[0]).toBe(markerColor);
 
   // The abort releases the reservation — the marker goes with it.

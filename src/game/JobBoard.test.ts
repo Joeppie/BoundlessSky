@@ -6,11 +6,9 @@
 // the KnowsName charting), the job map pointers, the planet service parsing
 // and the save round-trip. Synthetic missions carry the shapes; the canonical
 // Coalition: Ringworld Workers 1 (coalition/coalition jobs.txt:17-42) is the
-// data oracle for the parse side — its gates' unfaithfulness under this
-// build's condition model (the source/destination LocationFilters and the
-// derived toOffer conditions) is what defers the job-file load to coverage
-// #8, and the parse warnings it produces are asserted here so the deferral
-// stays visible.
+// data oracle for the parse and the offer side — the source/destination
+// LocationFilters and the derived toOffer conditions it rides on landed with
+// coverage #8, and the parse stays warning-free over the real file.
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -803,14 +801,64 @@ describe('The canonical Coalition job (coalition jobs.txt:17-42) — the data or
     expect(mission.onComplete.paymentMultiplier).toBe(150);
     // The to-offer set parses: the story condition (`has`) and the roll.
     expect(mission.toOffer.operator).not.toBe('INVALID');
-    // The gates this build does NOT evaluate faithfully — the reason the
-    // job-file load is deferred to coverage #8: the source/destination
-    // LocationFilters (government) are not the condition model and Mission.ts
-    // does not parse them (they warn and drop, losing the gate), and the
-    // story condition "known to the heliarchs" is set by conversations this
-    // build does not load. The warnings are the drift detector's record.
-    expect(warnings.some(w => w.includes('"source"'))).toBe(true);
-    expect(warnings.some(w => w.includes('"destination"'))).toBe(true);
+    // The source/destination LocationFilters parse now (gap #8): the
+    // government gates the job rides on are resident on the mission — the
+    // source matches the player's planet's government, the destination picks
+    // the mission's destination planet at instantiate (Mission.cpp:1564-1568,
+    // no explicit destination here). The parse is silent: the deferral's two
+    // warnings are resolved.
+    expect(warnings).toEqual([]);
+    expect([...mission.sourceFilter.governments]).toEqual(['Coalition']);
+    expect([...mission.destinationFilter.governments]).toEqual(['Heliarch']);
+    expect(mission.rawDestination).toBe('');
+    // The story condition "known to the heliarchs" is set by conversations
+    // this build does not load (campaign state) — a test that wants the job
+    // offered sets the condition manually (the offer test below).
+  });
+
+  it('offers the job once "known to the heliarchs" is set, and the destination filter picks a Heliarch world', () => {
+    const player = jobPilot();
+    const mission = parseMission(node!, player.conditions);
+    // The story condition the campaign conversations set — this build does
+    // not load those conversations, so the test sets it directly.
+    player.conditions.set('known to the heliarchs', 1);
+    // `random < 40`: the roll reads 10 — the gate passes.
+    player.rand = fixedRand(0.1);
+    // The location world the source match and the destination pick read:
+    // the player stands on a Coalition world; the destination filter picks
+    // among the Heliarch planets with a spaceport (Mission.cpp:1564-1568).
+    player.locationContext = {
+      planets: new Map([
+        ['New Boston', { attributes: [], government: 'Coalition', system: 'Rutilicus', hasSpaceport: true }],
+        ['Ring One', { attributes: [], government: 'Heliarch', system: 'Prime', hasSpaceport: true }],
+        ['Ring Two', { attributes: [], government: 'Heliarch', system: 'Prime', hasSpaceport: true }],
+      ]),
+      systems: new Map([
+        ['Rutilicus', { government: 'Coalition', attributes: [], links: [], planetNames: ['New Boston'] }],
+        ['Prime', { government: 'Heliarch', attributes: [], links: ['Rutilicus'], planetNames: ['Ring One', 'Ring Two'] }],
+      ]),
+      distance: (from, to) => (from === to ? 0 : from === 'Rutilicus' && to === 'Prime' ? 1 : -1),
+      visitedSystems: new Set(['Rutilicus']),
+      visitedPlanets: new Set(['New Boston']),
+      rand: () => 0.1,
+    };
+    player.createJobs('New Boston', true, [mission]);
+    // The job is on the board: the source filter matched the player's
+    // Coalition world, the story gate passed, and the destination filter
+    // picked a Heliarch world at instantiate.
+    const job = player.availableJobs.find(m => m.name === 'Coalition: Ringworld Workers 1');
+    expect(job).toBeDefined();
+    expect(['Ring One', 'Ring Two']).toContain(job!.destination);
+    // The Polya passenger form (5 8 .2) re-rolled from its parsed base —
+    // the exact inverse-transform draw at U = 0.1: 5 + floor(log(.1)/log(.8))
+    // × 8 = 85 (the "limit" is the negative-binomial k, not a cap; the
+    // sampler's shape is pinned by the distribution tests above).
+    expect(job!.passengers).toBe(5 + Math.floor(Math.log(0.1) / Math.log(0.8)) * 8);
+    // The roll gate decides per visit: a bad roll keeps the job off the
+    // board (the reference re-throws every roll at every CreateMissions).
+    player.rand = fixedRand(0.9); // 90 — `random < 40` fails.
+    player.createJobs('New Boston', true, [mission]);
+    expect(player.availableJobs.find(m => m.name === 'Coalition: Ringworld Workers 1')).toBeUndefined();
   });
 });
 

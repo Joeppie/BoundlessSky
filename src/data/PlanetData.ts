@@ -8,6 +8,9 @@ import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parsePlanet, type Planet } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
+import type { PlanetFacts } from '../game/LocationFilter';
+import { indexPlanetsToSystems } from './UniverseData';
+import { loadSystemsRoot } from './SystemData';
 
 const PLANETS_URL = 'data/map planets.txt';
 
@@ -81,4 +84,84 @@ export async function loadPlanet(
 ): Promise<Planet> {
   const node = await planetNode(name, onWarn);
   return parsePlanet(node, conditions, onWarn);
+}
+
+// The planet-facts index the LocationFilter matches against (gap #8): every
+// named planet of map planets.txt with the four facts a filter reads —
+// its attributes, its government, its system and whether its port offers
+// missions. One memoized parse of the file plus the planet→system index over
+// systems.txt; the LocationContext (Game.ts) wraps it in the full
+// LocationContext with the distance function and the visited sets.
+//
+// The facts and the reference's readings:
+//   - attributes: the planet's `attributes` line (Planet.cpp:247-248).
+//   - government: the explicit `government` line when the planet carries one
+//     (117 of the 613 at this pin — mostly "Uninhabited"); '' when the
+//     planet carries none — the LocationContext builder (Game.ts) applies
+//     the reference's fallback to the system's government there (Planet.cpp:
+//     631-634 — "most planets follow the government of the system they are
+//     in"), since it holds the universe index.
+//   - system: the planet→system index (the object placement in systems.txt).
+//   - hasSpaceport: the mission-offering port. A `spaceport` line grants the
+//     default port, whose services are ALL (Port.cpp:193-198 —
+//     LoadDefaultSpaceport); a `port` block carries explicit `services`
+//     lines (Port.cpp:78-92 — "offers missions" / "all" both offer); a
+//     planet with neither has no port (the station planets are the exceptions
+//     with an explicit port block).
+
+// Pure build: the planet-facts map from a parsed map planets.txt root plus the
+// planet→system index. Extracted so the loader and the tests share one parse.
+export function buildPlanetFacts(root: DataNode, planetSystem: Map<string, string>): Map<string, PlanetFacts> {
+  const facts = new Map<string, PlanetFacts>();
+  for (const node of root.children) {
+    if (node.tokenOr(0) !== 'planet') continue;
+    const name = node.tokenOr(1);
+    if (!name || facts.has(name)) continue;
+    const attributes: string[] = [];
+    let government: string | null = null;
+    let hasSpaceport = false;
+    for (const child of node.children) {
+      const key = child.tokenOr(0);
+      if (key === 'attributes') {
+        for (let i = 1; i < child.getSize(); ++i) attributes.push(child.token(i));
+      } else if (key === 'government' && child.getSize() >= 2) {
+        government = child.token(1);
+      } else if (key === 'spaceport') {
+        hasSpaceport = true;
+      } else if (key === 'port') {
+        // An explicit port block: the services lines decide (Port.cpp:
+        // 78-92). A port with no services line offers nothing.
+        for (const grand of child.children) {
+          if (grand.tokenOr(0) !== 'services') continue;
+          for (let i = 1; i < grand.getSize(); ++i) {
+            const value = grand.token(i);
+            if (value === 'offers missions' || value === 'all') hasSpaceport = true;
+          }
+        }
+      }
+    }
+    const system = planetSystem.get(name);
+    facts.set(name, { attributes, government: government ?? '', system, hasSpaceport });
+  }
+  return facts;
+}
+
+let planetFactsPromise: Promise<Map<string, PlanetFacts>> | null = null;
+
+export function loadPlanetFacts(onWarn?: (message: string) => void): Promise<Map<string, PlanetFacts>> {
+  if (!planetFactsPromise) {
+    const promise = (async () => {
+      const [root, planetSystem] = await Promise.all([
+        loadPlanetsFile(onWarn),
+        // The planet→system index over the same memoized systems.txt fetch
+        // the universe index uses.
+        loadSystemsRoot(onWarn).then(indexPlanetsToSystems),
+      ]);
+      return buildPlanetFacts(root, planetSystem);
+    })();
+    planetFactsPromise = promise;
+    // A failed attempt must not poison later attempts — the next call refetches.
+    planetFactsPromise.catch(() => { planetFactsPromise = null; });
+  }
+  return planetFactsPromise;
 }
