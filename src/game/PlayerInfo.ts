@@ -87,6 +87,23 @@ export class PlayerInfo {
   startData: StartConditions | null = null;
   ships: OwnedShip[] = [];
   acceptedMissions: Mission[] = [];
+  // Cargo and passengers — the reference's CargoHold, reduced (docs/LIMITS.md).
+  // Accepting a mission reserves its cargo and passengers here (CargoHold::
+  // AddMissionCargo, CargoHold.cpp:565-576): the reservation occupies the
+  // fleet's free cargo space and bunks, so the next mission's HasSpace
+  // (Mission.cpp:1074-1089) and the blocked message's "<capacity>" see it.
+  // Completing, failing or aborting releases it (RemoveMissionCargo, :579-584).
+  // The reservations are re-derived from the accepted list by
+  // syncMissionCargo — a save restore rebuilds them the same way (the
+  // reference persists off-world mission cargo, PlayerInfo.cpp:5209-5244).
+  missionCargo = new Map<string, { commodity: string; size: number }>();
+  missionPassengers = new Map<string, number>();
+  // The commodities in the hold. Nothing adds to it in this build — mining,
+  // harvesting and the trading panel are out of scope — so the only requirement
+  // gate it feeds is Intro [2.1 Interceptor]'s "require Silicon 5", which a
+  // pilot who cannot mine cannot meet (the reference's on-visit dialog then
+  // explains why; docs/LIMITS.md).
+  commodities = new Map<string, number>();
   // The systems the pilot has visited (PlayerInfo::visitedSystems): contents
   // known — planets, government, names (the reference's CanView).
   visitedSystems = new Set<string>();
@@ -153,6 +170,9 @@ export class PlayerInfo {
     this.startData = null;
     this.ships = [];
     this.acceptedMissions = [];
+    this.missionCargo = new Map();
+    this.missionPassengers = new Map();
+    this.commodities = new Map();
     this.visitedSystems = new Set();
     this.seenSystems = new Set();
     this.travelPlan = [];
@@ -479,6 +499,9 @@ export class PlayerInfo {
     if (!this.acceptedMissions.some(m => m.name === mission.name)) {
       this.acceptedMissions.push(mission);
     }
+    // The reference reserves the mission's cargo and passengers right here
+    // (PlayerInfo::MissionCallback ACCEPT → cargo.AddMissionCargo, :2806-2814).
+    this.syncMissionCargo();
   }
 
   // Decline a mission: apply the on-decline conditions (": offered" +1,
@@ -520,6 +543,9 @@ export class PlayerInfo {
     mission.completed = true;
     const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
     if (index >= 0) this.acceptedMissions.splice(index, 1);
+    // RemoveMission releases the mission's cargo and passengers
+    // (CargoHold::RemoveMissionCargo, CargoHold.cpp:579-584).
+    this.syncMissionCargo();
     return {
       conversationName: mission.onCompleteConversation,
       conversationNode: mission.onCompleteConversationNode,
@@ -542,6 +568,9 @@ export class PlayerInfo {
     }
     const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
     if (index >= 0) this.acceptedMissions.splice(index, 1);
+    // RemoveMission releases the mission's cargo and passengers
+    // (CargoHold::RemoveMissionCargo, CargoHold.cpp:579-584).
+    this.syncMissionCargo();
   }
 
   // Abort a mission — the reference's Mission::Do(ABORT) + RemoveMission
@@ -568,6 +597,9 @@ export class PlayerInfo {
     mission.failed = true;
     const index = this.acceptedMissions.findIndex(m => m === mission || m.name === mission.name);
     if (index >= 0) this.acceptedMissions.splice(index, 1);
+    // RemoveMission releases the mission's cargo and passengers
+    // (CargoHold::RemoveMissionCargo, CargoHold.cpp:579-584).
+    this.syncMissionCargo();
   }
 
   // The landing step — the reference's PlayerInfo::StepMissions mission loop
@@ -612,6 +644,99 @@ export class PlayerInfo {
       if (mission.checkDeadlinePassed(this.date)) failed.push(mission);
     }
     return failed;
+  }
+
+  // --- cargo and passengers (the reference's CargoHold, reduced) -----------
+
+  // The fleet's cargo space and bunks — the reference's UpdateCargoCapacities
+  // (PlayerInfo.cpp:1696-1712) sums the ships at the player's planet: each
+  // contributes its "cargo space", and its bunks minus its crew. This model
+  // keeps every owned ship with the player (no parking, no hired crew — the
+  // crew equals the required crew, so each ship contributes bunks − required
+  // crew; docs/LIMITS.md).
+  cargoSpace(): number {
+    let space = 0;
+    for (const ship of this.ships) space += ship.model.cargoSpace;
+    return space;
+  }
+
+  bunkSpace(): number {
+    let bunks = 0;
+    for (const ship of this.ships) bunks += ship.model.bunks - ship.model.requiredCrew;
+    return bunks;
+  }
+
+  // The space the accepted missions' reservations occupy.
+  missionCargoSize(): number {
+    let size = 0;
+    for (const entry of this.missionCargo.values()) size += entry.size;
+    return size;
+  }
+
+  missionPassengerCount(): number {
+    let count = 0;
+    for (const n of this.missionPassengers.values()) count += n;
+    return count;
+  }
+
+  // Whether the mission's cargo and passengers fit the free space — the
+  // reference's HasSpace (Mission.cpp:1074-1089): the cargo tons fit
+  // Free() + CommoditiesSize() (the commodity space the mission cargo may
+  // occupy — CargoHold.cpp:175-196: Free subtracts commodities, the formula
+  // adds them back, so commodities never block mission cargo), and the
+  // passengers fit BunksFree() + excess crew (no crew model → none).
+  hasSpace(mission: Mission): boolean {
+    const cargoRoom = this.cargoSpace() - this.missionCargoSize();
+    const bunkRoom = this.bunkSpace() - this.missionPassengerCount();
+    return mission.cargoSize <= cargoRoom && mission.passengers <= bunkRoom;
+  }
+
+  // Whether the player meets a GameAction's requirements (MissionAction.cpp:
+  // CanBeDone's require gates, :255-292, reduced to commodities): a positive
+  // count needs that many tons in the hold, a count of 0 needs none ("must
+  // NOT have").
+  meetsRequirements(required: Map<string, number>): boolean {
+    for (const [name, count] of required) {
+      const held = this.commodities.get(name) ?? 0;
+      if (count > 0 ? held < count : held !== 0) return false;
+    }
+    return true;
+  }
+
+  // The "<capacity>" text of the blocked message — the reference's
+  // BlockedMessage (Mission.cpp:1186-1236): what the player is short of, in
+  // the reference's words ("another bunk", "3 more bunks", "another ton of
+  // cargo space", "no additional space").
+  capacityText(mission: Mission): string {
+    const cargoNeeded = mission.cargoSize - (this.cargoSpace() - this.missionCargoSize());
+    const bunksNeeded = mission.passengers - (this.bunkSpace() - this.missionPassengerCount());
+    let out = '';
+    if (bunksNeeded > 0) out += bunksNeeded === 1 ? 'another bunk' : `${bunksNeeded} more bunks`;
+    if (bunksNeeded > 0 && cargoNeeded > 0) out += ' and ';
+    if (cargoNeeded > 0) out += (cargoNeeded === 1 ? 'another ton' : `${cargoNeeded} more tons`) + ' of cargo space';
+    if (bunksNeeded <= 0 && cargoNeeded <= 0) out = 'no additional space';
+    return out;
+  }
+
+  // Re-derive the mission cargo/passenger reservations from the accepted list
+  // — the state is a pure function of the missions, so a save restore (which
+  // stores missions by name) rebuilds the reservations by calling this once
+  // the missions are resolved (the reference persists off-world mission cargo
+  // directly, PlayerInfo.cpp:5209-5244).
+  syncMissionCargo(): void {
+    this.missionCargo = new Map();
+    this.missionPassengers = new Map();
+    for (const mission of this.acceptedMissions) {
+      // AddMissionCargo: an entry even at zero size when the mission defines a
+      // cargo string (so a listing can show "important documents"), and the
+      // passengers when the mission has any (CargoHold.cpp:565-576).
+      if (mission.cargoName) {
+        this.missionCargo.set(mission.name, { commodity: mission.cargoName, size: mission.cargoSize });
+      }
+      if (mission.passengers > 0) {
+        this.missionPassengers.set(mission.name, mission.passengers);
+      }
+    }
   }
 
   // --- accessors ----------------------------------------------------------

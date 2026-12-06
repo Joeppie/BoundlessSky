@@ -102,6 +102,10 @@ test('quest line: the transport chain from New Boston to Hestia', async ({ page 
   await expect(page.locator('.planet-menu-title')).toHaveText('New Greenland');
   state = await questState(page);
   expect(state.missions.find((m: any) => m.name === 'Intro [1 Transport]').state).toBe('active');
+  // The family of five boards: the reservation occupies the Shuttle's bunks.
+  const carried = await page.evaluate(() =>
+    (window as any).__boundlessSky.player.missionPassengers.get('Intro [1 Transport]') ?? null);
+  expect(carried).toBe(5);
 
   // --- Complete Intro [1] at New China, then Intro [2]'s offer pops. -------
   await landAt(page, 'New China');

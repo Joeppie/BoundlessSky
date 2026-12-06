@@ -30,6 +30,18 @@ import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import { GameAction } from './GameAction.ts';
 import { Date as GameDate } from '../util/Date.ts';
 
+// The player view the lifecycle predicates read — PlayerInfo satisfies it
+// structurally. hasSpace is the reference's CanAccept space check
+// (Mission.cpp:1074-1089: the mission's cargo tons fit the free cargo space,
+// its passengers the free bunks); meetsRequirements is the on-complete
+// action's requirement gate (MissionAction.cpp:255-292, reduced to the
+// commodity requirements — outfit requirements need the inventory model).
+export interface MissionPlayer {
+  conditions: ConditionsStore;
+  hasSpace(mission: Mission): boolean;
+  meetsRequirements(required: Map<string, number>): boolean;
+}
+
 export class Mission {
   // The mission's trueName (e.g. "Intro [0]") — also used as the condition
   // prefix for "offered"/"active"/"declined"/"done"/"failed" tracking.
@@ -134,19 +146,23 @@ export class Mission {
   }
 
   // Whether the player may accept the mission right now — the reference's
-  // CanAccept (Mission.cpp:1055), minus HasSpace (cargo/bunks not modeled).
-  canAccept(player: { conditions: ConditionsStore }): boolean {
-    return this.toAccept.test();
+  // CanAccept (Mission.cpp:1055): toAccept and HasSpace (the cargo tons and
+  // passenger bunks the mission reserves must fit the fleet's free space,
+  // :1074-1089). A mission that passes its conditions but not the space check
+  // is the blocked pick — its blocked message carries the "<capacity>" text.
+  canAccept(player: MissionPlayer): boolean {
+    return this.toAccept.test() && player.hasSpace(this);
   }
 
   // Whether the mission is complete when landed on the given planet — the
-  // reference's CanComplete (Mission.cpp:1093), minus waypoints/stopovers/
-  // NPCs/timers (none of which this model has).
-  canCompleteAt(planet: string, player: { conditions: ConditionsStore }): boolean {
+  // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149),
+  // minus waypoints/stopovers/NPCs/timers (none of which this model has):
+  // the destination, the to-complete conditions and the on-complete action's
+  // requirements (Intro [2.1 Interceptor]'s five tons of silicon).
+  canCompleteAt(planet: string, player: MissionPlayer): boolean {
     if (this.failed) return false;
     if (this.destination && this.destination !== planet) return false;
-    if (this.hasToComplete && !this.toComplete.test()) return false;
-    return true;
+    return this.isSatisfiedNow(player);
   }
 
   // Whether the mission has failed — the reference's IsFailed (Mission.cpp:1153),
@@ -157,12 +173,14 @@ export class Mission {
   }
 
   // The offerable-but-unacceptable message, with the reference's "<conditions>"
-  // substitution filled (Mission.cpp:1216: "meet" / "do not meet"). The
-  // "<capacity>" substitution needs the cargo/bunks model and stays unresolved
-  // (docs/LIMITS.md). The caller layers the mission's other substitutions.
+  // substitution filled from toAccept (Mission.cpp:1216: "meet" / "do not
+  // meet" — the space check does not feed it: a mission blocked by capacity
+  // meets its conditions). The caller fills "<capacity>" from
+  // PlayerInfo.capacityText (BlockedMessage, Mission.cpp:1186-1236) and layers
+  // the mission's other substitutions.
   blockedText(player: { conditions: ConditionsStore }): string {
     if (!this.blocked) return '';
-    return this.blocked.replace('<conditions>', this.canAccept(player) ? 'meet' : 'do not meet');
+    return this.blocked.replace('<conditions>', this.toAccept.test() ? 'meet' : 'do not meet');
   }
 
   // Whether this mission's deadline is relative and not yet resolved — the
@@ -194,12 +212,14 @@ export class Mission {
     return false;
   }
 
-  // Whether the mission's completion conditions are satisfied right now —
-  // the reference's IsSatisfied (Mission.cpp:1105-1149) minus the waypoints,
-  // stopovers, NPC objectives, timers and action feasibility this model does
-  // not have. The mission panel dims the entries this returns false for.
-  isSatisfiedNow(player: { conditions: ConditionsStore }): boolean {
-    return this.toComplete.test();
+  // Whether the mission's completion is satisfiable right now — the reference's
+  // IsSatisfied (Mission.cpp:1105-1149) minus the waypoints, stopovers, NPC
+  // objectives and timers this model does not have: the to-complete conditions
+  // and the on-complete action's requirements. The mission panel dims the
+  // entries this returns false for, and the star map colours their pointers
+  // (MapPanel.cpp:1713-1760: the active vs blocked mission colors).
+  isSatisfiedNow(player: MissionPlayer): boolean {
+    return this.toComplete.test() && player.meetsRequirements(this.onComplete.required);
   }
 
   // Whether the mission may be offered right now at the player's planet —

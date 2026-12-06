@@ -6,7 +6,9 @@
 // this module's internals.
 
 import { describe, expect, it } from 'vitest';
-import { planRoute, type UniverseEntry } from './UniverseData.ts';
+import { readFileSync } from 'node:fs';
+import { parseData } from './DataParser.ts';
+import { indexPlanetsToSystems, planRoute, type UniverseEntry } from './UniverseData.ts';
 
 function entry(name: string, links: string[]): UniverseEntry {
   return { name, pos: { x: 0, y: 0 }, links, government: '' };
@@ -66,5 +68,42 @@ describe('planRoute (the reference DistanceMap gate, reduced to hyperdrives)', (
   it('an unknown destination system has no route at all', () => {
     expect(planRoute(galaxy(), new Set(['Rutilicus']), new Set(['Rutilicus']), 'Rutilicus', 'Nowhere'))
       .toBeNull();
+  });
+});
+
+describe('The planet → system index (map systems.txt)', () => {
+  // The missions' deadlines and the star map's mission markers both resolve
+  // planet names through this index. In systems.txt a planet is a NAMED
+  // `object` node — there is no `planet` key in the file (the reference's
+  // System parses `object` children, System.cpp:174).
+  const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
+  const index = indexPlanetsToSystems(root);
+
+  it('indexes the intro line\'s planets at their systems', () => {
+    expect(index.get('New Boston')).toBe('Rutilicus');
+    expect(index.get('New Greenland')).toBe('Arcturus');
+  });
+
+  it('skips unnamed objects — stars and scenery carry no name', () => {
+    // Rutilicus's star and its scenery planets are unnamed object nodes;
+    // the index holds only the named ones (its size is the count of named
+    // objects, minus first-occurrence duplicates across systems).
+    expect(index.size).toBeGreaterThan(100);
+    for (const name of index.keys()) expect(name.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the first system of a duplicated planet name', () => {
+    // The reference never duplicates a planet name across systems (the file
+    // is generated), but a duplicate must not overwrite the first entry.
+    const dup = parseData(`
+system One
+	object "Shared"
+		sprite planet/rock6
+system Two
+	object "Shared"
+		sprite planet/rock6
+`);
+    const dupIndex = indexPlanetsToSystems(dup);
+    expect(dupIndex.get('Shared')).toBe('One');
   });
 });

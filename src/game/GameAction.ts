@@ -36,6 +36,12 @@ export class BookEntry {
 export class GameAction {
   logEntries: BookEntry[] = [];
   specialLogEntries = new Map<string, Map<string, BookEntry>>();
+  // The requirements the action puts on the player (`require <name> <count>`,
+  // MissionAction.cpp:98-105): the on-complete gate of Intro [2.1 Interceptor]
+  // ("require Silicon 5" — five tons in the hold). A count of 0 is the
+  // reference's "must NOT have". Only commodity requirements are checked —
+  // outfit requirements need the cargo/outfit inventory model (docs/LIMITS.md).
+  required = new Map<string, number>();
   // The payment the action makes (a mission's `on complete: payment <n>`).
   // The reference's full form (`payment [base] [multiplier]`, the payload-scaled
   // math of GameAction.cpp:546) reduces to the fixed amount here — every intro
@@ -90,6 +96,12 @@ export class GameAction {
       return;
     }
 
+    if (key === 'require' && child.getSize() >= 2) {
+      // `require <name> [count]` — count defaults to 1; 0 = must not have.
+      this.required.set(child.token(1), child.getSize() >= 3 ? child.value(2) : 1);
+      return;
+    }
+
     if (key === 'payment') {
       // `payment <n>` — the fixed amount. A base+multiplier form (3 tokens)
       // would scale with the mission's payload and jump count
@@ -104,7 +116,7 @@ export class GameAction {
   }
 
   isEmpty(): boolean {
-    return this.payment === 0 && this.logEntries.length === 0 && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0;
+    return this.payment === 0 && this.required.size === 0 && this.logEntries.length === 0 && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0;
   }
 
   // Apply the action's effects to the player, mirroring the reference's Do().

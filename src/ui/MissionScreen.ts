@@ -17,6 +17,7 @@ import { createScreen, type Panel } from './Panel';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Mission } from '../game/Mission';
+import { MassString } from '../util/Format';
 
 export interface MissionScreenOptions {
   audio: Audio;
@@ -199,11 +200,19 @@ export class MissionScreen implements Panel {
       if (selected.deadline) {
         addLine(`Deadline: ${selected.deadline.toString()}`);
       }
-      if (selected.passengers > 0) {
+      // What the mission carries — the accepted mission's reservation in the
+      // player's hold (CargoHold); an unaccepted one shows what it needs.
+      const carriedPax = this.player.missionPassengers.get(selected.name);
+      const carriedCargo = this.player.missionCargo.get(selected.name);
+      if (carriedPax !== undefined) {
+        addLine(carriedPax === 1 ? 'Carrying: 1 passenger' : `Carrying: ${carriedPax} passengers`);
+      } else if (selected.passengers > 0) {
         addLine(selected.passengers === 1 ? '1 passenger' : `${selected.passengers} passengers`);
       }
-      if (selected.cargoName) {
-        addLine(`${selected.cargoSize} tons of ${selected.cargoName}`);
+      if (carriedCargo) {
+        addLine(`Carrying: ${MassString(carriedCargo.size)} of ${carriedCargo.commodity}`);
+      } else if (selected.cargoName) {
+        addLine(`${MassString(selected.cargoSize)} of ${selected.cargoName}`);
       }
       this.detailEl.append(info);
 

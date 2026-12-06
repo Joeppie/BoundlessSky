@@ -282,19 +282,27 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   failure path, decline/defer semantics, sibling exclusion, the repeat cap)
   and through the UI (e2e `quest-line.spec.ts`).
 - **What is absent** (the reference's Mission machinery beyond the line's
-  reach): waypoints and stopovers (multi-system missions), cargo and passenger
-  mechanics — the space check (HasSpace), pickup/delivery, the on-complete
-  `require` gates (Intro [2.1 Interceptor]'s silicon completes on landing
-  here, mining not required), the mission cargo/passenger removal on failure;
-  NPC escort objectives (the Interceptor tier's `npc` blocks are parsed as
-  warnings, not modeled — that tier's [1] cannot complete on NPC success, and
-  its completion conditions the reference ties to NPCs are absent); mission
-  timers; the in-flight offer locations (boarding/assisting/entering/
-  transition — the offer step routes spaceport/landing only, so the
-  invalid-start guards at the shipyard never fire); the mission panel UI
-  (list/abort/history — the questState debug hook reports the same conditions
-  the panel reads); the daily toast messages (a passed deadline is warned and
-  surfaced at the next landing, not toasted mid-flight); job-board missions.
+  reach): waypoints and stopovers (multi-system missions); the cargo's
+  pickup/delivery flows (boarding, docking at the pickup point — the intro
+  line's cargo is abstracted into the reservation: it occupies space at accept
+  and leaves at complete, the reference's CargoHold does the same for the
+  off-world legs, CargoHold.cpp:565-584); hired crew and parked ships (the
+  capacity sum counts every owned ship; the reference sums the ships at the
+  player's planet, non-parked, with hired crew subtracted — PlayerInfo.cpp:
+  1696-1712); outfit `require` gates (a commodity inventory would be needed);
+  a commodity inventory itself — nothing mines, harvests or trades in this
+  build, so Intro [2.1 Interceptor]'s "require Silicon 5" is unattainable and
+  its on-visit dialog fires instead of completing, exactly as the reference
+  behaves for a pilot who cannot mine; NPC escort objectives (the Interceptor
+  tier's `npc` blocks are parsed as warnings, not modeled — that tier's [1]
+  cannot complete on NPC success, and its completion conditions the reference
+  ties to NPCs are absent); mission timers; the in-flight offer locations
+  (boarding/assisting/entering/transition — the offer step routes
+  spaceport/landing only, so the invalid-start guards at the shipyard never
+  fire); the daily toast messages (a passed deadline is warned and surfaced at
+  the next landing, not toasted mid-flight); job-board missions; the mission
+  panel's list-over-star-map integration (the list is its own screen; the map
+  carries the destination pointers).
 - **One offer at a time, from the planet menu** — the reference offers from
   each sub-panel (spaceport, landing, shipyard, outfitter, job board) as its
   panels step; this app's planet menu stands in for the spaceport/landing
@@ -303,17 +311,36 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   CreateMissions-on-Land); a declined or accepted mission never is again (the
   repeat cap — every unique mission, including every intro mission, is
   `repeat 1` by default, Mission.cpp:265, 1029).
-- **`<capacity>` in blocked messages stays unresolved** — the substitution
-  needs the cargo/bunks model (BlockedMessage, Mission.cpp:1186-1236);
-  `<conditions>` ("meet"/"do not meet") is filled faithfully.
+- **Cargo and passengers are reservations** — accepting a mission reserves
+  its cargo tons and passengers in the fleet's hold (the reference's
+  AddMissionCargo, CargoHold.cpp:565-576); completing, failing or aborting
+  releases them (RemoveMissionCargo, :579-584); the reservations are
+  re-derived from the accepted list on save restore. The capacity check is
+  the reference's HasSpace (Mission.cpp:1074-1089): CanAccept fails when the
+  cargo or the passengers do not fit, and the blocked message's
+  `<capacity>` is filled from the reference's BlockedMessage wording
+  (:1186-1236 — "another bunk", "3 more bunks", "another ton of cargo
+  space", "no additional space"); `<conditions>` ("meet"/"do not meet") is
+  filled as before. The capacity sum is reduced (docs/LIMITS.md, "What is
+  absent" above): every owned ship contributes its cargo space and its bunks
+  minus its required crew.
+- **The star map carries the mission pointers** — one per accepted mission at
+  its destination system, colored by satisfiability (the reference's
+  "active mission" / "blocked mission" colors, interfaces.txt:94-96,
+  MapPanel.cpp:1713-1760), angled 30° per mission on the same system and
+  labeled with the mission's name. The reference's waypoint/stopover/
+  mark pointers, the available-job pointers and the blinking
+  deadline-near indicator are absent (the colors are steady).
 - **The mission panel is a list, not the map** — the reference's MissionPanel
   draws the lists over the star map with destination rings and pointers
-  (DrawMissionSystem); this app's `MissionScreen` carries the destination as a
-  text route line. The reference's "Missions available here:" jobs list has
-  nothing to show (no job-board missions are modeled) and is omitted; the
-  planet-menu button is always shown (the reference gates its "Job Board"
-  button on the planet's job-board service, which is not modeled) and is
-  labeled "Missions" (the map panel's label for the same panel) on the
+  (DrawMissionSystem); this app's `MissionScreen` is its own screen and
+  carries the destination as a text route line and what the mission carries
+  (the reservation in the hold), while the star map itself draws the
+  destination pointers (above). The reference's "Missions available here:"
+  jobs list has nothing to show (no job-board missions are modeled) and is
+  omitted; the planet-menu button is always shown (the reference gates its
+  "Job Board" button on the planet's job-board service, which is not modeled)
+  and is labeled "Missions" (the map panel's label for the same panel) on the
   reference's job-board key, `j`. Abort is the reference's: `A` behind the
   confirm dialog, `--active ++aborted ++failed`, the on-abort action with the
   on-fail fallback (Mission.cpp:1284-1310). The reference's lowercase `a`

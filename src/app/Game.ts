@@ -42,6 +42,7 @@ import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { pickMissionOffer } from '../game/MissionPool';
+import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
 import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
@@ -344,6 +345,7 @@ export class Game {
       loadFlight: () => this.loadFlightScene(),
       plotRoute: (name) => this.plotRoute(name),
       checkDrive: () => this.hasDrive(),
+      getMissionMarkers: () => this.mapMissionMarkers(),
       onLand: (spec, system) => {
         this.player.systemName = system.name;
         this.player.planetName = spec.name;
@@ -465,6 +467,19 @@ export class Game {
   // path (advanceDateWithDeadlineCheck).
   advanceDay(): void {
     this.advanceDateWithDeadlineCheck();
+  }
+
+  // The star map's mission markers (the reference's MapPanel::DrawMissions):
+  // one per accepted mission's destination system, colored by satisfiability.
+  // The flight view feeds them to the map; the hook is also the e2e's surface.
+  async mapMissionMarkers(): Promise<MapMissionMarker[]> {
+    try {
+      const index = await loadPlanetSystemIndex((m) => console.warn(m));
+      return buildMissionMarkers(this.player, index, (mission) => this.missionText(mission, mission.title));
+    } catch (err) {
+      console.warn('mission markers failed to resolve', err);
+      return [];
+    }
   }
 
   setPerfTiming(on: boolean): void {
@@ -730,7 +745,12 @@ export class Game {
       // silent — the reference's BlockedMessage is empty for those
       // (Mission.cpp:1187-1189), the intro mission among them.
       if (this.blockedShown.has(pick.mission.name)) return;
-      const text = this.missionText(pick.mission, pick.mission.blockedText(this.player));
+      // The reference's BlockedMessage: "<conditions>" from the mission
+      // (Mission.cpp:1216), "<capacity>" from the player's free space
+      // (:1186-1236 — PlayerInfo.capacityText).
+      const blocked = pick.mission.blockedText(this.player)
+        .replace('<capacity>', this.player.capacityText(pick.mission));
+      const text = this.missionText(pick.mission, blocked);
       if (!text) return;
       this.blockedShown.add(pick.mission.name);
       this.showScreen(new DialogScreen({
@@ -1078,6 +1098,10 @@ export class Game {
         mission.deadline = new GameDate(saved.day, saved.month, saved.year);
       }
     }
+    // The cargo/passenger reservations are a pure function of the accepted
+    // missions — rebuilt from the restored list (the reference persists
+    // off-world mission cargo directly, PlayerInfo.cpp:5209-5244).
+    this.player.syncMissionCargo();
 
     // Resume at the saved system: the flight view when the player was in
     // space with a ship to fly, else the planet menu (the reference places

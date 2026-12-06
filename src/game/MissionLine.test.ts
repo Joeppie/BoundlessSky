@@ -280,15 +280,18 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
   // payments, the condition assignments and the on-complete conversations.
   it('walks Intro [0] → [1] → [2] → [3] to the end of the intro missions', () => {
     const player = freshPilot();
-    // The start flow buys a ship before the first offer; Arrow (Transport)
-    // opens Intro [0]'s acceptance and the Transport tier after it.
-    player.grantShip(shipModel('Arrow'), 'Testbed');
+    // The start flow buys a ship before the first offer; the Shuttle (a
+    // Transport with 6 bunks − 1 crew = 5) opens Intro [0]'s acceptance and
+    // the Transport tier after it — and its bunks exactly fit the family of
+    // five Intro [1 Transport] carries.
+    player.grantShip(shipModel('Shuttle'), 'Testbed');
     const pool = poolFor(player);
     const creditsBefore = player.account.credits;
 
     // --- Intro [0]: New Boston → New Greenland ---------------------------
     let pick = pickMissionOffer(pool, 'New Boston', player);
     expect(pick?.mission.name).toBe('Intro [0]');
+    expect(pick?.blocked).toBe(false);
     player.acceptMission(pick!.mission);
     expect(player.conditions.get('Intro [0]: active')).toBe(1);
     // The on-accept log entries landed in the logbook.
@@ -314,7 +317,10 @@ describe('The transport line, headless (New Boston → Hestia)', () => {
     // --- Intro [1 Transport]: New Greenland → New China ------------------
     pick = pickMissionOffer(pool, 'New Greenland', player);
     expect(pick?.mission.name).toBe('Intro [1 Transport]');
+    expect(pick?.blocked).toBe(false);
     player.acceptMission(pick!.mission);
+    // The family of five boards: the reservation occupies the bunks.
+    expect(player.missionPassengers.get('Intro [1 Transport]')).toBe(5);
     events = player.checkLanded('New China');
     expect(events[0].kind).toBe('completed');
     expect(player.account.credits).toBe(creditsBefore + 10000 + 40000);

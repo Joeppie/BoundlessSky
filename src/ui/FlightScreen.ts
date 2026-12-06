@@ -42,6 +42,7 @@ import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 import { loadSystem } from '../data/SystemData';
 import { explosionSoundKey, weaponSoundKey, type Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
+import type { MapMissionMarker } from '../game/MissionMap';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
 import { PLAYER_GOVERNMENT } from '../game/Politics';
@@ -144,6 +145,9 @@ export interface FlightScreenOptions {
   plotRoute: (systemName: string) => Promise<{ error: string | null }>;
   // Whether the flagship has any drive — the star map's route-error precedence.
   checkDrive: () => Promise<boolean>;
+  // The star map's mission markers (the reference's MapPanel::DrawMissions):
+  // one per accepted mission's destination system.
+  getMissionMarkers?: () => Promise<MapMissionMarker[]> | MapMissionMarker[];
   onLand: (spec: Planet, system: System) => void;
   // The jump: (destination system, destination planet — null when the course
   // was plotted on the star map and no travel destination was picked, the
@@ -221,6 +225,7 @@ export class FlightScreen {
   private loadFlight: () => Promise<FlightScene>;
   private plotRoute: (systemName: string) => Promise<{ error: string | null }>;
   private checkDrive: () => Promise<boolean>;
+  private getMissionMarkers: (() => Promise<MapMissionMarker[]> | MapMissionMarker[]) | undefined;
   private onLand: (spec: Planet, system: System) => void;
   private onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
   private onAbort: () => void;
@@ -354,6 +359,7 @@ export class FlightScreen {
     this.loadFlight = options.loadFlight;
     this.plotRoute = options.plotRoute;
     this.checkDrive = options.checkDrive;
+    this.getMissionMarkers = options.getMissionMarkers;
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
     this.onAbort = options.onAbort;
@@ -2478,6 +2484,7 @@ export class FlightScreen {
         universe,
         onPlot: (name) => this.plotRoute(name),
         checkDrive: () => this.checkDrive(),
+        missionMarkers: this.getMissionMarkers,
         onClose: () => this.closeMap(),
       });
       this.mapScreen.setJumpingTo(this.isJumpingTarget());

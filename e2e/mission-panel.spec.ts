@@ -63,11 +63,12 @@ test('mission panel: list, details, the cancel path and the abort', async ({ pag
   await expect(page.locator('.mission-entry').first()).toContainText('Passenger to New Greenland');
   await expect(page.locator('.mission-entry-deadline')).toHaveCount(0);
 
-  // The details: the substituted description and the route.
+  // The details: the substituted description, the route, and what the
+  // mission carries — the accept-time reservation in the hold.
   await expect(page.locator('.mission-detail-title')).toContainText('Passenger to New Greenland');
   await expect(page.locator('.mission-detail-text')).toContainText('ride along with you to New Greenland');
   await expect(page.locator('.mission-info')).toContainText('New Boston → New Greenland');
-  await expect(page.locator('.mission-info')).toContainText('1 passenger');
+  await expect(page.locator('.mission-info')).toContainText('Carrying: 1 passenger');
 
   // The cancel path: A opens the confirm; Escape cancels — the mission stays.
   await page.keyboard.press('A');
@@ -111,4 +112,34 @@ test('mission panel: list, details, the cancel path and the abort', async ({ pag
   await page.keyboard.press('j');
   await expect(page.locator('.mission-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.mission-empty')).toContainText('No accepted missions.');
+});
+
+test('mission markers: an accepted mission\'s destination shows on the star map', async ({ page }) => {
+  await startPilotWithShuttle(page);
+
+  // Accept Intro [0] — its destination (New Greenland) becomes a marker on
+  // the star map (the reference's MapPanel::DrawMissions).
+  await acceptOffer(page);
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
+
+  // The markers hook: one marker, satisfied, at New Greenland's system.
+  const markers = await page.evaluate(() => (window as any).__boundlessSky.mapMissionMarkers());
+  expect(markers).toHaveLength(1);
+  expect(markers[0].system).toBeTruthy();
+  expect(markers[0].satisfied).toBe(true);
+  expect(markers[0].name).toBe('Passenger to New Greenland');
+
+  // Depart and open the star map: the marker draws (async — the planet→system
+  // index resolves after the map opens).
+  await page.locator('.planet-menu-depart').click();
+  await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.map-mission-marker').first()).toBeVisible({ timeout: 15_000 });
+  const title = await page.locator('.map-mission-marker').first().locator('title').textContent();
+  expect(title).toBe('Passenger to New Greenland');
+
+  // The abort releases the reservation — the marker goes with it.
+  await page.keyboard.press('d'); // close the map
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
 });

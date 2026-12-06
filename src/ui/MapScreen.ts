@@ -20,6 +20,7 @@
 
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
+import type { MapMissionMarker } from '../game/MissionMap';
 import { planRoute, type UniverseEntry } from '../data/UniverseData';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -44,6 +45,14 @@ const NAME_COLOR_DIM = 'rgba(153, 153, 153, 0.3)';
 const VISITED_FILL = '#7fd4ff';
 const UNSEEN_FILL = '#151515';
 const UNSEEN_STROKE = 'rgba(150, 150, 150, 0.45)';
+// The mission markers (MapPanel::DrawMissions): the reference's "active
+// mission" (.2 .7 1.) and "blocked mission" (0 .4 .6) colors,
+// interfaces.txt:94-96.
+const MISSION_COLOR = 'rgb(51, 178, 255)';
+const MISSION_BLOCKED_COLOR = 'rgb(0, 102, 153)';
+// The pointer angle offset between missions on the same system
+// (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74).
+const MISSION_POINTER_ANGLE_DELTA = 30;
 
 export interface MapScreenOptions {
   audio: Audio;
@@ -55,6 +64,10 @@ export interface MapScreenOptions {
   // Whether the flagship has any drive — the route-error precedence's second
   // rung (MapPanel.cpp:733-746). Resolved once and cached.
   checkDrive: () => Promise<boolean>;
+  // The mission markers (MapPanel::DrawMissions): one per accepted mission's
+  // destination system. Resolved async (the planet→system index is a fetch);
+  // the map re-renders when they arrive.
+  missionMarkers?: () => Promise<MapMissionMarker[]> | MapMissionMarker[];
   onClose: () => void;
 }
 
@@ -66,6 +79,9 @@ export class MapScreen {
   private onPlot: (systemName: string) => Promise<{ error: string | null }>;
   private checkDrive: () => Promise<boolean>;
   private onClose: () => void;
+  // The mission markers (MapPanel::DrawMissions) — resolved async, re-rendered
+  // when they arrive.
+  private markers: MapMissionMarker[] = [];
 
   private svg: SVGSVGElement | null = null;
   private bannerEl: HTMLElement | null = null;
@@ -132,6 +148,13 @@ export class MapScreen {
       this.hasDrive = has;
       if (!this.destroyed) this.refreshError();
     });
+    if (options.missionMarkers) {
+      Promise.resolve(options.missionMarkers()).then((markers) => {
+        if (this.destroyed) return;
+        this.markers = markers;
+        this.render();
+      });
+    }
     this.mountMap();
   }
 
@@ -407,6 +430,31 @@ export class MapScreen {
         label.textContent = name;
         svg.appendChild(label);
       }
+    }
+
+    // Mission markers (MapPanel::DrawMissions :1713-1760): one per accepted
+    // mission's destination system — a pointer off the ring, angled 30° per
+    // mission on the same system, colored by satisfiability, the mission name
+    // on it. Only the systems the map draws (seen) can carry a marker.
+    const perSystem = new Map<string, number>();
+    for (const marker of this.markers) {
+      const entry = this.universe.get(marker.system);
+      if (!entry || !this.player.hasSeen(marker.system)) continue;
+      const index = perSystem.get(marker.system) ?? 0;
+      perSystem.set(marker.system, index + 1);
+      const angle = (MISSION_POINTER_ANGLE_DELTA * index * Math.PI) / 180;
+      const radius = RING_OUTER + 5;
+      const p = this.toScreen(entry.pos.x, entry.pos.y);
+      const dot = document.createElementNS(SVG_NS, 'circle');
+      dot.setAttribute('cx', (p.x + radius * Math.cos(angle)).toFixed(1));
+      dot.setAttribute('cy', (p.y + radius * Math.sin(angle)).toFixed(1));
+      dot.setAttribute('r', '3');
+      dot.setAttribute('class', 'map-mission-marker');
+      dot.setAttribute('fill', marker.satisfied ? MISSION_COLOR : MISSION_BLOCKED_COLOR);
+      const title = document.createElementNS(SVG_NS, 'title');
+      title.textContent = marker.name;
+      dot.append(title);
+      svg.appendChild(dot);
     }
 
     this.refreshBanner();

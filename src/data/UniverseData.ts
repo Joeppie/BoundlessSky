@@ -62,27 +62,36 @@ export function loadUniverse(onWarn?: (message: string) => void): Promise<Map<st
 // The planet → system index: every named planet of every system node in map
 // systems.txt. The missions' deadlines need it — a relative deadline resolves
 // from the jump count between the source and destination planets' systems
-// (Mission.cpp:1639-1640, CalculateJumps). Memoized over the same fetch.
+// (Mission.cpp:1639-1640, CalculateJumps) — and the star map's mission
+// markers (MapPanel::DrawMissions). Memoized over the same fetch.
+//
+// In systems.txt a planet is a NAMED `object` node (the reference's System
+// parses `object` children, System.cpp:174; there is no `planet` key in
+// the file) — the name is the node's first quoted token, and unnamed objects
+// (stars, scenery, moons) carry none. Nested moons are children of their
+// parent object, not of the system, so they never enter the index (mission
+// destinations are always top-level planets).
+export function indexPlanetsToSystems(root: DataNode): Map<string, string> {
+  const index = new Map<string, string>();
+  for (const node of root.children) {
+    if (node.tokenOr(0) !== 'system') continue;
+    const systemName = node.tokenOr(1);
+    if (!systemName) continue;
+    for (const child of node.children) {
+      if (child.tokenOr(0) !== 'object') continue;
+      const planetName = child.tokenOr(1);
+      // A named planet only — scenery objects carry no landable name.
+      if (planetName && !index.has(planetName)) index.set(planetName, systemName);
+    }
+  }
+  return index;
+}
+
 let planetSystemPromise: Promise<Map<string, string>> | null = null;
 
 export function loadPlanetSystemIndex(onWarn?: (message: string) => void): Promise<Map<string, string>> {
   if (!planetSystemPromise) {
-    planetSystemPromise = (async () => {
-      const root = await loadSystemsRoot(onWarn);
-      const index = new Map<string, string>();
-      for (const node of root.children) {
-        if (node.tokenOr(0) !== 'system') continue;
-        const systemName = node.tokenOr(1);
-        if (!systemName) continue;
-        for (const child of node.children) {
-          if (child.tokenOr(0) !== 'planet') continue;
-          const planetName = child.tokenOr(1);
-          // A named planet only — scenery objects carry no landable name.
-          if (planetName && !index.has(planetName)) index.set(planetName, systemName);
-        }
-      }
-      return index;
-    })();
+    planetSystemPromise = (async () => indexPlanetsToSystems(await loadSystemsRoot(onWarn)))();
     planetSystemPromise.catch(() => { planetSystemPromise = null; });
   }
   return planetSystemPromise;
