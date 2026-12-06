@@ -109,6 +109,7 @@ import {
   stepTraffic,
   makeSwarmShip,
   assembleTrafficShip,
+  trafficGivenName,
   crossesDisabledBoundary,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
@@ -119,6 +120,7 @@ import {
 } from '../game/Traffic';
 import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
 import type { Mission } from '../game/Mission';
+import type { GameAction } from '../game/GameAction';
 import type { InstalledOutfit } from '../game/ShipInfo';
 import {
   AIM_TOLERANCE_DEG,
@@ -140,6 +142,7 @@ import type { ShipInfo } from '../game/ShipInfo';
 import type { TimerActivationContext } from '../game/MissionTimer';
 import type { TimerMissionFire } from '../game/PlayerInfo';
 import type { TimerFireDisplay } from '../game/MissionText';
+import { resolveTimerFireDisplay } from '../game/MissionText';
 import {
   createFlightState,
   stepFlight,
@@ -177,6 +180,11 @@ import {
 import type { MinableInfo, HarvestOutfit } from '../data/MinablesData';
 import { contentUrl } from '../util/content';
 import { MassString } from '../util/Format';
+
+// A fired mission action awaiting its display panel — a timer fire (the
+// app's resolver hosts it) or an NPC on-trigger fire (the view resolves it
+// itself; the two share the overlay queue).
+type QueuedMissionFire = TimerMissionFire | { mission: Mission; action: GameAction };
 
 // A landable planet — a named world in the current system, with its spec. The
 // spec is null only for the synthetic center spawn of a system with no planets
@@ -362,14 +370,18 @@ export class FlightScreen {
   // space view) — open with 'm'.
   private mapScreen: MapScreen | null = null;
   private mapOpen = false;
-  // The fired timer action's display overlay (the reference's
-  // ConversationPanel / DialogPanel::Info pushed over the space view,
-  // MissionAction.cpp:319-351) — the panel takes the keyboard and the timer
-  // step while it is open (the flight panel is no longer the top one,
-  // MainPanel.cpp:120, :129-130); the engine keeps simulating underneath.
-  // Fires from the same step queue up (the reference stacks the panels).
+  // The fired action's display overlay (the reference's ConversationPanel /
+  // DialogPanel::Info pushed over the space view, MissionAction.cpp:
+  // 319-351) — the panel takes the keyboard and the flight step while it is
+  // open (the flight panel is no longer the top one, MainPanel.cpp:120,
+  // :129-130); the engine keeps simulating underneath. Fires queue up (the
+  // reference stacks the panels). Two kinds share the queue: a timer fire
+  // (the app's resolver hosts it) and an NPC on-trigger fire (NPC.cpp:
+  // 723-796 → NPCAction::Do → MissionAction::Do's panel push — the view
+  // resolves it over the same MissionText layer, since the app's resolver
+  // is keyed to TimerMissionFire).
   private resolveTimerFire: ((fire: TimerMissionFire) => TimerFireDisplay | null) | undefined;
-  private timerFireQueue: TimerMissionFire[] = [];
+  private timerFireQueue: QueuedMissionFire[] = [];
   private timerOverlay: Panel | null = null;
   // The active autopilot mode (STOP / LAND / JUMP), or null.
   private autopilot: Autopilot = null;
@@ -1582,7 +1594,10 @@ export class FlightScreen {
   //   - Escorts ("timid escort" — IsEscort): keep a formation slot behind
   //     the player (the reference's escorts follow their parent, AI.cpp:
   //     2264-2268, and route to the parent's system, AI.cpp:2277-2298).
-  //     "Timid" flight-from-danger is not modeled.
+  //     "Timid" flight-from-danger is not modeled. Fleet-converted ships
+  //     follow like the block's own — the reference chains them to the
+  //     NPC flagship (Engine.cpp:426-437), whose flagship follows the
+  //     player; this build has them follow the player directly.
   //   - Plunderers ("plunders" / "entering plunders"): fight via the
   //     traffic combat AI — the politics hostility test (Pirate and
   //     "Merchant (Hostile)" are the player's enemies; the reference's
@@ -1600,6 +1615,10 @@ export class FlightScreen {
   //     hyperspace together.
   //   - Carrier/bay loading (Engine.cpp:388-420) and the crew-attrition
   //     top-up (:404-407) have no model here.
+  //   - Fleet conversion timing: the reference converts the `fleet` specs at
+  //     Instantiate (accept, NPC.cpp:675-676); this build converts at first
+  //     placement (NPC.expandFleets), so the gates and the "<npc>"
+  //     substitution count a fleet ship from the first placement on.
   private spawnMissionNpcs(): void {
     const tick = this.trafficFleet;
     if (!tick?.catalog || this.npcSpawned || this.destroyed) return;
@@ -1609,13 +1628,22 @@ export class FlightScreen {
     this.player.updateMissionNpcs();
     for (const mission of this.player.acceptedMissions) {
       for (const npc of mission.npcs) {
+        // The fleet specs convert into ships once (the reference's
+        // Instantiate, NPC.cpp:675-676 — at accept there, at first
+        // placement here), and this view becomes the sink for the block's
+        // on-trigger actions (the dispatch runs in NPC.do, NPC.cpp:
+        // 723-796; the view applies the fired action and hosts its panel).
+        npc.expandFleets({
+          defs: tick.defs,
+          isKnownModel: (name) => tick.catalog.has(name),
+          drawName: (def, modelName) => {
+            const model = tick.catalog.get(modelName);
+            return model ? trafficGivenName(def, model, tick.phrases ?? null, Math.random) : '';
+          },
+          rand: Math.random,
+        });
+        npc.onAction = (action) => this.runNpcAction(mission, action);
         if (!npc.shouldSpawn()) continue;
-        if (npc.fleets.length > 0) {
-          console.warn(
-            `mission "${mission.name}": fleet-based npc spawn is not modeled at intro scale — skipped`,
-          );
-          continue;
-        }
         const escorts = npc.isEscort();
         // The home-system filter, with the escort exception (NPC.spawnsInSystem
         // — the reference routes escorts to the player across systems,
@@ -1623,6 +1651,11 @@ export class FlightScreen {
         if (!npc.spawnsInSystem(this.systemName)) continue;
         npc.ships.forEach((ship, index) => this.spawnNpcShip(mission, npc, ship, index, escorts));
       }
+      // The reference fills "<npc>" / "<npc model>" after the fleet
+      // conversion (NPC.cpp:703-708 — the last block with ships wins):
+      // re-run the fill so an expanded fleet ship can front it (the
+      // accept-time fill could not see fleet ships).
+      for (const npc of mission.npcs) npc.fillSubstitutions(mission.npcSubs);
     }
   }
 
@@ -2905,11 +2938,24 @@ export class FlightScreen {
     this.showNextTimerFire();
   }
 
+  // One fired on-trigger NPC action (the reference's NPC::DoActions →
+  // NPCAction::Do → MissionAction::Do → GameAction::Do, NPC.cpp:793,
+  // NPCAction.cpp:82-90, MissionAction.cpp:316-357): the action's half runs
+  // through the player's mission-action applier — payment, logs, condition
+  // assignments, marks, the fail forms — the same applier the lifecycle
+  // triggers use; the panel push that precedes it in the reference
+  // (MissionAction.cpp:319-354) queues like a timer fire.
+  private runNpcAction(mission: Mission, action: GameAction): void {
+    this.player.applyMissionAction(mission, action);
+    this.timerFireQueue.push({ mission, action });
+    this.showNextTimerFire();
+  }
+
   private showNextTimerFire(): void {
-    if (this.timerOverlay || this.destroyed || !this.resolveTimerFire) return;
+    if (this.timerOverlay || this.destroyed) return;
     const fire = this.timerFireQueue.shift();
     if (!fire) return;
-    const display = this.resolveTimerFire(fire);
+    const display = this.resolveFireDisplay(fire);
     if (this.destroyed) return;
     if (!display) {
       // The action carries no displayable content — the next fire's turn
@@ -2939,6 +2985,28 @@ export class FlightScreen {
     this.element.appendChild(this.timerOverlay.element);
     this.timerOverlay.mount();
     playEnter(this.timerOverlay.element);
+  }
+
+  // Resolve a queued fire's display content. A timer fire goes through the
+  // app's resolver (absent: the fire's half ran, only the display is
+  // skipped). An NPC on-trigger fire resolves over the same MissionText
+  // layer with the view's loaded phrase registry — the pool's file-level
+  // replacements are not here, so a conversation degrades to the mission's
+  // own substitutions (ConversationScreen's empty-map default).
+  private resolveFireDisplay(fire: QueuedMissionFire): TimerFireDisplay | null {
+    if ('trigger' in fire)
+      return this.resolveTimerFire ? this.resolveTimerFire(fire) : null;
+    const flag = this.player.flagship();
+    const phrases = this.trafficFleet?.phrases ?? null;
+    const display = resolveTimerFireDisplay(fire.action, fire.mission, {
+      firstName: this.player.firstName,
+      lastName: this.player.lastName,
+      phrases,
+      flagship: flag ? { givenName: flag.givenName, modelName: flag.model.name } : null,
+      onWarn: (m) => console.warn(m),
+    });
+    if (display && display.kind === 'conversation') display.phrases = phrases;
+    return display;
   }
 
   private closeTimerOverlay(): void {

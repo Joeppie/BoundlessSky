@@ -1,6 +1,8 @@
 // The NPC — a mission's ship group with success/failure objectives, ported
-// from the reference's NPC (endless-sky/source/NPC.h/.cpp, pinned v0.11.4)
-// at the intro line's scale.
+// from the reference's NPC (endless-sky/source/NPC.h/.cpp, pinned v0.11.4).
+// The intro line carried it at a small scale; wave 3A closes the two halves
+// the intro data never exercised — the `fleet` instantiation and the
+// `on <trigger>` NPCActions — against the reference's own data that does.
 //
 // An `npc` block is a mission-level key (Mission.cpp:346-347) carrying:
 //   - objective tokens after `npc` (NPC.cpp:87-113): `kill`/`board`/`assist`/
@@ -28,13 +30,34 @@
 //     on scan/assist/board/capture/provoke, the ASSIST-clears-DISABLE rule,
 //     and the "Mission failed"/success transitions.
 //
+// The fleet and on-trigger machinery (wave 3A — the reference's held halves):
+//   - Fleets instantiate into ships (NPC.cpp:675-676 → Fleet::Place,
+//     Fleet.cpp:385-427): each `fleet "<name>" [count]` copy draws one
+//     weighted variant and its hulls become the block's ships, the
+//     conversion in resolveNpcFleetHulls (src/game/Fleets.ts). The
+//     reference converts at Instantiate (accept); this build converts at
+//     first placement (the flight view's spawn pass), so the gates and
+//     the "<npc>" substitution count a fleet ship from the first
+//     placement on — the view re-fills the substitutions after expanding,
+//     the reference's post-conversion fill (NPC.cpp:703-708). Custom
+//     fleet definitions (NPC.cpp:224-234) parse through the fleet loader
+//     (src/data/FleetData.ts). Carried fighters: the reference places
+//     npc-fleet fighters as ordinary ships too (carried=false at
+//     NPC.cpp:676) — no bay model is lost by the same call.
+//   - `on <trigger>` NPCActions parse into GameActions (the NPCAction →
+//     MissionAction → GameAction chain, NPCAction.h:65) and run through
+//     the caller's sink on their trigger (NPC::DoActions, NPC.cpp:
+//     723-796): the first-destroy dedup, the all-ships rule, the
+//     capture-exclusion and the one-shot latch included. The view applies
+//     a fired action through the player and hosts its panel like a timer
+//     fire (MissionAction.cpp:319-354). The `encounter` trigger fires on
+//     proximity (ShipEvent::ENCOUNTER, ShipEvent.h:69-70), which this
+//     build has no model for — nothing posts the bit, so the one block
+//     in the tree that carries it never fires.
+//
 // Reductions at the intro line's scale (the 8 intro blocks carry government,
 // personality, `ship "model" "given name"` and `system` keys only — the
 // parse carries the rest of the grammar, the runtime the rest of the data):
-//   - Fleets are held as specs, not instantiated (no intro npc block uses
-//     `fleet`); the spawn warns when one is present.
-//   - `on <trigger>` NPCActions are held; a fired trigger warns instead of
-//     running the action (no intro npc block carries one).
 //   - The captured-ship copy swap (NPC.cpp:455-467) reduces to counting a
 //     CAPTURE as DESTROY too — this build has no capture mechanic.
 //   - Carried-ship event propagation (NPC.cpp:494-496) has no bay model.
@@ -48,12 +71,17 @@
 //     phrases and substitutions over them (ShipFactory.h:87-89) — no intro
 //     given name carries a phrase or a substitution.
 
-import type { DataNode } from '../data/DataNode.ts';
+import { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import type { TrafficShip } from './Traffic.ts';
+import { GameAction } from './GameAction.ts';
+import { resolveNpcFleetHulls, type NpcFleetSpec } from './Fleets.ts';
+import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 
-// The ShipEvent bits (ShipEvent.h:34-68).
+// The ShipEvent bits (ShipEvent.h:34-68). ENCOUNTER (ShipEvent.h:69-70)
+// rides for the `on encounter` trigger's dispatch — nothing in this build
+// posts it (no proximity model), so the trigger never fires.
 export const SHIP_EVENT = {
   ASSIST: 1 << 0,
   SCAN_CARGO: 1 << 1,
@@ -64,6 +92,7 @@ export const SHIP_EVENT = {
   CAPTURE: 1 << 6,
   DESTROY: 1 << 7,
   JUMP: 1 << 9,
+  ENCOUNTER: 1 << 10,
 } as const;
 
 // The bits only a player-originated event counts for (NPC.cpp:481-484).
@@ -78,6 +107,40 @@ const TRIGGERS = [
   'assist', 'scan cargo', 'scan outfits', 'provoke', 'disable', 'board',
   'capture', 'destroy', 'kill', 'encounter',
 ];
+
+// The ShipEvent bits → triggers a fired event could flip (NPC.cpp:
+// 727-737), and the order the reference's trigger set iterates in — the
+// Trigger enum's order (NPC.h:53-66: encounter before kill).
+const EVENT_TRIGGERS: readonly (readonly [number, readonly string[]])[] = [
+  [SHIP_EVENT.ASSIST, ['assist']],
+  [SHIP_EVENT.SCAN_CARGO, ['scan cargo']],
+  [SHIP_EVENT.SCAN_OUTFITS, ['scan outfits']],
+  [SHIP_EVENT.PROVOKE, ['provoke']],
+  [SHIP_EVENT.DISABLE, ['disable']],
+  [SHIP_EVENT.BOARD, ['board']],
+  [SHIP_EVENT.CAPTURE, ['capture', 'kill']],
+  [SHIP_EVENT.DESTROY, ['destroy', 'kill']],
+  [SHIP_EVENT.ENCOUNTER, ['encounter']],
+];
+const TRIGGER_ORDER: readonly string[] = [
+  'assist', 'scan cargo', 'scan outfits', 'provoke', 'disable', 'board',
+  'capture', 'destroy', 'encounter', 'kill',
+];
+
+// The event bits each trigger requires on record (NPC.cpp:759-770 — the
+// triggerRequirements map).
+const TRIGGER_REQUIREMENTS: Record<string, number> = {
+  assist: SHIP_EVENT.ASSIST,
+  'scan cargo': SHIP_EVENT.SCAN_CARGO,
+  'scan outfits': SHIP_EVENT.SCAN_OUTFITS,
+  provoke: SHIP_EVENT.PROVOKE,
+  disable: SHIP_EVENT.DISABLE,
+  board: SHIP_EVENT.BOARD,
+  capture: SHIP_EVENT.CAPTURE,
+  destroy: SHIP_EVENT.DESTROY,
+  kill: SHIP_EVENT.CAPTURE | SHIP_EVENT.DESTROY,
+  encounter: SHIP_EVENT.ENCOUNTER,
+};
 
 // One ship of an NPC block: the hull + given name from the data
 // (`ship "model" "given name"`, ShipFactory.cpp:29-45), the events recorded
@@ -106,6 +169,11 @@ export class NpcShip {
   // The flight view's ship flying this hull (null headless / before spawn /
   // between flights).
   ship: TrafficShip | null = null;
+  // The fleet definition that produced this ship at expansion (null for a
+  // `ship` line of the block): the display draws the given name from its
+  // names/fighters phrase (Fleet.cpp:524-528) when the spawner carries the
+  // phrase registry — the expansion draws it through the view's hook.
+  fleet: FleetDefinition | null = null;
 
   constructor(model: string, givenName: string) {
     this.model = model;
@@ -114,6 +182,26 @@ export class NpcShip {
 
   get isDisabled(): boolean {
     return (this.events & SHIP_EVENT.DISABLE) !== 0;
+  }
+}
+
+// One `on <trigger>` block's action — the reference's NPCAction
+// (NPCAction.h:36-66): a GameAction (the NPCAction → MissionAction →
+// GameAction chain, NPCAction.h:65) plus the one-shot latch. All actions
+// are one-time-use: a fired action is marked triggered and never runs
+// again (NPCAction.cpp:82-90). Same-trigger blocks accumulate into one
+// action in the reference (npcActions[trigger].Load appends, NPC.cpp:192)
+// — the parse merges them the same way.
+export class NpcTriggerAction {
+  trigger: string;
+  action: GameAction;
+  // The latch: true once the action has fired (or the block carried the
+  // `triggered` key, NPCAction.cpp:47-48 — no block in the tree does).
+  triggered = false;
+
+  constructor(trigger: string, action: GameAction) {
+    this.trigger = trigger;
+    this.action = action;
   }
 }
 
@@ -180,6 +268,13 @@ export interface NpcState {
   // omission — the gates read the same (a despawned NPC is not failed,
   // NPC.cpp:603-604, and ignores its objectives, :527-529).
   passedDespawnConditions?: boolean;
+  // The trigger names whose action has already fired (the reference's
+  // NPC::Save writes the npcActions map with each action's `triggered`
+  // flag, NPC.cpp:310-311 → NPCAction.cpp:58-69 — a fired action stays
+  // fired across a reload). The actions themselves re-parse from the data;
+  // the latch is the only delta, and it is keyed by trigger name (the
+  // reference's map is keyed by Trigger).
+  firedActions?: string[];
   // One entry per ship, in the block's ship order (the reference's ship
   // nodes are the ships in order; the "actions" child rides each).
   ships?: NpcShipState[];
@@ -215,10 +310,14 @@ export class NPC {
   passedDespawnConditions = false;
   checkedSpawnConditions = false;
   // The instantiated ships (NPC.h:203-204) and the held fleet specs
-  // (`fleet "<name>" [count]`, NPC.cpp:227-241 — not instantiated at this
-  // scale; the spawn warns when one is present).
+  // (`fleet "<name>" [count]`, NPC.cpp:222-243 — stock by name or a custom
+  // definition parsed from the block; expandFleets converts them into
+  // ships at placement).
   ships: NpcShip[] = [];
-  fleets: { name: string; count: number }[] = [];
+  fleets: NpcFleetSpec[] = [];
+  // Whether the fleet specs have converted into ships (once per NPC
+  // lifetime — the conversion draws variants, so it must not re-roll).
+  fleetsExpanded = false;
   // The on-success dialog, in DialogSettings' two line forms
   // (DialogSettings.cpp:132-136): inline text or a phrase name. The
   // reference expands phrases/substitutions at Instantiate (NPC.cpp:710) —
@@ -230,17 +329,24 @@ export class NPC {
   // reference (NPC.cpp:508-516) — no intro npc block carries one.
   conversationName: string | null = null;
   conversationNode: DataNode | null = null;
-  // The held `on <trigger>` actions (NPC.h:219) — a fired trigger warns.
-  actions: { trigger: string; node: DataNode }[] = [];
+  // The `on <trigger>` actions (NPC.h:219 — the reference's npcActions map,
+  // one entry per trigger, same-trigger blocks merged at parse).
+  actions: NpcTriggerAction[] = [];
+  // The sink a fired action runs through (the reference's NPC::DoActions
+  // calls NPCAction::Do, NPC.cpp:793 → MissionAction::Do → GameAction::Do,
+  // NPCAction.cpp:82-90, MissionAction.cpp:316-357): the caller that
+  // routes ship events sets it — the flight view applies the action
+  // through the player and hosts its panel. Null headless: the fire is
+  // still consumed (the one-shot latch flips), no effect runs.
+  onAction: ((action: GameAction, trigger: string) => void) | null = null;
   // The home system picked at instantiate (NPC.cpp:653-658): the block's
   // `system`, else the destination when `system destination`, else the
   // mission's origin system. Empty until instantiateNPCs runs.
   homeSystem = '';
 
-  // The warn sink the parse captured, for the runtime warnings (a fired
-  // unmodeled action). Set by parseNPC.
+  // The warn sink the parse captured — the parse's and the fleet
+  // expansion's runtime warnings both flow through it. Set by parseNPC.
   onWarn: ((message: string) => void) | null = null;
-  private warnedActions = new Set<string>();
 
   constructor(conditions: ConditionsStore) {
     this.toSpawn = emptyConditionSet(conditions);
@@ -296,16 +402,19 @@ export class NPC {
     return this.passedSpawnConditions && !this.passedDespawnConditions;
   }
 
-  // The reference's NPC::Do (NPC.cpp:445-518), reduced per the header:
-  // applies the event's bits to the target ship, runs the held on-trigger
-  // actions as warnings, and reports the two status transitions the
-  // reference messages on. Returns handled:false when the event's target is
-  // not one of this NPC's ships (the Mission::Do scan, Mission.cpp:1479-
-  // 1487).
+  // The reference's NPC::Do (NPC.cpp:445-518): applies the event's bits to
+  // the target ship, dispatches the on-trigger actions (NPC::DoActions,
+  // NPC.cpp:723-796), and reports the two status transitions the reference
+  // messages on. Returns handled:false when the event's target is not one
+  // of this NPC's ships (the Mission::Do scan, Mission.cpp:1479-1487).
   do(event: NpcShipEvent, playerSystem: string): NpcDoResult {
     const ship = this.ships.find(s => s === event.ship);
     if (!ship) return NO_RESULT;
-    let type = event.type;
+    // The dispatch reads the event's raw bits (DoActions re-reads
+    // event.Type(), NPC.cpp:739); the capture fold and the player filter
+    // below touch the recorded bits only.
+    const rawType = event.type;
+    let type = rawType;
     // A captured ship counts as destroyed too (NPC.cpp:455-467 — the
     // reference swaps in a destroyed copy so the live ship lives on under
     // new ownership; this build has no capture, so the bit fold is the
@@ -324,41 +433,96 @@ export class NPC {
     // (NPC.cpp:481-484).
     if (!event.actorIsPlayer) type &= ~PLAYER_ONLY_BITS;
 
+    // Whether the event is new for this ship (NPC.cpp:492-493) — the
+    // first-destroy dedup reads it (NPC.cpp:741-745).
+    const newEvent = (type & ~ship.events) !== 0;
+
     // Apply the event to the ship (NPC.cpp:487-488; the carried-ship
     // propagation at :494-496 has no bay model).
     ship.hasEvents = true;
     ship.events |= type;
 
-    // The held on-trigger actions (NPC::DoActions, NPC.cpp:520-520 area —
-    // the actions themselves are not run at this scale): a trigger matching
-    // the event fires once, as a warning.
-    this.runActions(type);
+    this.dispatchActions(rawType, newEvent);
 
     const failedNow = !alreadyFailed && this.hasFailed();
     const succeededNow = !alreadySucceeded && this.hasSucceeded(playerSystem, false);
     return { handled: true, failedNow, succeededNow };
   }
 
-  // The on-trigger actions this build holds but does not run: each trigger
-  // the event fires warns once (the reference runs NPCActions —
-  // NPCAction.cpp — spawn/dialog/payment/conversation actions).
-  private runActions(type: number): void {
+  // The reference's NPC::DoActions (NPC.cpp:723-796): map the event's bits
+  // to the triggers they could flip, gate each trigger on the events on
+  // record, and run the matching action once through the caller's sink.
+  private dispatchActions(rawType: number, newEvent: boolean): void {
     if (this.actions.length === 0) return;
+    // Ships are capable of receiving multiple DESTROY events. Only handle
+    // the first such event, because a ship can't actually be destroyed
+    // multiple times (NPC.cpp:741-745).
+    let type = rawType;
+    if ((type & SHIP_EVENT.DESTROY) && !newEvent) type &= ~SHIP_EVENT.DESTROY;
+
+    // The triggers the event could flip (NPC.cpp:747-751), iterated in the
+    // reference's set order — the Trigger enum's order (NPC.h:53-66).
     const fired = new Set<string>();
-    if (type & SHIP_EVENT.DESTROY) fired.add('destroy');
-    if (type & (SHIP_EVENT.DESTROY | SHIP_EVENT.CAPTURE)) fired.add('kill');
-    if (type & SHIP_EVENT.ASSIST) fired.add('assist');
-    if (type & SHIP_EVENT.SCAN_CARGO) fired.add('scan cargo');
-    if (type & SHIP_EVENT.SCAN_OUTFITS) fired.add('scan outfits');
-    if (type & SHIP_EVENT.PROVOKE) fired.add('provoke');
-    if (type & SHIP_EVENT.DISABLE) fired.add('disable');
-    if (type & SHIP_EVENT.BOARD) fired.add('board');
-    if (type & SHIP_EVENT.CAPTURE) fired.add('capture');
-    for (const action of this.actions) {
-      if (!fired.has(action.trigger) || this.warnedActions.has(action.trigger)) continue;
-      this.warnedActions.add(action.trigger);
-      this.onWarn?.(`on-${action.trigger} action held, not run — NPCActions are not modeled at intro scale`);
+    for (const [bit, triggers] of EVENT_TRIGGERS)
+      if (type & bit) for (const trigger of triggers) fired.add(trigger);
+
+    for (const trigger of TRIGGER_ORDER) {
+      if (!fired.has(trigger)) continue;
+      const action = this.actions.find(a => a.trigger === trigger);
+      // All actions are one-time-use (NPCAction.cpp:84-88 — Do returns
+      // early once the latch is set).
+      if (!action || action.triggered) continue;
+      const required = TRIGGER_REQUIREMENTS[trigger];
+      // If any of the ships were captured, the DESTROY trigger will not
+      // run (NPC.cpp:772-776 — the triggerExclusions map).
+      const excluded = trigger === 'destroy' ? SHIP_EVENT.CAPTURE : 0;
+      // The PROVOKE and ENCOUNTER triggers only require a single ship to
+      // receive the event; all other triggers require that every ship be
+      // affected — on the events on record, exclusion included
+      // (NPC.cpp:783-791, the all_of lambda).
+      const affected = trigger === 'provoke' || trigger === 'encounter'
+        || this.ships.every(ship =>
+          ship.hasEvents && (ship.events & required) !== 0
+          && (ship.events & excluded) === 0);
+      if (!affected) continue;
+      action.triggered = true;
+      this.onAction?.(action.action, trigger);
     }
+  }
+
+  // The reference's fleet-to-ship conversion (NPC.cpp:663-696's fleet loop
+  // → resolveNpcFleetHulls, src/game/Fleets.ts): each spec copy draws one
+  // weighted variant and its hulls join the block's ships, after the block's
+  // own `ship` lines (the reference's order, NPC.cpp:664-676). The ships
+  // carry the block's government and personality — the conversion overrides
+  // the fleet's (NPC.cpp:680-682) — and start in the block's home system
+  // ("ships should either enter the system or start out there",
+  // NPC.cpp:677-695; the instantiate pick, :653-658). Latched once: the
+  // variant draws must not re-roll on a later placement pass.
+  expandFleets(input: {
+    defs: Map<string, FleetDefinition>;
+    isKnownModel: (name: string) => boolean;
+    // Draw a fleet ship's given name (Fleet.cpp:524-528 — the fleet's
+    // names/fighters phrase); omitted headless, the given name stays empty
+    // and the display falls back to the model name.
+    drawName?: (def: FleetDefinition, modelName: string) => string;
+    rand: () => number;
+  }): number {
+    if (this.fleetsExpanded) return 0;
+    this.fleetsExpanded = true;
+    if (this.fleets.length === 0) return 0;
+    const hulls = resolveNpcFleetHulls(
+      this.fleets, input.defs, input.isKnownModel, input.rand, this.onWarn ?? undefined,
+    );
+    let added = 0;
+    for (const hull of hulls) {
+      const ship = new NpcShip(hull.name, input.drawName?.(hull.fleet, hull.name) ?? '');
+      ship.fleet = hull.fleet;
+      ship.system = this.homeSystem || null;
+      this.ships.push(ship);
+      added += 1;
+    }
+    return added;
   }
 
   // The reference's NPC::HasSucceeded (NPC.cpp:522-578): an unspawned NPC
@@ -463,6 +627,8 @@ export class NPC {
     if (this.passedSpawnConditions !== this.toSpawn.isEmpty())
       state.passedSpawnConditions = this.passedSpawnConditions;
     if (this.passedDespawnConditions) state.passedDespawnConditions = true;
+    const fired = this.actions.filter(a => a.triggered).map(a => a.trigger);
+    if (fired.length > 0) state.firedActions = fired;
     state.ships = this.ships.map(ship => {
       const entry: NpcShipState = {};
       if (ship.hasEvents) entry.events = ship.events;
@@ -485,6 +651,13 @@ export class NPC {
       this.passedSpawnConditions = state.passedSpawnConditions;
     if (state.passedDespawnConditions !== undefined)
       this.passedDespawnConditions = state.passedDespawnConditions;
+    // The fired actions' latch comes back by trigger name (the actions
+    // themselves re-parse from the data); an unknown name is a data change
+    // between save and load, like the ship-count case below.
+    for (const name of state.firedActions ?? []) {
+      const action = this.actions.find(a => a.trigger === name);
+      if (action) action.triggered = true;
+    }
     const ships = state.ships ?? [];
     for (let i = 0; i < Math.min(ships.length, this.ships.length); i += 1) {
       const saved = ships[i];
@@ -555,6 +728,10 @@ export function parseNPC(node: DataNode, conditions: ConditionsStore, onWarn?: (
   if (npc.mustEvade && (npc.succeedIf & SHIP_EVENT.DESTROY || npc.succeedIf & SHIP_EVENT.CAPTURE))
     onWarn?.('Redundant NPC mission objective to evade and destroy or capture.');
 
+  // The `on <trigger>` blocks, collected for the merged parse after the
+  // loop (same-trigger blocks accumulate into one action, NPC.cpp:192).
+  const onBlocks: { trigger: string; node: DataNode }[] = [];
+
   for (const child of node.children) {
     const key = child.tokenOr(0);
     const hasValue = child.getSize() >= 2;
@@ -606,7 +783,7 @@ export function parseNPC(node: DataNode, conditions: ConditionsStore, onWarn?: (
     } else if (key === 'to' && hasValue) {
       onWarn?.('Skipping unrecognized attribute:');
     } else if (key === 'on' && hasValue && TRIGGERS.includes(child.token(1))) {
-      npc.actions.push({ trigger: child.token(1), node: child });
+      onBlocks.push({ trigger: child.token(1), node: child });
     } else if (key === 'on' && hasValue) {
       onWarn?.('Skipping unrecognized attribute:');
     } else if (key === 'ship') {
@@ -624,15 +801,56 @@ export function parseNPC(node: DataNode, conditions: ConditionsStore, onWarn?: (
       }
     } else if (key === 'fleet') {
       if (child.hasChildren()) {
-        // A custom fleet definition (NPC.cpp:229-236) — not modeled.
-        onWarn?.('Skipping custom fleet definition — not modeled at intro scale');
+        // A custom fleet definition (NPC.cpp:224-234): the fleet loader
+        // parses the block itself; the count token duplicates the entry
+        // (`fleet 2` with children — the reference reads Value(1) as the
+        // count, :230, and the fleet's name comes out as that token, the
+        // :64-65 quirk and all). A count of 0 or 1 still places one copy.
+        npc.fleets.push({
+          name: child.tokenOr(1),
+          count: child.getSize() >= 2 ? child.value(1) : 1,
+          custom: parseFleetNode(child, onWarn),
+        });
       } else if (hasValue) {
+        // A stock fleet by name (NPC.cpp:235-242); the count token, when
+        // it states one over 1, makes that many copies (:238-239).
         const count = child.getSize() >= 3 ? child.value(2) : 1;
-        npc.fleets.push({ name: child.token(1), count });
+        npc.fleets.push({ name: child.token(1), count, custom: null });
       }
     } else {
       onWarn?.('Skipping unrecognized attribute:');
     }
+  }
+
+  // The `on <trigger>` blocks (NPC.cpp:176-195): same-trigger blocks
+  // accumulate into one NPCAction — npcActions[trigger].Load appends to
+  // the map's entry (:192) — so merge their children in document order
+  // and parse one GameAction per trigger (the NPCAction → MissionAction
+  // → GameAction chain, NPCAction.h:65; GameAction carries the
+  // MissionAction-level keys too — dialog/conversation/require/filters,
+  // its header). The `triggered` child pre-latches the action
+  // (NPCAction.cpp:47-48); no block in the tree carries one.
+  const onGroups = new Map<string, DataNode[]>();
+  for (const { trigger, node } of onBlocks) {
+    const group = onGroups.get(trigger);
+    if (group) group.push(node);
+    else onGroups.set(trigger, [node]);
+  }
+  for (const [trigger, nodes] of onGroups) {
+    const merged = new DataNode(null, nodes[0].lineNumber);
+    merged.tokens = ['on', trigger];
+    let preTriggered = false;
+    for (const node of nodes)
+      for (const child of node.children) {
+        if (child.tokenOr(0) === 'triggered') {
+          preTriggered = true;
+          continue;
+        }
+        merged.children.push(child);
+      }
+    const action = new NpcTriggerAction(trigger, GameAction.parse(merged, conditions, onWarn));
+    if (preTriggered) action.triggered = true;
+    npc.actions.push(action);
   }
 
   // Empty spawning conditions imply that an instantiated NPC has spawned

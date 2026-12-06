@@ -142,6 +142,62 @@ export function pickVariant(def: FleetDefinition, rand: () => number): { name: s
   return def.variants[def.variants.length - 1].ships;
 }
 
+// One `fleet` line of an npc block (NPC.cpp:222-243): a stock fleet by name
+// or a custom definition parsed from the block itself; `count` is the
+// number of copies the line makes — the reference duplicates the fleet
+// entry that many times (:230-233 custom, :238-241 stock), and a count of
+// 0 or 1 still places one copy.
+export interface NpcFleetSpec {
+  name: string;
+  count: number;
+  // The custom definition (the block's `fleet` node with children,
+  // NPC.cpp:224-234); null for a stock fleet.
+  custom: FleetDefinition | null;
+}
+
+// The reference's fleet-to-ship conversion for npc blocks (NPC.cpp:675-676
+// → Fleet::Place, Fleet.cpp:385-427): each spec copy draws one weighted
+// variant (pickVariant) and resolves its hulls — every hull × its count
+// becomes one ship (Variant::Load repeats a hull its count times,
+// Variant.cpp:41-47), in the variant's order. A model the catalog does not
+// know is skipped with the reference's warning (Fleet.cpp:513-518,
+// Fleet::Instantiate). The NPC's government and personality override the
+// fleet's at the conversion (NPC.cpp:680-682) — the ships carry the block's,
+// not the fleet's; the fleet's names/fighters phrases draw the given names
+// (Fleet.cpp:524-528), which the caller does through its own registry.
+// Carried fighters need no special case here: the reference places npc-
+// fleet fighters as ordinary ships too (carried=false at NPC.cpp:676).
+export function resolveNpcFleetHulls(
+  specs: NpcFleetSpec[],
+  defs: Map<string, FleetDefinition>,
+  isKnownModel: (name: string) => boolean,
+  rand: () => number,
+  onWarn?: (message: string) => void,
+): { name: string; fleet: FleetDefinition }[] {
+  const hulls: { name: string; fleet: FleetDefinition }[] = [];
+  for (const spec of specs) {
+    const copies = Math.max(1, Math.trunc(spec.count));
+    for (let copy = 0; copy < copies; copy += 1) {
+      const def = spec.custom ?? defs.get(spec.name);
+      if (!def) {
+        onWarn?.(`Skipping unknown fleet "${spec.name}" — not among the loaded fleet definitions`);
+        continue;
+      }
+      // A fleet with no variants places nothing (Fleet.cpp:387-388).
+      const variant = pickVariant(def, rand);
+      if (!variant) continue;
+      for (const ship of variant) {
+        if (!isKnownModel(ship.name)) {
+          onWarn?.(`Skipping invalid ship model "${ship.name}" in fleet "${def.name}".`);
+          continue;
+        }
+        for (let i = 0; i < ship.count; i += 1) hulls.push({ name: ship.name, fleet: def });
+      }
+    }
+  }
+  return hulls;
+}
+
 // One system's worth of entry options (Fleet::Enter:214-277): the linked
 // systems the fleet could come from, and the inhabited planets it could take
 // off from (a surveillance personality never takes off from planets).

@@ -656,13 +656,19 @@ describe('The fired timer\'s display path (U12 — MissionAction.cpp:319-356)', 
     expect(archWarnings).toEqual([]);
     expect(arch.timers[0].onTimeup?.conversationNode).not.toBeNull();
 
-    // Mereti: the dialog key parses with its text resident. The only
-    // warnings are the documented custom-fleet gap (the two npc blocks'
-    // fleet definitions, NPC.ts:605-606) — none from the timer action.
+    // Mereti: the dialog key parses with its text resident. The two npc
+    // blocks' custom fleet definitions parse too (wave 3A — NPC.ts's fleet
+    // conversion; the block's fleets carry the definitions' variants), so
+    // the mission parses warning-free, timer action included.
     const merWarnings: string[] = [];
     const mer = loadRealMission(MERETI_FILE, 'Wanderers: Mereti Observation', (m) => merWarnings.push(m));
-    expect(merWarnings.length).toBe(2);
-    expect(merWarnings.every(w => w.includes('fleet'))).toBe(true);
+    expect(merWarnings).toEqual([]);
+    expect(mer.npcs.length).toBe(2);
+    for (const npc of mer.npcs) {
+      expect(npc.fleets.length).toBe(1);
+      expect(npc.fleets[0].custom).not.toBeNull();
+      expect(npc.fleets[0].count).toBe(1);
+    }
     expect(mer.timers[0].onTimeup?.dialog.isEmpty()).toBe(false);
   });
 

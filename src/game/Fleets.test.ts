@@ -12,9 +12,11 @@ import {
   isSurveillance,
   lingerSeconds,
   pickVariant,
+  resolveNpcFleetHulls,
   rollArrivalFleets,
   rollSeededFleets,
   type FleetWorld,
+  type NpcFleetSpec,
 } from './Fleets';
 import type { FleetDefinition } from '../data/FleetData';
 import type { GovernmentInfo } from '../data/GovernmentData';
@@ -97,6 +99,72 @@ describe('pickVariant', () => {
 
   it('returns null for a fleet with no variants', () => {
     expect(pickVariant(def({ variants: [] }), Math.random)).toBeNull();
+  });
+});
+
+describe('resolveNpcFleetHulls — the npc fleet conversion (NPC.cpp:675-676)', () => {
+  const spec = (name: string, count = 1, custom: FleetDefinition | null = null): NpcFleetSpec =>
+    ({ name, count, custom });
+  // rand 0 always draws the first variant.
+  const first = () => 0;
+  const allKnown = () => true;
+
+  it('draws one variant per copy and repeats each hull its count (Variant.cpp:41-47)', () => {
+    const d = def({
+      variants: [
+        { weight: 1, ships: [{ name: 'A', count: 2 }, { name: 'B', count: 1 }] },
+        { weight: 1, ships: [{ name: 'C', count: 1 }] },
+      ],
+    });
+    const defs = new Map([['Test Fleet', d]]);
+    // One copy: the first variant's hulls, A twice then B.
+    expect(resolveNpcFleetHulls([spec('Test Fleet')], defs, allKnown, first))
+      .toEqual([{ name: 'A', fleet: d }, { name: 'A', fleet: d }, { name: 'B', fleet: d }]);
+    // Two copies: two independent draws — the same variant twice under a
+    // constant rand, each expanding on its own.
+    expect(resolveNpcFleetHulls([spec('Test Fleet', 2)], defs, allKnown, first).map(h => h.name))
+      .toEqual(['A', 'A', 'B', 'A', 'A', 'B']);
+  });
+
+  it('the custom definition wins over the stock map (NPC.cpp:224-234)', () => {
+    const stock = def({ name: 'Test Fleet', variants: [{ weight: 1, ships: [{ name: 'Stock', count: 1 }] }] });
+    const custom = def({ name: 'Custom', variants: [{ weight: 1, ships: [{ name: 'Own', count: 1 }] }] });
+    const defs = new Map([['Test Fleet', stock]]);
+    const hulls = resolveNpcFleetHulls([spec('Test Fleet', 1, custom)], defs, allKnown, first);
+    expect(hulls).toEqual([{ name: 'Own', fleet: custom }]);
+  });
+
+  it('skips an unknown fleet with a warning; a count of 0 still places one copy', () => {
+    const warnings: string[] = [];
+    expect(resolveNpcFleetHulls([spec('No Such Fleet')], new Map(), allKnown, first, m => warnings.push(m)))
+      .toEqual([]);
+    expect(warnings.some(w => w.includes('No Such Fleet'))).toBe(true);
+    // NPC.cpp:238-241 — the count over 1 duplicates, anything else one.
+    const d = def({ variants: [{ weight: 1, ships: [{ name: 'A', count: 1 }] }] });
+    const defs = new Map([['Test Fleet', d]]);
+    expect(resolveNpcFleetHulls([spec('Test Fleet', 0)], defs, allKnown, first)).toHaveLength(1);
+    expect(resolveNpcFleetHulls([spec('Test Fleet', 1)], defs, allKnown, first)).toHaveLength(1);
+    expect(resolveNpcFleetHulls([spec('Test Fleet', 3)], defs, allKnown, first)).toHaveLength(3);
+  });
+
+  it('skips an unknown model with the reference\'s warning (Fleet.cpp:513-518)', () => {
+    const warnings: string[] = [];
+    const d = def({ variants: [{ weight: 1, ships: [{ name: 'Ghost', count: 2 }, { name: 'A', count: 1 }] }] });
+    const hulls = resolveNpcFleetHulls(
+      [spec('Test Fleet')], new Map([['Test Fleet', d]]),
+      (name) => name === 'A', first, m => warnings.push(m),
+    );
+    expect(hulls.map(h => h.name)).toEqual(['A']);
+    expect(warnings).toEqual(['Skipping invalid ship model "Ghost" in fleet "Test Fleet".']);
+  });
+
+  it('places nothing for a fleet with no variants, silently (Fleet.cpp:387-388)', () => {
+    const warnings: string[] = [];
+    const d = def({ variants: [] });
+    expect(resolveNpcFleetHulls(
+      [spec('Test Fleet')], new Map([['Test Fleet', d]]), allKnown, first, m => warnings.push(m),
+    )).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 });
 

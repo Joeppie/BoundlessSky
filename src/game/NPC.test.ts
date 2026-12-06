@@ -1,24 +1,34 @@
-// The NPC model — the mission ship groups of the intro line, ported from
-// the reference's NPC (endless-sky/source/NPC.h/.cpp). Two layers, mirroring
-// the repo's test convention:
+// The NPC model — the mission ship groups, ported from the reference's NPC
+// (endless-sky/source/NPC.h/.cpp). Three layers, mirroring the repo's test
+// convention:
 //
 //   - the real data: the 8 intro-line npc blocks (the 4 escort convoys'
 //     pirate + freighter pairs, the 4 adversary spawners) parsed out of the
 //     reference's `human/intro missions.txt` — what the blocks declare and
 //     what the gates make of it;
-//   - synthetic cases for what the intro data cannot show: the conflicting
+//   - the reference's own fleet/on-trigger data (wave 3A): the job files'
+//     `fleet` specs (stock + custom definitions, counts), the on-trigger
+//     blocks of `coalition/heliarch intro.txt`, and the whole-tree reach
+//     pin — the mechanics the intro line cannot show, pinned against the
+//     data that does carry them;
+//   - synthetic cases for the gates and dispatch: the conflicting
 //     objective warnings (NPC.cpp:116-121), the toSpawn latch
 //     (NPC.cpp:399-415), the accompany/evade presence rules
 //     (NPC.cpp:537-563), the player-origin filter (NPC.cpp:481-484), the
-//     held body keys.
+//     held body keys, and the DoActions dispatch rules (NPC.cpp:723-796).
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import type { DataNode } from '../data/DataNode.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
-import { parseMission } from './Mission.ts';
+import { parseMission, type Mission } from './Mission.ts';
 import { NPC, NpcShip, SHIP_EVENT, parseNPC } from './NPC.ts';
+import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
+import { REGISTRY_FILES } from '../data/MissionRegistry.ts';
+import { PlayerInfo } from './PlayerInfo.ts';
+import { PilotProfile } from './PilotProfile.ts';
+import { StartConditions } from './StartConditions.ts';
 
 const INTRO_FILE = 'endless-sky/data/human/intro missions.txt';
 
@@ -442,11 +452,17 @@ describe('NPC semantics (synthetic)', () => {
     expect(parsed.government).toBe('Pirate');
     expect(parsed.personality).toEqual(['plunders', 'entering']);
     expect(parsed.ships.map(s => [s.model, s.givenName])).toEqual([['Sparrow', 'Nameless'], ['Fury', '']]);
-    expect(parsed.fleets).toEqual([{ name: 'Pirate Attack', count: 2 }]);
+    expect(parsed.fleets).toEqual([{ name: 'Pirate Attack', count: 2, custom: null }]);
     expect(parsed.planet).toBe('Some Planet');
     expect(parsed.system).toBe('Mirzam');
     expect(parsed.conversationName).toBe('some conversation');
+    // The on-trigger actions parse into GameActions (the NPCAction →
+    // MissionAction → GameAction chain): the `payment` and the `dialog`
+    // keys land where the reference's NPCAction carries them.
     expect(parsed.actions.map(a => a.trigger)).toEqual(['destroy', 'encounter']);
+    expect(parsed.actions[0].action.payment).toBe(100);
+    expect(parsed.actions[1].action.dialog.isEmpty()).toBe(false);
+    expect(parsed.actions.every(a => !a.triggered)).toBe(true);
     expect(warnings).toEqual([]);
 
     // The keys this build does not model warn rather than drop silently.
@@ -481,21 +497,502 @@ describe('NPC semantics (synthetic)', () => {
     expect(npc.passedSpawnConditions).toBe(false);
   });
 
-  it('the held on-trigger action warns once when its trigger fires', () => {
+  it('the on-trigger action fires through the sink once (NPCAction.cpp:82-90)', () => {
     const root = parseData([
       'npc',
       '\tship "Sparrow" "Trigger"',
       '\ton destroy',
       '\t\tpayment 100',
     ].join('\n'));
+    const fired: { trigger: string; payment: number }[] = [];
+    const npc = parseNPC(root.children[0], new ConditionsStore());
+    npc.onAction = (action, trigger) => fired.push({ trigger, payment: action.payment });
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual([{ trigger: 'destroy', payment: 100 }]);
+    // All actions are one-time-use: the latch holds, a second destroy does
+    // not run the action again (and the first-destroy dedup, NPC.cpp:
+    // 741-745, keeps the repeat event off the trigger set as well).
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    expect(fired.length).toBe(1);
+    // No sink wired: the fire is still consumed (the latch flips), no
+    // effect runs — the headless gates do not throw on a held action.
+    const headless = parseNPC(root.children[0], new ConditionsStore());
+    headless.do({ ship: headless.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    expect(headless.actions[0].triggered).toBe(true);
+  });
+});
+// --- wave 3A: the fleets and the on-trigger actions --------------------------
+//
+// The intro line carries neither a `fleet` block nor an `on <trigger>` action
+// (measured: the 8 intro blocks use government/personality/ship/system keys
+// only) — so the mechanics are pinned against the reference's OWN data that
+// does carry them: the job files' fleet specs (stock by name with counts and
+// custom definitions), the Mereti observation's hull-counted custom fleets,
+// the Heliarch drill's destroy/board/capture actions, and the whole-tree
+// reach. The dispatch rules themselves (the all-ships gate, the capture
+// exclusion, the first-destroy dedup, the one-shot latch) are synthetic —
+// the data exercises a subset.
+
+const JOBS_FILE = 'endless-sky/data/human/jobs.txt';
+const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
+const HELIARCH_FILE = 'endless-sky/data/coalition/heliarch intro.txt';
+const MERETI_FILE = 'endless-sky/data/wanderer/wanderers middle.txt';
+
+function missionNode(file: string, name: string): DataNode {
+  const root = parseData(readFileSync(file, 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === name);
+  if (!node) throw new Error(`mission "${name}" not found in ${file}`);
+  return node;
+}
+
+// The stock fleet definition the job files reference, parsed from the real
+// fleet file (the reference loads the faction files into GameData::Fleets()).
+function northernPirateDef(): FleetDefinition {
+  const root = parseData(readFileSync(FLEETS_FILE, 'utf8'));
+  const node = root.children.find(n => n.tokenOr(0) === 'fleet' && n.tokenOr(1) === 'Small Northern Pirates');
+  if (!node) throw new Error('fleet "Small Northern Pirates" not found in human/fleets.txt');
+  return parseFleetNode(node);
+}
+
+const ESCORT_MISSION = 'Escort (Medium, Northern, Dangerous Destination)';
+
+describe('The fleet specs in the reference\'s data (NPC.cpp:222-243)', () => {
+  it('the job files\' escort mission carries stock specs with counts and a custom one', () => {
+    const mission = parseMission(missionNode(JOBS_FILE, ESCORT_MISSION), new ConditionsStore());
+    expect(mission.npcs.length).toBe(5);
+    // The four pirate blocks: stock specs, the last one doubled.
+    for (const npc of mission.npcs.slice(0, 4)) {
+      expect(npc.fleets.length).toBe(1);
+      expect(npc.fleets[0].name).toBe('Small Northern Pirates');
+      expect(npc.fleets[0].custom).toBeNull();
+    }
+    expect(mission.npcs.slice(0, 3).every(npc => npc.fleets[0].count === 1)).toBe(true);
+    expect(mission.npcs[3].fleets[0].count).toBe(2);
+    // The escort block: the custom definition (names phrase + one variant).
+    const escort = mission.npcs[4];
+    expect(escort.fleets.length).toBe(1);
+    expect(escort.fleets[0].custom).not.toBeNull();
+    expect(escort.fleets[0].count).toBe(1);
+    expect(escort.fleets[0].custom!.namesPhrase).toBe('civilian');
+    expect(escort.fleets[0].custom!.variants)
+      .toEqual([{ weight: 1, ships: [{ name: 'Freighter', count: 1 }] }]);
+    // No `ship` lines anywhere: every hull comes from a fleet.
+    for (const npc of mission.npcs) expect(npc.ships.length).toBe(0);
+  });
+
+  it('expands the specs into ships — variant draws, counts, the latch, the home system', () => {
+    const mission = parseMission(missionNode(JOBS_FILE, ESCORT_MISSION), new ConditionsStore());
+    const def = northernPirateDef();
+    const defs = new Map([[def.name, def]]);
+    // rand 0 draws the first variant every time — "Sparrow" (weight 5).
+    const rand = () => 0;
+    const known = () => true;
+    mission.npcs[0].homeSystem = 'Home';
+    expect(mission.npcs[0].expandFleets({ defs, isKnownModel: known, rand })).toBe(1);
+    expect(mission.npcs[0].ships.map(s => [s.model, s.fleet])).toEqual([['Sparrow', def]]);
+    // The ships start in the block's home system (NPC.cpp:677-695 — "ships
+    // should either enter the system or start out there").
+    expect(mission.npcs[0].ships[0].system).toBe('Home');
+    // The doubled block draws twice — two copies of the fleet, one ship each.
+    mission.npcs[3].homeSystem = 'Home';
+    expect(mission.npcs[3].expandFleets({ defs, isKnownModel: known, rand })).toBe(2);
+    expect(mission.npcs[3].ships.map(s => s.model)).toEqual(['Sparrow', 'Sparrow']);
+    // The custom block expands its own definition (the defs map is ignored).
+    const escort = mission.npcs[4];
+    expect(escort.expandFleets({ defs: new Map(), isKnownModel: known, rand })).toBe(1);
+    expect(escort.ships.map(s => [s.model, s.fleet]))
+      .toEqual([['Freighter', escort.fleets[0].custom]]);
+    // Latched: a second pass adds nothing (the draws must not re-roll).
+    expect(mission.npcs[0].expandFleets({ defs, isKnownModel: known, rand })).toBe(0);
+    expect(mission.npcs[0].ships.length).toBe(1);
+  });
+
+  it('draws the given names through the hook and refills <npc> after expanding', () => {
+    const mission = parseMission(missionNode(JOBS_FILE, ESCORT_MISSION), new ConditionsStore());
+    mission.instantiateNPCs('Origin', 'Destination');
+    // No `ship` lines: the accept-time fill found no ships — <npc> unset.
+    expect(mission.npcSubs.has('<npc>')).toBe(false);
+    const def = northernPirateDef();
+    const defs = new Map([[def.name, def]]);
+    for (const npc of mission.npcs)
+      npc.expandFleets({
+        defs,
+        isKnownModel: () => true,
+        drawName: (d, model) => `${d.namesPhrase || 'unnamed'} ${model}`,
+        rand: () => 0,
+      });
+    // The reference fills "<npc>" AFTER the conversion (NPC.cpp:703-708 —
+    // the last block with ships wins): the escort block's Freighter fronts it.
+    for (const npc of mission.npcs) npc.fillSubstitutions(mission.npcSubs);
+    expect(mission.npcSubs.get('<npc>')).toBe('civilian Freighter');
+    expect(mission.npcSubs.get('<npc model>')).toBe('Freighter');
+    // The pirate blocks drew through the fleet's names phrase.
+    expect(mission.npcs[0].ships[0].givenName).toBe('pirate Sparrow');
+  });
+
+  it('expands the Mereti custom definitions with their hull counts', () => {
+    const mission = parseMission(missionNode(MERETI_FILE, 'Wanderers: Mereti Observation'), new ConditionsStore());
+    expect(mission.npcs.length).toBe(2);
+    // Variant::Load repeats a hull its count times (Variant.cpp:41-47).
+    const added = mission.npcs.map(npc =>
+      npc.expandFleets({ defs: new Map(), isKnownModel: () => true, rand: () => 0 }));
+    // Block 0: "Kar Ik Vot 349" ×1 + "Met Par Tek 53" ×3 = 4;
+    // block 1: "Model 64" ×1 + "Model 32" ×2 + "Model 16" ×5 = 8.
+    expect(added).toEqual([4, 8]);
+    expect(mission.npcs[0].ships.map(s => s.model)).toEqual([
+      'Kar Ik Vot 349', 'Met Par Tek 53', 'Met Par Tek 53', 'Met Par Tek 53',
+    ]);
+    expect(mission.npcs[1].ships.map(s => s.model)).toEqual([
+      'Model 64', 'Model 32', 'Model 32', 'Model 16', 'Model 16', 'Model 16', 'Model 16', 'Model 16',
+    ]);
+    // The ships carry the fleet definition they drew from — the given-name
+    // phrase reads it at spawn (Fleet.cpp:524-528).
+    expect(mission.npcs[0].ships[0].fleet!.namesPhrase).toBe('kor sestor');
+    expect(mission.npcs[1].ships[0].fleet!.namesPhrase).toBe('kor mereti');
+  });
+
+  it('skips what the reference skips — unknown fleets, unknown models, no variants', () => {
     const warnings: string[] = [];
-    const npc = parseNPC(root.children[0], new ConditionsStore(), m => warnings.push(m));
-    npc.onWarn = m => warnings.push(m);
+    const unknown = npcBlock('', ['\tship "Sparrow" "Named"', '\tfleet "No Such Fleet"'], m => warnings.push(m));
+    expect(unknown.expandFleets({ defs: new Map(), isKnownModel: () => true, rand: () => 0 })).toBe(0);
+    expect(warnings.some(w => w.includes('No Such Fleet'))).toBe(true);
+    // An unknown model is skipped with the reference's warning text
+    // (Fleet.cpp:513-518); a known one joins the block's ships, × its count.
+    const def: FleetDefinition = {
+      name: 'Test Fleet',
+      government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Ghost Hull', count: 2 }, { name: 'Shuttle', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const second = npcBlock('', ['\tfleet "Test Fleet"'], m => warnings.push(m));
+    expect(second.expandFleets({
+      defs: new Map([['Test Fleet', def]]),
+      isKnownModel: (name) => name === 'Shuttle',
+      rand: () => 0,
+    })).toBe(1);
+    expect(second.ships.map(s => s.model)).toEqual(['Shuttle']);
+    expect(warnings.some(w => w.includes('Skipping invalid ship model "Ghost Hull" in fleet "Test Fleet".'))).toBe(true);
+    // A count of 0 still places one copy (NPC.cpp:238-241 — the else arm).
+    const zero = npcBlock('', ['\tfleet "Test Fleet" 0'], m => warnings.push(m));
+    expect(zero.expandFleets({
+      defs: new Map([['Test Fleet', def]]),
+      isKnownModel: (name) => name === 'Shuttle',
+      rand: () => 0,
+    })).toBe(1);
+    // A fleet with no variants places nothing, silently (Fleet.cpp:387-388).
+    const empty: FleetDefinition = { ...def, variants: [] };
+    const bare = npcBlock('', ['\tfleet "Test Fleet"'], m => warnings.push(m));
+    bare.fleets = [{ name: 'Test Fleet', count: 1, custom: empty }];
+    expect(bare.expandFleets({ defs: new Map(), isKnownModel: () => true, rand: () => 0 })).toBe(0);
+  });
+
+  it('the measured reach across the tree: 902 fleet blocks, 94 on-trigger blocks', () => {
+    // The 2026-12-06 measurement over the registry's file manifest (the 83
+    // mission files of the 2347-entry tree): 1211 npc blocks; 902 carry
+    // `fleet` specs (661 of those lines custom definitions; 900 of the
+    // fleet blocks carry no `ship` line at all); 94 carry `on <trigger>`
+    // actions — 104 blocks, no block repeating a trigger (the merge is
+    // then unobservable in the data) and none carrying `triggered`.
+    let npcBlocks = 0;
+    let withFleet = 0;
+    let customLines = 0;
+    let withOn = 0;
+    let onBlocks = 0;
+    let dupTrigger = 0;
+    let triggeredKeys = 0;
+    for (const file of REGISTRY_FILES) {
+      const root = parseData(readFileSync('endless-sky/' + file, 'utf8'));
+      for (const node of root.children) {
+        if (node.tokenOr(0) !== 'mission') continue;
+        for (const npc of node.children) {
+          if (npc.tokenOr(0) !== 'npc') continue;
+          npcBlocks += 1;
+          const triggers: string[] = [];
+          let fleet = false;
+          let on = false;
+          for (const child of npc.children) {
+            const key = child.tokenOr(0);
+            if (key === 'fleet') {
+              fleet = true;
+              if (child.hasChildren()) customLines += 1;
+            } else if (key === 'on') {
+              on = true;
+              onBlocks += 1;
+              triggers.push(child.tokenOr(1));
+              if (child.children.some(c => c.tokenOr(0) === 'triggered')) triggeredKeys += 1;
+            }
+          }
+          if (fleet) withFleet += 1;
+          if (on) withOn += 1;
+          if (new Set(triggers).size !== triggers.length) dupTrigger += 1;
+        }
+      }
+    }
+    expect(npcBlocks).toBe(1211);
+    expect(withFleet).toBe(902);
+    expect(customLines).toBe(661);
+    expect(withOn).toBe(94);
+    expect(onBlocks).toBe(104);
+    expect(dupTrigger).toBe(0);
+    expect(triggeredKeys).toBe(0);
+  });
+});
+
+describe('The DoActions dispatch (NPC.cpp:723-796)', () => {
+  it('the all-ships rule: every ship must be affected (NPC.cpp:783-791)', () => {
+    const npc = npcBlock('kill', [
+      '\tship "Sparrow" "One"',
+      '\tship "Sparrow" "Two"',
+      '\ton destroy',
+      '\t\tpayment 100',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
     npc.do({ ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
-    expect(warnings.some(w => w.includes('on-destroy'))).toBe(true);
-    // Once per trigger, not per event.
-    const count = warnings.length;
+    expect(fired).toEqual([]);
+    npc.do({ ship: npc.ships[1], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual(['destroy']);
+  });
+
+  it('a captured ship excludes the destroy trigger; kill still fires (NPC.cpp:772-776)', () => {
+    const npc = npcBlock('', [
+      '\tship "Sparrow" "One"',
+      '\tship "Sparrow" "Two"',
+      '\ton destroy',
+      '\t\tpayment 1',
+      '\ton kill',
+      '\t\tpayment 2',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
+    // Capture the first ship (the fold records CAPTURE|DESTROY): the kill
+    // trigger's all-ships gate fails on the untouched second ship.
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.CAPTURE, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual([]);
+    // Destroy the second: the destroy trigger's exclusion sees the capture
+    // (it will not run), the kill requirement (CAPTURE|DESTROY, nonzero)
+    // holds on both ships — kill fires.
+    npc.do({ ship: npc.ships[1], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual(['kill']);
+  });
+
+  it('the first-destroy dedup: a repeat destroy event fires nothing (NPC.cpp:741-745)', () => {
+    const npc = npcBlock('', [
+      '\tship "Sparrow" "One"',
+      '\ton destroy',
+      '\t\tpayment 1',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
+    // The ship already carries a destroy scar (the save's shipEvents
+    // entry): the event adds no new bit, so the DESTROY bit comes off the
+    // trigger set — the action never runs. This is the dedup, not the
+    // one-shot latch: the latch is still unflipped.
+    npc.ships[0].hasEvents = true;
+    npc.ships[0].events |= SHIP_EVENT.DESTROY;
     npc.do({ ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
-    expect(warnings.length).toBe(count);
+    expect(fired).toEqual([]);
+    expect(npc.actions[0].triggered).toBe(false);
+  });
+
+  it('provoke fires on one ship and on a non-player origin (NPC.cpp:783-791, :739)', () => {
+    const npc = npcBlock('', [
+      '\tship "Sparrow" "One"',
+      '\tship "Sparrow" "Two"',
+      '\ton provoke',
+      '\t\tpayment 1',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
+    // Provoke skips the all-ships rule — one ship's event fires it — and
+    // the dispatch reads the event's raw bits: a non-player provoke is
+    // stripped from the RECORD (NPC.cpp:481-484) but still dispatches.
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.PROVOKE, actorIsPlayer: false }, 'Here');
+    expect(fired).toEqual(['provoke']);
+    expect(npc.ships[0].events & SHIP_EVENT.PROVOKE).toBe(0);
+  });
+
+  it('kill fires on a capture alone (NPC.cpp:734 — CAPTURE → {CAPTURE, KILL})', () => {
+    const npc = npcBlock('', [
+      '\tship "Sparrow" "One"',
+      '\ton kill',
+      '\t\tpayment 1',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.CAPTURE, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual(['kill']);
+  });
+
+  it('the encounter trigger never fires — nothing posts the bit (ShipEvent.h:69-70)', () => {
+    const npc = npcBlock('', [
+      '\tship "Sparrow" "One"',
+      '\ton encounter',
+      '\t\tpayment 1',
+    ]);
+    const fired: string[] = [];
+    npc.onAction = (_action, trigger) => fired.push(trigger);
+    for (const type of [SHIP_EVENT.ASSIST, SHIP_EVENT.DESTROY, SHIP_EVENT.PROVOKE, SHIP_EVENT.DISABLE])
+      npc.do({ ship: npc.ships[0], type, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual([]);
+    expect(npc.actions[0].triggered).toBe(false);
+  });
+
+  it('same-trigger blocks merge into one action; the `triggered` key pre-latches', () => {
+    const root = parseData([
+      'npc',
+      '\tship "Sparrow" "One"',
+      '\ton destroy',
+      '\t\tpayment 100',
+      '\ton destroy',
+      '\t\tpayment 50',
+      '\t\tset "fired once"',
+      '\ton board',
+      '\t\ttriggered',
+      '\t\tpayment 7',
+    ].join('\n'));
+    const npc = parseNPC(root.children[0], new ConditionsStore());
+    // The reference accumulates same-trigger blocks into one NPCAction
+    // (NPC.cpp:192 — npcActions[trigger].Load appends): one action, the
+    // children in document order, the payments summing.
+    expect(npc.actions.length).toBe(2);
+    expect(npc.actions[0].trigger).toBe('destroy');
+    expect(npc.actions[0].action.payment).toBe(150);
+    expect(npc.actions[0].action.conditions.assignments.length).toBe(1);
+    // The `triggered` child pre-latches (NPCAction.cpp:47-48): the board
+    // action never runs.
+    expect(npc.actions[1].triggered).toBe(true);
+    const fired: string[] = [];
+    npc.onAction = (action, trigger) => fired.push(`${trigger}:${action.payment}`);
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.BOARD, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual(['destroy:150']);
+  });
+
+  it('the fired-action latch rides the save (NPC.cpp:310-311 → NPCAction.cpp:58-69)', () => {
+    const lines = [
+      '\tship "Sparrow" "One"',
+      '\ton destroy',
+      '\t\tpayment 1',
+      '\ton board',
+      '\t\tpayment 2',
+    ];
+    const npc = npcBlock('', lines);
+    npc.do({ ship: npc.ships[0], type: SHIP_EVENT.BOARD, actorIsPlayer: true }, 'Here');
+    const state = npc.serializeState();
+    expect(state.firedActions).toEqual(['board']);
+    // A re-parse restores the actions un-fired; the state re-latches by
+    // trigger name — the latched board stays latched, the destroy fires.
+    const restored = npcBlock('', lines);
+    restored.applyState(state);
+    expect(restored.actions[0].triggered).toBe(false);
+    expect(restored.actions[1].triggered).toBe(true);
+    const fired: string[] = [];
+    restored.onAction = (_action, trigger) => fired.push(trigger);
+    restored.do({ ship: restored.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true }, 'Here');
+    restored.do({ ship: restored.ships[0], type: SHIP_EVENT.BOARD, actorIsPlayer: true }, 'Here');
+    expect(fired).toEqual(['destroy']);
+  });
+});
+
+describe('The on-trigger actions in the reference\'s data (Heliarch Drills 3)', () => {
+  const STARTS_FILE = 'endless-sky/data/starts.txt';
+
+  // The real default start (starts.txt): the mission gates read none of the
+  // fleet and no conditions but the ones the action itself writes.
+  function defaultScenario(): StartConditions {
+    const root = parseData(readFileSync(STARTS_FILE, 'utf8'));
+    const node = root.children.find(n => n.tokens[0] === 'start' && n.tokens[1] === 'default');
+    if (!node) throw new Error('default scenario not found');
+    const conditions = new ConditionsStore();
+    const start = StartConditions.load(node, new ConditionsStore(), conditions);
+    start.setState();
+    return start;
+  }
+
+  function heliarchMission(): Mission {
+    return parseMission(missionNode(HELIARCH_FILE, 'Heliarch Drills 3'), new ConditionsStore());
+  }
+
+  it('the three actions parse with their fail, reputation and dialog content', () => {
+    const mission = heliarchMission();
+    expect(mission.npcs.length).toBe(1);
+    const npc = mission.npcs[0];
+    // `npc disable save`: disable it, keep it alive.
+    expect(npc.succeedIf & SHIP_EVENT.DISABLE).toBeTruthy();
+    expect(npc.failIf & SHIP_EVENT.DESTROY).toBeTruthy();
+    expect(npc.actions.map(a => a.trigger)).toEqual(['destroy', 'board', 'capture']);
+    // destroy and board: a bare `fail` (failCaller — the mission owning the
+    // action fails) + the two reputation writes + the dialog.
+    for (const index of [0, 1]) {
+      const action = npc.actions[index].action;
+      expect(action.failCaller).toBe(true);
+      expect(action.failNames).toEqual([]);
+      const store = new ConditionsStore();
+      action.conditions.apply(store);
+      expect(store.get('reputation: Heliarch')).toBe(-1000);
+      expect(store.get('reputation: Coalition')).toBe(-1000);
+      expect(action.dialog.isEmpty()).toBe(false);
+    }
+    // capture: the dialog alone.
+    const capture = npc.actions[2].action;
+    expect(capture.failCaller).toBe(false);
+    expect(capture.dialog.isEmpty()).toBe(false);
+    // The destroy dialog is the one the data states.
+    expect(npc.actions[0].action.dialog.text(() => '')).toContain('final cries');
+  });
+
+  it('firing the actions runs them through the player — the mission fails, the Coalition turns', () => {
+    const player = new PlayerInfo();
+    player.new(defaultScenario(), new PilotProfile());
+    player.setName('Elena', 'Voss');
+    const mission = heliarchMission();
+    player.acceptMission(mission);
+    expect(player.acceptedMissions).toContain(mission);
+    // The view's wiring (FlightScreen.runNpcAction): the fired action runs
+    // through the player's mission-action applier.
+    const npc = mission.npcs[0];
+    const firedTriggers: string[] = [];
+    npc.onAction = (action, trigger) => {
+      firedTriggers.push(trigger);
+      player.applyMissionAction(mission, action);
+    };
+    // The destroy: failIf DESTROY fails the block, the bare `fail` fails
+    // the mission (lifted from the accepted list), the reputation writes
+    // land.
+    const result = mission.doShipEvent(
+      { ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true },
+      player.systemName,
+    );
+    expect(result.handled).toBe(true);
+    expect(result.failedNow).toBe(true);
+    expect(firedTriggers).toEqual(['destroy']);
+    expect(player.acceptedMissions).not.toContain(mission);
+    expect(player.conditions.get('reputation: Heliarch')).toBe(-1000);
+    expect(player.conditions.get('reputation: Coalition')).toBe(-1000);
+    // One-shot + dedup: a repeat destroy runs nothing (the latch holds and
+    // the ship's destroy scar keeps the bit off the trigger set).
+    mission.doShipEvent(
+      { ship: npc.ships[0], type: SHIP_EVENT.DESTROY, actorIsPlayer: true },
+      player.systemName,
+    );
+    expect(firedTriggers).toEqual(['destroy']);
+    // The board fires its own action (also a fail — the mission is already
+    // lifted, the fail half skips it); the capture fires the dialog alone.
+    mission.doShipEvent(
+      { ship: npc.ships[0], type: SHIP_EVENT.BOARD, actorIsPlayer: true },
+      player.systemName,
+    );
+    mission.doShipEvent(
+      { ship: npc.ships[0], type: SHIP_EVENT.CAPTURE, actorIsPlayer: true },
+      player.systemName,
+    );
+    expect(firedTriggers).toEqual(['destroy', 'board', 'capture']);
+    // And each stays latched.
+    mission.doShipEvent(
+      { ship: npc.ships[0], type: SHIP_EVENT.BOARD, actorIsPlayer: true },
+      player.systemName,
+    );
+    expect(firedTriggers).toEqual(['destroy', 'board', 'capture']);
   });
 });
