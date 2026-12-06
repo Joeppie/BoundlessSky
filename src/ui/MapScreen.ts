@@ -86,6 +86,7 @@ export class MapScreen {
   private svg: SVGSVGElement | null = null;
   private bannerEl: HTMLElement | null = null;
   private errorEl: HTMLElement | null = null;
+  private legendEl: HTMLElement | null = null;
 
   private selected = '';
   private routeError: string | null = null;
@@ -120,6 +121,27 @@ export class MapScreen {
     this.errorEl = document.createElement('div');
     this.errorEl.className = 'map-route-error';
 
+    // The mission-marker legend — shown only while the map draws markers.
+    // An addition of ours: the reference's DrawKey explains the coloring
+    // modes (reputation by default, MapPanel.cpp:499), not the mission
+    // pointers, which carry no reference legend.
+    this.legendEl = document.createElement('div');
+    this.legendEl.className = 'map-legend';
+    this.legendEl.hidden = true;
+    const legendRow = (color: string, label: string) => {
+      const row = document.createElement('div');
+      row.className = 'map-legend-row';
+      const dot = document.createElement('span');
+      dot.className = 'map-legend-dot';
+      dot.style.background = color;
+      row.append(dot, document.createTextNode(label));
+      return row;
+    };
+    this.legendEl.append(
+      legendRow(MISSION_COLOR, 'Mission destination'),
+      legendRow(MISSION_BLOCKED_COLOR, 'Blocked mission'),
+    );
+
     const buttons = document.createElement('div');
     buttons.className = 'map-buttons';
     const done = document.createElement('button');
@@ -142,7 +164,7 @@ export class MapScreen {
     zoomOut.addEventListener('click', () => this.zoomBy(1 / 1.5));
     buttons.append(done, zoomIn, zoomOut);
 
-    this.element.append(this.bannerEl, this.errorEl, buttons);
+    this.element.append(this.bannerEl, this.errorEl, buttons, this.legendEl);
 
     this.checkDrive().then((has) => {
       this.hasDrive = has;
@@ -437,6 +459,7 @@ export class MapScreen {
     // mission on the same system, colored by satisfiability, the mission name
     // on it. Only the systems the map draws (seen) can carry a marker.
     const perSystem = new Map<string, number>();
+    let drawnMarkers = 0;
     for (const marker of this.markers) {
       const entry = this.universe.get(marker.system);
       if (!entry || !this.player.hasSeen(marker.system)) continue;
@@ -455,7 +478,10 @@ export class MapScreen {
       title.textContent = marker.name;
       dot.append(title);
       svg.appendChild(dot);
+      ++drawnMarkers;
     }
+    // The legend explains the dots while any are on the map.
+    if (this.legendEl) this.legendEl.hidden = drawnMarkers === 0;
 
     this.refreshBanner();
     if (this.errorEl) this.errorEl.textContent = this.routeError ?? '';

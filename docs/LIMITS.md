@@ -330,7 +330,11 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   MapPanel.cpp:1713-1760), angled 30° per mission on the same system and
   labeled with the mission's name. The reference's waypoint/stopover/
   mark pointers, the available-job pointers and the blinking
-  deadline-near indicator are absent (the colors are steady).
+  deadline-near indicator are absent (the colors are steady). A small legend
+  (bottom-left, shown only while markers are on the map) explains the two
+  colors — an addition of ours: the reference's DrawKey explains the
+  coloring modes (reputation by default, MapPanel.cpp:499), and its mission
+  pointers carry no reference legend.
 - **The mission panel is a list, not the map** — the reference's MissionPanel
   draws the lists over the star map with destination rings and pointers
   (DrawMissionSystem); this app's `MissionScreen` is its own screen and

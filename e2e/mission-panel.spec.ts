@@ -130,14 +130,28 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   expect(markers[0].name).toBe('Passenger to New Greenland');
 
   // Depart and open the star map: the marker draws (async — the planet→system
-  // index resolves after the map opens).
+  // index resolves after the map opens). The map needs the flight scene
+  // resolved first (FlightScreen.openMap bails without a system).
   await page.locator('.planet-menu-depart').click();
   await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
   await page.keyboard.press('m');
   await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('.map-mission-marker').first()).toBeVisible({ timeout: 15_000 });
   const title = await page.locator('.map-mission-marker').first().locator('title').textContent();
   expect(title).toBe('Passenger to New Greenland');
+
+  // The legend explains the dots while any are on the map.
+  await expect(page.locator('.map-legend')).toBeVisible();
+  await expect(page.locator('.map-legend')).toContainText('Mission destination');
+  await expect(page.locator('.map-legend')).toContainText('Blocked mission');
+  const legendDots = page.locator('.map-legend-dot');
+  await expect(legendDots).toHaveCount(2);
+  // The legend swatches carry the same colors as the marker fills.
+  const legendColors = await legendDots.evaluateAll((dots) =>
+    dots.map((d) => getComputedStyle(d).backgroundColor));
+  const markerColor = await page.locator('.map-mission-marker').first().getAttribute('fill');
+  expect(legendColors[0]).toBe(markerColor);
 
   // The abort releases the reservation — the marker goes with it.
   await page.keyboard.press('d'); // close the map

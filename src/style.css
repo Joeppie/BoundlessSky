@@ -2729,6 +2729,42 @@ button { font-family: inherit; }
   pointer-events: none;
 }
 
+/* The mission-marker legend — bottom-left, shown only while the map draws
+   markers. An addition of ours: the reference's DrawKey explains the coloring
+   modes, not the mission pointers (MapPanel.cpp:499). */
+.map-legend {
+  position: absolute;
+  left: 0.9rem;
+  bottom: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  background: rgba(10, 14, 24, 0.8);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  pointer-events: none;
+}
+
+.map-legend[hidden] { display: none; }
+
+.map-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.map-legend-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: none;
+}
+
 
 
 .flight-menu-button,
