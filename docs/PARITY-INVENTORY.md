@@ -291,8 +291,10 @@ the flagship (EscortsReadyToJump, :126-143 — documented); plunderers engage
 via the existing politics-based traffic combat; timid flight-from-danger,
 nemesis targeting, plunders-of-non-enemy not modeled — recorded in code.
 Reductions: fleets not instantiated (warn at spawn), on-trigger actions held
-(warn once when fired), NPC event bits not in the save schema (a loaded
-convoy forgets its scars — flagged, not faked). Honest reachability note:
+(warn once when fired). NPC runtime state now persists (closed 2026-12-06 —
+the save-schema package: NPC.serializeState/applyState ride the mission
+blob, scars and spawn latches included, MissionSaveState.test.ts). Honest
+reachability note:
 the intro escort missions' on-visit phrases are unreachable by the
 reference's own rule (a bare `save` block succeeds unless the convoy dies,
 and death takes the fail path) — the mechanism is proven by a synthetic
@@ -484,9 +486,10 @@ post-increment angle (:74 — also fixes our first-pointer angle, which was
 rgb(26,51,230) waypoint color, interfaces.txt:99). Filter forms (Location
 Filter language, Mission.cpp:327-337; MissionAction.cpp:112-125) are a
 filter language, not our condition model — parse-and-warn, documented; no
-loaded mission uses one. Waypoint/stopover/mark progress is not persisted
-(the reference's Mission::Save :559-571 writes it; a restored mission
-re-parses fresh — same reduction as #3's NPC bits, flagged). The Delve
+loaded mission uses one. Waypoint/stopover/mark progress now persists
+(closed 2026-12-06 — the save-schema package: Mission.serializeProgress/
+applyProgress, the six sets + the performed on-enter/on-land markers,
+round-trip tested). The Delve
 [2.1] delta proven end-to-end twice (mark → jump → unmark → pointer gone →
 completion unaffected). Pool warnings 54 → 52 (the task's "66 → 64"
 predated #3's 12 resolved npc warnings; the remainder are 49 conversation
