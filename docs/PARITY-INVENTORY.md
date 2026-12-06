@@ -297,9 +297,11 @@ the flagship (EscortsReadyToJump, :126-143 — documented); plunderers engage
 via the existing politics-based traffic combat; timid flight-from-danger,
 nemesis targeting and the plunders target rules landed 2026-12-06 (wave
 4A — ShouldFlee + the flee action, the FindTarget nemesis/merciful/
-disables/plunders branches; the boarding/plunder-theft remainder and the
-NPC.ts block-form personality gap are the honest leftovers, documented in
-code).
+disables/plunders branches; the boarding/plunder-theft remainder is the
+honest leftover, documented in code — the NPC.ts block-form personality
+gap closed the same day in the follow-up package: the reference's Load
+grammar parses both shapes, definitive counts 1171 key-line / 40
+block-form of 1211 npc blocks).
 Fleets instantiate and on-triggers dispatch (closed 2026-12-06 — wave 3A:
 the NPC.cpp:663-696 conversion at first placement — the reference converts
 at Instantiate, a documented timing deviation — and the NPC::DoActions
@@ -1207,8 +1209,9 @@ npc, 16 person) + the AI behaviors it drives (FindTarget's modifier
 branches, the nemesis/merciful/disables/plunders rules, ShouldFlee + the
 flee action with the exits, the stay/linger/mining gates, the launch
 traits, the disabled-target fire gate; the feel half is the owner's
-human-audit; the NPC.ts block-form personality gap — 38 of 1249 —
-reported, queued as a follow-up) ‖ 4B: the date-aliasing fix + the
+human-audit; the NPC.ts block-form personality gap — reported, queued —
+closed the same day in the follow-up package, definitive counts 40 of
+1211 block-form) ‖ 4B: the date-aliasing fix + the
 live-outfit recompute (the live aggregate at every read, the hold resize
 riding all five outfit-change flows; 10 of the Shuttle catalog's 17
 attribute keys move with outfits, 61/74 human ships get their drive only
@@ -1219,6 +1222,12 @@ stay blocked). 65 tests. Blocked by absent mechanics,
 documented not faked: `event:` writes (campaign events, Milestone 4),
 `language:` writes (no language model), boarding offers (no ship-boarding),
 bay propagation (no fighters/bays in the flight view).
+Follow-up package CLOSED 2026-12-06 (the wave-4 agents' reported findings:
+the jump reads ride the model-default aggregate — false for every human
+NPC model before; one shared memoized politics so mission reputation writes
+reach the traffic side; the reputation save round-trip per the reference's
+"reputation with" block; the NPC.ts block-form personalities parse; 8
+tests).
 
 **Human-audit dynamic gameplay (no test can capture it beyond the
 mechanics):** escort-following and timid-AI feel; formation choreography
