@@ -6,6 +6,13 @@
 // on-accept/on-complete game actions, the waypoint/stopover/enter/land
 // triggers).
 //
+// The job-board mechanics the gap-#6 port adds: the random passenger/cargo
+// counts (Mission.cpp:1608-1626 — instantiateRandom), the payload the
+// payment scales by (:1636 — payload()), the instantiated payment
+// (GameAction.instantiatePayment) and the displayed payment (:932-935 —
+// displayedPayment()). The `job` location itself routes through the
+// availableJobs lifecycle (PlayerInfo.createJobs), not the offer pick.
+//
 // The lifecycle predicates here are the reference's, in miniature:
 //   - CanOffer  (Mission.cpp:999): source == the player's planet, toOffer,
 //     toFail not tested, the repeat cap (": offered" < repeat, default 1 —
@@ -44,6 +51,7 @@ import {
   type TimerActivationContext,
   type TimerActionPlayer,
 } from './MissionTimer.ts';
+import { polya, randomInt } from './Random.ts';
 import { Date as GameDate } from '../util/Date.ts';
 
 // The player view the lifecycle predicates read — PlayerInfo satisfies it
@@ -76,10 +84,26 @@ export class Mission {
   location = 'spaceport';
   landing = false;
   passengers = 0;
-  // The mission cargo (`cargo <name> <size>`): what the "<commodity>"/"<cargo>"
-  // substitutions fill from. The cargo itself is not modeled (docs/LIMITS.md).
+  // The `passengers N L P` forms (Mission.cpp:213-219): N the base, L the
+  // upper limit, P the Polya probability. The reference instantiates the
+  // random count at offer time (Instantiate, Mission.cpp:1618-1626); this
+  // model rolls it at the mission's instantiate moment (createJobs for the
+  // job list, accept for the accepted line) from the parsed base — the
+  // basePassengers/baseCargoSize fields below — so a re-instantiation at the
+  // next landing rolls fresh instead of compounding.
+  basePassengers = 0;
+  passengerLimit = 0;
+  passengerProb = 0;
+  // The mission cargo (`cargo <name> <size> [limit] [prob]`, Mission.cpp:
+  // 195-201): what the "<commodity>"/"<cargo>" substitutions fill from. The
+  // cargo itself is not modeled (docs/LIMITS.md) — a `cargo random` name is
+  // carried as-is; the reference's PickCommodity resolution needs the
+  // commodity model (coverage #1).
   cargoName = '';
   cargoSize = 0;
+  baseCargoSize = 0;
+  cargoLimit = 0;
+  cargoProb = 0;
   source = '';
   destination = '';
   // The destination name exactly as the file defines it (the reference's
@@ -210,6 +234,14 @@ export class Mission {
   deadline: GameDate | null = null;
   deadlineBase = 0;
   deadlineMultiplier = 0;
+  // The mission's estimated jump count — the reference's CalculateJumps
+  // result (Mission.cpp:1634, 1796-1842), computed at Instantiate and read
+  // by the job list's SPEED sort rung (PlayerInfo.cpp:2462-2480). The
+  // reference computes it over its full DistanceMap; this build computes it
+  // over the charted route at the same async moment the deadline resolves
+  // (Game.resolveMissionDeadline), and the job list's sort re-runs once it
+  // lands. Null until computed.
+  expectedJumps: number | null = null;
   // The failed flag (Mission.h:253): set by a passed deadline (CheckDeadline)
   // or a fail action; the ": failed" condition is written when the mission is
   // next processed (PlayerInfo.failMission).
@@ -398,6 +430,67 @@ export class Mission {
   // (PlayerInfo.acceptMission), the moment the mission becomes the player's.
   instantiateTimers(rand: () => number = Math.random): void {
     this.timers = this.timers.map(timer => timer.instantiate(rand));
+  }
+
+  // Instantiate the mission's random cargo and passenger counts — the
+  // reference's Mission::Instantiate rolls (Mission.cpp:1608-1626): a
+  // probability turns the limit into a Random::Polya count added to the base
+  // (Polya: the failures before `limit` successes at probability p,
+  // Random.ts), no probability but a larger limit a uniform pick in
+  // [base, limit]. The rolls recompute from the parsed base (basePassengers/
+  // baseCargoSize) every call, so the per-landing re-instantiation of the
+  // job list rolls fresh counts instead of compounding the previous visit's
+  // roll. A `cargo random` name is not resolved to a commodity here — that
+  // needs the commodity model (coverage #1).
+  instantiateRandom(rand: () => number = Math.random): void {
+    if (this.baseCargoSize || this.cargoLimit) {
+      if (this.cargoProb)
+        this.cargoSize = polya(rand, this.cargoLimit, this.cargoProb) + this.baseCargoSize;
+      else if (this.cargoLimit > this.baseCargoSize)
+        this.cargoSize = this.baseCargoSize + randomInt(rand, this.cargoLimit - this.baseCargoSize + 1);
+      else
+        this.cargoSize = this.baseCargoSize;
+    }
+    if (this.basePassengers || this.passengerLimit) {
+      if (this.passengerProb)
+        this.passengers = polya(rand, this.passengerLimit, this.passengerProb) + this.basePassengers;
+      else if (this.passengerLimit > this.basePassengers)
+        this.passengers = this.basePassengers + randomInt(rand, this.passengerLimit - this.basePassengers + 1);
+      else
+        this.passengers = this.basePassengers;
+    }
+  }
+
+  // The mission's payload — cargoSize + 10 × passengers (Mission.cpp:1636),
+  // the weight the payment formula scales by (GameAction.cpp:547).
+  payload(): number {
+    return this.cargoSize + 10 * this.passengers;
+  }
+
+  // The payment the job list displays — the reference's DisplayedPayment
+  // (Mission.cpp:932-935): the apparent payment when the mission carries
+  // one, else the on-complete action's instantiated payment.
+  displayedPayment(): number {
+    return this.paymentApparent !== 0 ? this.paymentApparent : this.onComplete.paid();
+  }
+
+  // Instantiate every action's payment — the reference's GameAction::
+  // Instantiate loop at Mission::Instantiate (Mission.cpp:1717-1731: every
+  // trigger's action, the on-enter/on-land actions and the timer actions
+  // receive jumps and payload). Idempotent: each action recomputes from its
+  // parsed sums (GameAction.instantiatePayment).
+  instantiatePayments(jumps: number, payload: number): void {
+    const actions: GameAction[] = [this.onAccept, this.onComplete];
+    for (const action of [this.onDecline, this.onAbort, this.onFail, this.onWaypoint, this.onStopover])
+      if (action) actions.push(action);
+    actions.push(...this.genericOnEnter, ...this.genericOnLand);
+    for (const action of this.onEnter.values()) actions.push(action);
+    for (const action of this.onLand.values()) actions.push(action);
+    for (const timer of this.timers) {
+      if (timer.onTimeup) actions.push(timer.onTimeup);
+      if (timer.onDeactivation) actions.push(timer.onDeactivation);
+    }
+    for (const action of actions) action.instantiatePayment(jumps, payload);
   }
 
   // The reference's Mission::UpdateNPCs (Mission.cpp:1393-1397): every NPC
@@ -640,10 +733,19 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
     } else if (key === 'blocked' && hasValue) {
       mission.blocked = child.token(1);
     } else if (key === 'passengers' && hasValue) {
+      // `passengers N [L [P]]` (Mission.cpp:213-219): base, limit, Polya
+      // probability.
       mission.passengers = child.value(1);
+      mission.basePassengers = mission.passengers;
+      if (child.getSize() >= 3) mission.passengerLimit = child.value(2);
+      if (child.getSize() >= 4) mission.passengerProb = child.value(3);
     } else if (key === 'cargo' && child.getSize() >= 3) {
+      // `cargo <name> <size> [limit] [prob]` (Mission.cpp:195-201).
       mission.cargoName = child.token(1);
       mission.cargoSize = child.value(2);
+      mission.baseCargoSize = mission.cargoSize;
+      if (child.getSize() >= 4) mission.cargoLimit = child.value(3);
+      if (child.getSize() >= 5) mission.cargoProb = child.value(4);
     } else if (key === 'apparent' && child.tokenOr(1) === 'payment' && child.getSize() >= 3) {
       mission.paymentApparent = child.value(2);
     } else if (key === 'repeat') {

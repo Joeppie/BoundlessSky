@@ -1,10 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
 
 // End-to-end: the mission panel (the reference's MissionPanel) — opened from
-// the planet menu (the Missions button and the reference's job-board key, j),
-// listing the accepted mission with its details, and the abort flow behind the
-// reference's confirm dialog ("Abort mission \"<name\"?"). The lifecycle under
-// it is unit-tested in src/game/MissionLine.test.ts; this spec drives the UI.
+// the planet menu (the Job Board button and the reference's job-board key,
+// j), listing the accepted mission with its details, and the abort flow
+// behind the reference's confirm dialog ("Abort mission \"<name\"?"). The
+// lifecycle under it is unit-tested in src/game/MissionLine.test.ts and
+// src/game/JobBoard.test.ts; this spec drives the UI.
 
 async function startPilotWithShuttle(page: Page) {
   await page.goto('/');
@@ -145,10 +146,14 @@ test('mission markers: an accepted mission\'s destination shows on the star map'
   await expect(page.locator('.map-legend')).toBeVisible();
   await expect(page.locator('.map-legend')).toContainText('Mission destination');
   await expect(page.locator('.map-legend')).toContainText('Blocked mission');
-  // The waypoint-color kinds share the legend's third row (gap #4).
+  // The waypoint-color kinds share the legend's third row (gap #4); the job
+  // pointers carry their own rows (gap #6 — the available/unavailable
+  // job colors, interfaces.txt:90,92).
   await expect(page.locator('.map-legend')).toContainText('Waypoint / stopover / mark / tracked');
+  await expect(page.locator('.map-legend')).toContainText('Available job; can accept');
+  await expect(page.locator('.map-legend')).toContainText('Unavailable job; cannot accept');
   const legendDots = page.locator('.map-legend-dot');
-  await expect(legendDots).toHaveCount(3);
+  await expect(legendDots).toHaveCount(5);
   // The legend swatches carry the same colors as the marker fills.
   const legendColors = await legendDots.evaluateAll((dots) =>
     dots.map((d) => getComputedStyle(d).backgroundColor));

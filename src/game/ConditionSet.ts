@@ -119,7 +119,7 @@ function isConditionName(token: string): boolean {
   return !token.startsWith('"');
 }
 
-function isNumber(token: string): boolean {
+export function isNumber(token: string): boolean {
   if (token.length === 0) return false;
   return /^[+-]?[0-9]*[.]?[0-9]*([eE][+-]?[0-9]*)?$/.test(token) && !/^[+-]$/.test(token);
 }

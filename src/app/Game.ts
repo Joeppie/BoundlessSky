@@ -231,8 +231,11 @@ export class Game {
           // The reference: MainPanel opens and the planet panel pops up over
           // it; with no ships the shipyard opens on top
           // (StartConditionsPanel::OnConversationEnd). PlayerInfo::New →
-          // SetSystem → Visit charts the start system and its neighborhood.
+          // SetSystem → Visit charts the start system and its neighborhood,
+          // and CreateMissions generates the first day's available missions
+          // (PlayerInfo.cpp:287-288) — the job-board step runs with it.
           void this.visitCurrentSystem();
+          void this.runJobBoardStep();
           this.enterPlanetMenu();
           if (!this.player.ships.length) this.openShipyardOverPlanet();
         },
@@ -243,6 +246,9 @@ export class Game {
   private continuePilot(): void {
     if (!this.player.isLoaded()) return;
     void this.visitCurrentSystem();
+    // The job-board step (CreateMissions, PlayerInfo.cpp:287-288) — the
+    // available list is rebuilt for the planet the pilot stands on.
+    void this.runJobBoardStep();
     this.enterPlanetMenu();
     if (!this.player.ships.length) this.openShipyardOverPlanet();
   }
@@ -481,7 +487,7 @@ export class Game {
         state,
         source: mission.source || null,
         destination: mission.destination,
-        payment: mission.onComplete.payment !== 0 ? mission.onComplete.payment : mission.paymentApparent,
+        payment: mission.onComplete.paid() !== 0 ? mission.onComplete.paid() : mission.paymentApparent,
         deadline: mission.deadline?.toString() ?? null,
         invisible: mission.invisible,
       };
@@ -865,37 +871,17 @@ export class Game {
   }
 
   // Resolve a mission's relative deadline from the star map (the reference's
-  // CacheMissionInformation, Mission.cpp:1323, 1639-1640): the jump count from
-  // the source planet's system to the destination planet's system, under the
-  // player's charted space. When the route is unknown the mission carries no
-  // deadline (docs/LIMITS.md).
-  //
-  // The reference's jump count is CalculateJumps (Mission.cpp:1796-1842) —
-  // a greedy nearest-first estimate over the waypoints, the stopovers'
-  // systems and the destination. For a mission carrying no waypoints or
-  // stopovers — every mission the loaded pool carries — that reduces to the
-  // direct source→destination count computed here.
+  // CacheMissionInformation, Mission.cpp:1323, 1639-1640): the jump count
+  // from the source planet's system to the destination planet's system,
+  // under the player's charted space (computeMissionJumps). When the route
+  // is unknown the mission carries no deadline (docs/LIMITS.md).
   private async resolveMissionDeadline(mission: Mission): Promise<void> {
     if (!mission.needsDeadlineResolution()) return;
-    try {
-      const [index, universe] = await Promise.all([
-        loadPlanetSystemIndex((m) => console.warn(m)),
-        loadUniverse((m) => console.warn(m)),
-      ]);
-      const from = index.get(mission.source);
-      const to = index.get(mission.destination);
-      let jumps: number | null = null;
-      if (from && to) {
-        const route = planRoute(universe, this.player.visitedSystems, this.player.seenSystems, from, to);
-        if (route) jumps = route.length - 1;
-      }
-      if (jumps === null) {
-        console.warn(`mission "${mission.name}": deadline unresolved — no charted route from ${mission.source} to ${mission.destination}`);
-      }
-      mission.resolveRelativeDeadline(this.player.date, jumps);
-    } catch (err) {
-      console.warn(`mission "${mission.name}": deadline resolution failed`, err);
+    const jumps = await this.computeMissionJumps(mission);
+    if (jumps === null) {
+      console.warn(`mission "${mission.name}": deadline unresolved — no charted route from ${mission.source} to ${mission.destination}`);
     }
+    mission.resolveRelativeDeadline(this.player.date, jumps);
   }
 
   // The reference's Instantiate destination fallback (Mission.cpp:1570-1578),
@@ -953,10 +939,16 @@ export class Game {
     subs.set('<bunks>', String(mission.passengers));
     subs.set('<passengers>', mission.passengers === 1 ? 'passenger' : 'passengers');
     subs.set('<fare>', mission.passengers === 1 ? 'a passenger' : `${mission.passengers} passengers`);
-    const payment = mission.onComplete.payment !== 0
-      ? mission.onComplete.payment
-      : mission.paymentApparent;
-    if (payment !== 0) subs.set('<payment>', CreditString(Math.abs(payment)));
+    // The "<payment>" substitution, in the reference's Instantiate order:
+    // the apparent payment pre-fills it (Mission.cpp:1670-1671), and the
+    // on-complete action's instantiated payment overwrites it when the
+    // action computes one (GameAction.cpp:548-549 — the COMPLETE trigger
+    // instantiates first so its "<payment>" lands before the other actions'
+    // text read it).
+    if (mission.paymentApparent !== 0)
+      subs.set('<payment>', CreditString(Math.abs(mission.paymentApparent)));
+    if (mission.onComplete.paid() !== 0)
+      subs.set('<payment>', CreditString(Math.abs(mission.onComplete.paid())));
     if (mission.deadline) {
       subs.set('<date>', mission.deadline.toString());
       subs.set('<day>', mission.deadline.longString());
@@ -969,17 +961,49 @@ export class Game {
     return replace(Phrase.expandPhrases(text, this.phrases), subs);
   }
 
-  // The mission panel (the reference's MissionPanel): the accepted missions,
-  // their details and the abort flow. The list is the player's live one —
-  // the screen is rebuilt after an abort, as the reference's panel updates.
+  // The mission panel (the reference's MissionPanel): the jobs available
+  // here, the accepted missions, their details and the accept/abort flows.
+  // The lists are the player's live ones — the screen is rebuilt after an
+  // accept or an abort, as the reference's panel updates. The panel re-sorts
+  // the job list on open (MissionPanel.cpp:136 — "something could have
+  // changed").
   private openMissionScreen(): void {
+    this.player.sortAvailableJobs(this.player.planetSystemResolver ?? undefined);
     this.showScreen(new MissionScreen({
       audio: this.audio,
       player: this.player,
       renderText: (mission, text) => this.missionText(mission, text),
+      onAcceptAvailable: (mission) => this.acceptAvailableJob(mission),
       onAbort: (mission) => this.confirmAbortMission(mission),
       onBack: () => this.showScreen(this.planetMenuScreen()),
     }));
+  }
+
+  // The available job's accept — the reference's MissionPanel 'a' → Accept
+  // (MissionPanel.cpp:335-338, 1017-1046): the 'a' key is gated on
+  // CanAccept (the to-accept conditions plus the cargo and bunk space,
+  // Mission.cpp:1055-1071); a space-short accept opens the reference's
+  // capacity dialog (sell cargo, fire crew, :1023-1046). This build's hold
+  // machinery has neither commodities to sell nor crew to fire, so the
+  // shortfall is carried by the blocked message's "<capacity>" text — the
+  // same PlayerInfo.capacityText the offer step's blocked pick shows. A
+  // mission whose to-accept conditions fail does not accept: the
+  // reference's 'a' does nothing there either.
+  private acceptAvailableJob(mission: Mission): void {
+    if (!mission.toAccept.test()) return;
+    if (!this.player.hasSpace(mission)) {
+      const blocked = mission.blockedText(this.player)
+        .replace('<capacity>', this.player.capacityText(mission));
+      const text = this.missionText(mission, blocked);
+      this.showScreen(new DialogScreen({
+        title: 'Missions',
+        text: text || `You do not have the space for this mission.`,
+        onOk: () => this.openMissionScreen(),
+      }));
+      return;
+    }
+    this.player.acceptJob(mission);
+    this.openMissionScreen();
   }
 
   // The abort confirm — the reference's DialogPanel::CallFunctionIfOk
@@ -1032,15 +1056,111 @@ export class Game {
     }
   }
 
+  // The job-board step — the reference's CreateMissions run at landing
+  // (PlayerInfo.cpp:1827-1829 → :4839-4876) and once at game start (New,
+  // :287-288): rebuild the planet's available job list. The registry read
+  // is the seam below; the planet's JobBoard service gates it; the
+  // instantiation's async halves (the destination fallback, the deadline
+  // and the jump-scaled payments) run right after, and the sort re-runs
+  // once the jump counts land (the SPEED rung reads expectedJumps).
+  private async runJobBoardStep(): Promise<void> {
+    if (!this.player.isLoaded()) return;
+    try {
+      const [planet, index] = await Promise.all([
+        loadPlanet(this.player.planetName || 'New Boston', this.player.conditions, (m) => console.warn(m)),
+        loadPlanetSystemIndex((m) => console.warn(m)),
+      ]);
+      if (!this.player.isLoaded()) return;
+      // The KnowsName mission half (PlayerInfo.cpp:3131-3143) reads the
+      // planet→system index through the resolver.
+      this.player.planetSystemResolver = (name) => index.get(name);
+      const registry = await this.ensureJobRegistry();
+      if (!this.player.isLoaded()) return;
+      this.player.createJobs(this.player.planetName, planet.services.has('job board'), registry);
+      await this.instantiateAvailableJobs();
+    } catch (err) {
+      console.warn('job board step failed', err);
+    }
+  }
+
+  // The job mission registry the availableJobs lifecycle reads — the
+  // reference's GameData::Missions() registry (PlayerInfo.cpp:4851). The
+  // job files' load is coverage #8's whole-tree registry: measured
+  // 2026-12-06 (docs/PARITY-INVENTORY.md #6), the 748 job blocks' gates
+  // are not faithful under this build's condition model — 700 of them
+  // carry a `source` LocationFilter (government/attributes/near/neighbor/
+  // not) and 523 a `destination` one (government/distance), which
+  // Mission.ts does not parse (they would drop the gate and offer every
+  // job everywhere), their `to offer` sets read derived conditions the
+  // store does not register (combat rating, month, day, event:, salary:,
+  // language:, landing access:, cargo/passenger space, credits, outfit
+  // (...):), and 8 offer actions carry `require` gates the CanOffer
+  // action check (Mission.cpp:1035-1049) does not model. So the scoped
+  // load is deferred there; until #8 lands the registry is empty and the
+  // lifecycle runs over it — the list stays empty, the mechanics stay
+  // wired.
+  private async ensureJobRegistry(): Promise<Mission[]> {
+    return [];
+  }
+
+  // The reference's Instantiate tail for the available jobs (Mission.cpp:
+  // 1570-1578 destination fallback, :1634 jumps, :1639-1640 deadline,
+  // :1717-1731 action instantiation): the async halves of the reference's
+  // synchronous Instantiate — the planet-validity table and the charted
+  // route are fetches here. The jump estimate reduces to the direct
+  // source→destination count (the reference's greedy nearest-first walk
+  // over waypoints and stopovers, CalculateJumps :1796-1842, needs the
+  // full system graph; the waypoints/stopovers still gate completion
+  // through their emptiness check). An uncharted route reads as the
+  // reference's indeterminable -1. The sort re-runs once the counts land.
+  private async instantiateAvailableJobs(): Promise<void> {
+    const jobs = [...this.player.availableJobs];
+    for (const job of jobs) {
+      if (!this.player.availableJobs.includes(job)) continue;
+      await this.applyDestinationFallback(job, this.player.planetName);
+      const jumps = await this.computeMissionJumps(job);
+      const jumpCount = jumps ?? -1;
+      job.expectedJumps = jumpCount;
+      job.resolveRelativeDeadline(this.player.date, jumps);
+      job.instantiatePayments(jumpCount, job.payload());
+    }
+    this.player.sortAvailableJobs(this.player.planetSystemResolver ?? undefined);
+  }
+
+  // The charted jump count from the mission's source to its destination —
+  // the input the deadline resolution and the payment formula share (the
+  // reference computes both from CalculateJumps, Mission.cpp:1634). Null
+  // when no charted route exists.
+  private async computeMissionJumps(mission: Mission): Promise<number | null> {
+    if (!mission.source || !mission.destination) return null;
+    try {
+      const [index, universe] = await Promise.all([
+        loadPlanetSystemIndex((m) => console.warn(m)),
+        loadUniverse((m) => console.warn(m)),
+      ]);
+      const from = index.get(mission.source);
+      const to = index.get(mission.destination);
+      if (!from || !to) return null;
+      const route = planRoute(universe, this.player.visitedSystems, this.player.seenSystems, from, to);
+      return route ? route.length - 1 : null;
+    } catch (err) {
+      console.warn(`mission "${mission.name}": jump count failed`, err);
+      return null;
+    }
+  }
+
   // The landing's mission step — the reference's StepMissions on Land
   // (PlayerInfo.cpp:4890-4968): failed missions fail, completable ones
   // complete (payment + the on-complete conversation), visited destinations
-  // show their on-visit dialog. The dialogs run in order, then the planet menu
-  // opens — which offers the next mission of the line.
+  // show their on-visit dialog. The job-board step runs where the reference
+  // runs CreateMissions — after StepMissions, before the planet panel and
+  // its dialogs (PlayerInfo.cpp:1827-1829). The dialogs run in order, then
+  // the planet menu opens — which offers the next mission of the line.
   private async runLandingMissions(): Promise<void> {
     this.offeredThisVisit.clear();
     this.blockedShown.clear();
     const events = this.player.checkLanded(this.player.planetName);
+    await this.runJobBoardStep();
     if (events.length === 0) {
       this.enterPlanetMenu();
       return;
@@ -1257,6 +1377,27 @@ export class Game {
           if (savedTimers[i].complete) mission.timers[i].complete = true;
         }
       }
+    }
+    // The available job list resumes as it was saved (the reference's Load
+    // reads the "available job" nodes, PlayerInfo.cpp:476-477, :5246-5247 —
+    // a freshly loaded player does not run CreateMissions, :1829, so the
+    // saved list stands until the next landing). The rolled counts and the
+    // resolved deadline come back with the jobs (Mission::Save writes the
+    // instantiated values); a job the data no longer defines drops, like an
+    // unknown accepted mission above.
+    for (const entry of blob.availableJobs ?? []) {
+      const mission = pool?.missions.find(m => m.name === entry.name) ?? null;
+      if (!mission) {
+        console.warn(`save load: available job "${entry.name}" is not in the data — dropped`);
+        continue;
+      }
+      if (entry.passengers !== undefined) mission.passengers = entry.passengers;
+      if (entry.cargoSize !== undefined) mission.cargoSize = entry.cargoSize;
+      if (entry.deadline && !mission.deadline) {
+        mission.deadline = new GameDate(entry.deadline.day, entry.deadline.month, entry.deadline.year);
+      }
+      if (!this.player.availableJobs.some(m => m.name === mission.name))
+        this.player.availableJobs.push(mission);
     }
     // The cargo/passenger reservations are a pure function of the accepted
     // missions — rebuilt from the restored list (the reference persists

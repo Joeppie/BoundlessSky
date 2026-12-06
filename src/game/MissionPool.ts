@@ -19,7 +19,8 @@
 // one never is.
 //
 // Deviations (docs/LIMITS.md): the planet menu stands in for every sub-panel,
-// so location routing is not reproduced; the minor-erasing tail of
+// so the in-flight locations are not routed (the JOB location has its own
+// lifecycle — PlayerInfo.createJobs, not this pick); the minor-erasing tail of
 // SortMissions is skipped (the intro file defines no minor missions); the
 // blocked message is surfaced through the game's info channel rather than the
 // mission panel.
@@ -52,12 +53,19 @@ export function sortMissionOffers(missions: Mission[]): Mission[] {
 // unacceptable one (the blocked pick).
 //
 // Location routing: the planet menu stands in for the spaceport and landing
-// panels, so only those two locations are offered from here. The reference
-// offers the shipyard/outfitter/job-board missions from their own panels
-// (ShopPanel.cpp:314, SpaceportPanel.cpp:78) — this app's shipyard screen has
-// no offer step yet (docs/LIMITS.md), so those missions stay put; the
-// invalid-start guards (Intro [0 Fighter/Drone/Jackal], shipyard location)
-// are the ones this filter holds back.
+// panels, so only those two locations are offered from here. The JOB
+// location never rides this pick: the reference's CreateMissions routes JOB
+// missions into availableJobs and every other non-in-flight location into
+// availableMissions (PlayerInfo.cpp:4852-4860), and MissionToOffer iterates
+// availableMissions only (:2554-2568) — the job board panel reads the
+// available list directly (PlayerInfo.createJobs). The reference offers the
+// shipyard/outfitter missions from their own panels (ShopPanel.cpp:314,
+// SpaceportPanel.cpp:78) — this app's shipyard screen has no offer step yet
+// (docs/LIMITS.md), so those missions stay put; the invalid-start guards
+// (Intro [0 Fighter/Drone/Jackal], shipyard location) are the ones this
+// filter holds back. The 24 spaceport-default bounty/advisory missions in
+// the job files (no `job` keyword — location SPACEPORT) ride this surface
+// once the registry loads (coverage #8).
 export function pickMissionOffer(pool: MissionPool, planet: string, player: PlayerInfo): MissionOfferPick | null {
   const offerable = sortMissionOffers(
     pool.missions.filter(m =>

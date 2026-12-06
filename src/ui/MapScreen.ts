@@ -56,6 +56,12 @@ const MISSION_BLINK_COLOR = 'rgb(0, 0, 0)';
 // (MapPanel.cpp:1765-1776): the "waypoint" color (.1 .2 .9 1. =
 // rgb(26,51,230)), interfaces.txt:99.
 const WAYPOINT_COLOR = 'rgb(26, 51, 230)';
+// The available/unavailable job pointers (MapPanel.cpp:1734-1745, :1778-
+// 1787): the "available job" color (.9 .6 0. 1. = rgb(230,153,0)) and the
+// "unavailable job" color (.5 .3 0. 1. = rgb(128,77,0)), interfaces.txt:
+// 90,92.
+const JOB_AVAILABLE_COLOR = 'rgb(230, 153, 0)';
+const JOB_UNAVAILABLE_COLOR = 'rgb(128, 77, 0)';
 // The pointer angle offset between missions on the same system
 // (MISSION_POINTERS_ANGLE_DELTA, MapPanel.cpp:74).
 const MISSION_POINTER_ANGLE_DELTA = 30;
@@ -171,6 +177,8 @@ export class MapScreen {
       legendRow(MISSION_COLOR, 'Mission destination'),
       legendRow(MISSION_BLOCKED_COLOR, 'Blocked mission'),
       legendRow(WAYPOINT_COLOR, 'Waypoint / stopover / mark / tracked'),
+      legendRow(JOB_AVAILABLE_COLOR, 'Available job; can accept'),
+      legendRow(JOB_UNAVAILABLE_COLOR, 'Unavailable job; cannot accept'),
     );
 
     const buttons = document.createElement('div');
@@ -487,11 +495,12 @@ export class MapScreen {
 
     // Mission markers (MapPanel::DrawMissions :1713-1788): one per accepted
     // mission — the destination pointer and the four waypoint-color kinds
-    // (waypoint, stopover, marked, tracked). The per-system 30° angle index
-    // and the 12/system cap are the builder's accounting (MissionMap.ts);
-    // the destination pointer's color carries the satisfiability rung and
-    // the deadline blink. Only the systems the map draws (seen) can carry a
-    // marker.
+    // (waypoint, stopover, marked, tracked) — plus one per available job at
+    // its destination's system (available/unavailable job colors). The
+    // per-system 30° angle index and the 12/system cap are the builder's
+    // accounting (MissionMap.ts); the destination pointer's color carries
+    // the satisfiability rung and the deadline blink. Only the systems the
+    // map draws (seen) can carry a marker.
     let drawnMarkers = 0;
     for (const marker of this.markers) {
       const entry = this.universe.get(marker.system);
@@ -512,6 +521,10 @@ export class MapScreen {
         const blink = blinkMissionIndicator(marker.daysLeft, this.blinkFrame);
         fill = blink.blink ? MISSION_BLINK_COLOR
           : marker.satisfied && blink.ok ? MISSION_COLOR : MISSION_BLOCKED_COLOR;
+      } else if (marker.kind === 'available job') {
+        fill = JOB_AVAILABLE_COLOR;
+      } else if (marker.kind === 'unavailable job') {
+        fill = JOB_UNAVAILABLE_COLOR;
       } else {
         fill = WAYPOINT_COLOR;
       }

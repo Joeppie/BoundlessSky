@@ -5,12 +5,13 @@
 // Faithful to the reference's PlanetPanel (endless-sky/source/PlanetPanel.cpp +
 // the "planet" interface): landscape image on top, the description in the
 // center, a left column of service buttons and a right column of buttons —
-// Missions, Player Info, Shipyard, Outfitter and Depart — with the same
+// Job Board, Player Info, Shipyard, Outfitter and Depart — with the same
 // visibility rules (Depart active only when the player has a ship;
-// Shipyard/Outfitter shown for the planet's named shops). Tabs, the outfit
-// details and the shipyard remain honest: unimplemented panels (Spaceport,
-// Bank, Trading, Hire Crew) are omitted rather than faked; the mission panel
-// opens from the Missions button (the reference's job-board key, j).
+// Shipyard/Outfitter shown for the planet's named shops; Job Board shown for
+// the planet's JobBoard port service). Tabs, the outfit details and the
+// shipyard remain honest: unimplemented panels (Spaceport, Bank, Trading, Hire
+// Crew) are omitted rather than faked; the mission panel opens from the Job
+// Board button (the reference's job-board key, j).
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -90,14 +91,20 @@ export class PlanetMenuScreen {
     this.playerInfoButton.addEventListener('click', () => { this.audio.play('normal'); this.onPlayerInfo(); });
 
     // The mission panel — the reference's planet-panel button is "_Job Board"
-    // (j), visible when the planet has a job-board service; the map panel's
-    // is "M_issions" (i). This build labels it Missions on the planet panel's
-    // job-board key: no job-board service is modeled, and the panel lists the
-    // accepted missions (docs/LIMITS.md).
+    // (j), visible when the planet's port has the JobBoard service
+    // (interfaces.txt:1651 "visible if \"has job board\"", set at
+    // PlanetPanel.cpp:218-219; the key at PlanetPanel.cpp:317). This build
+    // labels it Job Board on the planet panel's job-board key and gates it
+    // on the parsed service: a default spaceport carries every service
+    // (Port.cpp:193-198), a custom `port` node only what its `services`
+    // lines grant (Port.cpp:79-100). The reputation half of the reference's
+    // gate (hasAccess, PlanetPanel.cpp:266) is the app's service-access
+    // check, applied when the panel opens — the same treatment the shipyard
+    // and outfitter buttons get.
     this.missionsButton = document.createElement('button');
     this.missionsButton.type = 'button';
     this.missionsButton.className = 'planet-menu-button planet-menu-button--left planet-menu-missions';
-    this.missionsButton.innerHTML = '<span class="menu-key">J</span> Missions';
+    this.missionsButton.innerHTML = '<span class="menu-key">J</span> Job Board';
     this.missionsButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.missionsButton.addEventListener('click', () => { this.audio.play('normal'); this.onMissions(); });
 
@@ -261,7 +268,9 @@ export class PlanetMenuScreen {
     // Buttons.
     this.playerInfoButton.style.display = '';
     this.playerInfoButton.innerHTML = '<span class="menu-key">I</span> Player Info';
-    this.missionsButton.style.display = '';
+    // The job-board button gates on the planet's JobBoard service
+    // (PlanetPanel.cpp:317 — the "has job board" condition, :218-219).
+    this.missionsButton.style.display = planet.services.has('job board') ? '' : 'none';
     this.shipyardButton.style.display = planet.shipyards.length > 0 ? '' : 'none';
     this.shipyardButton.disabled = false;
     this.outfitterButton.style.display = planet.outfitters.length > 0 ? '' : 'none';
@@ -296,8 +305,10 @@ export class PlanetMenuScreen {
       return true;
     }
     // The reference's planet-panel mission-panel key (PlanetPanel.cpp:317-321:
-    // 'j' opens the MissionPanel where the planet has a job board).
-    if (canonical === 'j' && !this.loading && !this.failure) {
+    // 'j' opens the MissionPanel where the planet has a job board — hasAccess
+    // and the port's JobBoard service; the service half gates here, the
+    // reputation half is the app's service-access check on open).
+    if (canonical === 'j' && !this.loading && !this.failure && this.planet?.services.has('job board')) {
       this.audio.play('normal');
       this.onMissions();
       return true;

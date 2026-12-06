@@ -47,10 +47,21 @@ export class GameAction {
   // outfit requirements need the cargo/outfit inventory model (docs/LIMITS.md).
   required = new Map<string, number>();
   // The payment the action makes (a mission's `on complete: payment <n>`).
-  // The reference's full form (`payment [base] [multiplier]`, the payload-scaled
-  // math of GameAction.cpp:546) reduces to the fixed amount here — every intro
-  // mission pays a fixed sum (docs/LIMITS.md).
+  // The parsed forms (GameAction.cpp:182-190): `payment` bare adds 150 to the
+  // multiplier, `payment N` adds N to the base, `payment N M` adds N to the
+  // base and M to the multiplier. The fields below are the parsed sums — they
+  // never change after the parse.
   payment = 0;
+  paymentMultiplier = 0;
+  // The instantiated payment — `payment + (jumps + 1) × payload ×
+  // paymentMultiplier` (GameAction.cpp:547), the reference's GameAction::
+  // Instantiate. Null until instantiatePayment runs; paid() falls back to the
+  // parsed base, which is the computed value for every fixed-sum action
+  // (multiplier 0). The reference computes it once, at Instantiate; this
+  // model recomputes it from the parsed sums at every instantiation, because
+  // its mission objects are shared pool entries re-instantiated per landing
+  // (a cumulative mutation would multiply the base every visit).
+  computedPayment: number | null = null;
   // The systems the action marks / unmarks (GameAction.cpp:226-235): the
   // bare form applies to the mission that owns the action; the named form
   // (`mark <system> "<mission>"`) applies to the mission with that name
@@ -115,11 +126,15 @@ export class GameAction {
     }
 
     if (key === 'payment') {
-      // `payment <n>` — the fixed amount. A base+multiplier form (3 tokens)
-      // would scale with the mission's payload and jump count
-      // (GameAction.cpp:182-190, :546); the intro file only pays fixed sums,
-      // so the extra tokens are not modeled (docs/LIMITS.md).
-      if (child.getSize() >= 2) this.payment = child.value(1);
+      // GameAction.cpp:182-190: `payment` bare adds 150 to the multiplier;
+      // `payment N` adds N to the base; `payment N M` adds N to the base and
+      // M to the multiplier (the forms accumulate — a mission can carry both
+      // a bare `payment` and a valued one, the job files' canonical shape:
+      // `payment` + `payment 10000`, coalition jobs.txt:35-36). The
+      // payload-scaled math runs at instantiate (instantiatePayment).
+      if (child.getSize() === 1) this.paymentMultiplier += 150;
+      if (child.getSize() >= 2) this.payment += child.value(1);
+      if (child.getSize() >= 3) this.paymentMultiplier += child.value(2);
       return;
     }
 
@@ -146,10 +161,29 @@ export class GameAction {
   }
 
   isEmpty(): boolean {
-    return this.payment === 0 && this.required.size === 0 && this.logEntries.length === 0
+    return this.payment === 0 && this.paymentMultiplier === 0 && this.computedPayment === null
+      && this.required.size === 0 && this.logEntries.length === 0
       && this.specialLogEntries.size === 0 && this.conditions.assignments.length === 0
       && this.marks.length === 0 && this.unmarks.length === 0
       && this.marksOther.size === 0 && this.unmarkOther.size === 0;
+  }
+
+  // The reference's GameAction::Instantiate payment line (GameAction.cpp:
+  // 547): the final payment is the base plus (jumps + 1) × payload × the
+  // multiplier. Idempotent — it recomputes from the parsed sums, so a shared
+  // mission object re-instantiated at every landing pays the same amount for
+  // the same inputs (the reference's template/instance split makes this a
+  // non-issue there; here it is the point).
+  instantiatePayment(jumps: number, payload: number): void {
+    this.computedPayment = this.payment + (jumps + 1) * payload * this.paymentMultiplier;
+  }
+
+  // The payment the action pays once instantiated — the reference's Payment()
+  // reader. Before any instantiation the computed value is the parsed base
+  // (a fixed-sum action's multiplier is 0, so the formula returns the base
+  // anyway).
+  paid(): number {
+    return this.computedPayment ?? this.payment;
   }
 
   // The reference's GameAction::Do mark/unmark portion (GameAction.cpp:

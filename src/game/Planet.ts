@@ -1,8 +1,9 @@
 // The planet — a faithful milestone-scoped subset of the reference's Planet
 // (endless-sky/source/Planet.cpp): the name, landscape, attributes, the
 // description paragraphs (with their "to display" conditions, evaluated against
-// the live player conditions) and the named shops. The full reference set is
-// out of scope (spaceport, security, tribute, required attributes, ...).
+// the live player conditions), the named shops and the port's services (the
+// job-board gate). The full reference set is out of scope (security, tribute,
+// required attributes, ...).
 
 import type { DataNode } from '../data/DataNode';
 import type { ConditionsStore } from './ConditionsStore';
@@ -28,6 +29,16 @@ export interface Planet {
   shipyards: string[];
   // Named outfitters.
   outfitters: string[];
+  // The port's services (the reference's Port::services, Port.h:111 — a
+  // ServicesType bitmask): the granted names, "trading", "job board",
+  // "bank", "hire crew", "offers missions". A bare `spaceport` key grants
+  // all of them (Port::LoadDefaultSpaceport, Port.cpp:193-198 — services =
+  // ServicesType::All); a `port` node's explicit `services` lines grant ONLY
+  // what they list (Port.cpp:79-100); an "uninhabited" spaceport grants
+  // "offers missions" alone (Planet.cpp:353-360 → Port::
+  // LoadUninhabitedSpaceport, Port.cpp:203-209). No `spaceport` and no
+  // `port` → no services at all.
+  services: Set<string>;
   // The planet's government override (empty = the planet follows its system's
   // government, the reference's Planet::GetGovernment).
   government: string;
@@ -56,10 +67,17 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     description: [],
     shipyards: [],
     outfitters: [],
+    services: new Set(),
     government: '',
     requiredReputation: 0,
     inhabited: false,
   };
+  // Whether the node carries a bare `spaceport` key or a custom `port` node —
+  // the reference's HasNamedPort && !CustomLoaded re-evaluation (Planet.cpp:
+  // 353-360) turns an "uninhabited" planet's default spaceport into the
+  // offers-missions-only port (Port::LoadUninhabitedSpaceport).
+  let hasSpaceportKey = false;
+  let hasPortNode = false;
 
   for (const child of node.children) {
     const key = child.tokenOr(0);
@@ -80,6 +98,17 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
       const name = child.tokenOr(1);
       if (name && !planet.outfitters.includes(name)) planet.outfitters.push(name);
       planet.inhabited = true;
+    } else if (key === 'port') {
+      // The custom port node (Planet.cpp:176-177 → Port::Load): its
+      // `services` lines grant ONLY what they list (Port.cpp:79-100 — value
+      // tokens and child nodes alike; "all" grants the whole set). The
+      // node's other children — recharges and the port's own description —
+      // have no counterpart here (the recharge rates and the spaceport
+      // description text are not shown by this build's planet menu).
+      hasPortNode = true;
+      planet.inhabited = true;
+      for (const grand of child.children)
+        if (grand.tokenOr(0) === 'services') loadServices(grand, planet, onWarn);
     } else if (key === 'government') {
       planet.government = child.tokenOr(1);
     } else if (key === 'required reputation') {
@@ -90,14 +119,50 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     } else if (key === 'spaceport' || key === 'security' || key === 'tribute' || key === 'to' || key === 'display name') {
       // The spaceport description itself is not shown by the planet menu; its
       // presence still marks the planet as having services (see below).
-      if (key === 'spaceport') planet.inhabited = true;
+      if (key === 'spaceport') {
+        hasSpaceportKey = true;
+        planet.inhabited = true;
+      }
       continue;
     } else {
       onWarn?.(`planet "${planet.name}": unrecognized key "${key}" (line ${child.lineNumber})`);
     }
   }
 
+  // The service grant (Port.cpp:193-198): a bare `spaceport` key is the
+  // default spaceport — every service. A custom `port` node grants what its
+  // `services` lines listed (already parsed). Neither grants nothing.
+  if (hasSpaceportKey && !hasPortNode) {
+    for (const service of ALL_SERVICES) planet.services.add(service);
+    // The reference's backwards-compatibility re-evaluation (Planet.cpp:
+    // 353-360): a default spaceport on an "uninhabited" planet becomes the
+    // uninhabited spaceport — "offers missions" alone (Port.cpp:203-209).
+    if (planet.attributes.includes('uninhabited')) {
+      planet.services = new Set(['offers missions']);
+    }
+  }
+
   return planet;
+}
+
+// The reference's service names (Port::ServicesType, Port.h:48-58).
+const ALL_SERVICES: string[] = ['trading', 'job board', 'bank', 'hire crew', 'offers missions'];
+
+// One `services` line (Port.cpp:79-100): value tokens and child nodes both
+// carry names; "all" grants every service; an unrecognized name warns and
+// is skipped, like the reference's PrintTrace.
+function loadServices(node: DataNode, planet: Planet, onWarn?: (message: string) => void): void {
+  const grant = (value: string): void => {
+    if (value === 'all') {
+      for (const service of ALL_SERVICES) planet.services.add(service);
+    } else if (ALL_SERVICES.includes(value)) {
+      planet.services.add(value);
+    } else {
+      onWarn?.(`planet "${planet.name}": skipping unrecognized service "${value}" (line ${node.lineNumber})`);
+    }
+  };
+  for (let i = 1; i < node.getSize(); ++i) grant(node.token(i));
+  for (const grand of node.children) grant(grand.tokenOr(0));
 }
 
 // Load one description node: the text is the last token, and the paragraph

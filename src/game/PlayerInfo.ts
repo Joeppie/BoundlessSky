@@ -22,6 +22,8 @@ import type { DataNode } from '../data/DataNode.ts';
 import { sellValue } from './Depreciation.ts';
 import { CargoHold } from './CargoHold.ts';
 import { SHIP_EVENT } from './NPC.ts';
+import { randomInt } from './Random.ts';
+import { isNumber } from './ConditionSet.ts';
 
 // The reference's OutfitterPanel::IsLicense / LicenseRoot
 // (OutfitterPanel.cpp:87-95): a license outfit is one whose name ends with
@@ -94,6 +96,30 @@ export class PlayerInfo {
   startData: StartConditions | null = null;
   ships: OwnedShip[] = [];
   acceptedMissions: Mission[] = [];
+  // The job list — the reference's PlayerInfo::availableJobs
+  // (PlayerInfo.h:566): every JOB mission of the registry that passes
+  // CanOffer at the planet the player stands on, rebuilt at every landing
+  // (CreateMissions, PlayerInfo.cpp:4839-4876) and cleared at takeoff
+  // (:1891-1892 — "Jobs are only available when you are landed"). The
+  // planet-menu offer step never picks from this list: the reference's
+  // MissionToOffer iterates availableMissions only (:2554-2568), jobs open
+  // from the job-board panel.
+  availableJobs: Mission[] = [];
+  // The job-list sort state (PlayerInfo.h:562-565): the sort type
+  // (PlayerInfo.h:70-75 — ABC, PAY, SPEED, CONVENIENT; the reference's
+  // default is uninitialized, this model takes the enum's first value), the
+  // ascending flag (default true) and the two separation toggles (default
+  // false). The reference exposes toggles for all four as panel buttons
+  // (MissionPanel.cpp:441-450); this build carries the state and the sort,
+  // not the toggle UI.
+  availableSortType: 'ABC' | 'PAY' | 'SPEED' | 'CONVENIENT' = 'ABC';
+  availableSortAsc = true;
+  sortSeparateDeadline = false;
+  sortSeparatePossible = false;
+  // The random source every roll reads — the reference's global Random
+  // generator. The codebase's injection pattern (MissionTimer.ts:196,
+  // Phrase.ts:153): tests swap in a deterministic generator.
+  rand: () => number = Math.random;
   // Cargo and passengers — the reference's CargoHold, reduced (docs/LIMITS.md).
   // Accepting a mission reserves its cargo and passengers here (CargoHold::
   // AddMissionCargo, CargoHold.cpp:565-576): the reservation occupies the
@@ -182,6 +208,22 @@ export class PlayerInfo {
       const startDay = this.startData?.core.getDate()?.daysSinceEpoch() ?? 0;
       return this.date.daysSinceEpoch() - startDay;
     });
+    // The reference's "random" condition (PlayerInfo.cpp:4742-4743): a
+    // named provider returning Random::Int(100) — a FRESH roll at every
+    // evaluation, so a job's `random < 40` gate offers 40% of the time per
+    // visit, not always (the unset-name-as-0 reading an unregistered
+    // provider would give). Registered in RegisterDerivedConditions like
+    // the reference (called from New, PlayerInfo.cpp:280, and Load, :330 —
+    // this build's new() and the save restore call it the same way).
+    this.conditions.provideNamed('random', () => randomInt(this.rand, 100));
+    // The reference's "roll: " prefix provider (PlayerInfo.cpp:4751-4760):
+    // "roll: N" returns a fresh Random::Int(N); "roll: <name>" rolls over
+    // the named condition's value; a value <= 1 returns 0.
+    this.conditions.providePrefixed('roll: ', (name) => {
+      const value = isNumber(name) ? Number(name) : this.conditions.get(name);
+      if (value <= 1) return 0;
+      return randomInt(this.rand, value);
+    });
   }
 
   clear(): void {
@@ -198,6 +240,11 @@ export class PlayerInfo {
     this.startData = null;
     this.ships = [];
     this.acceptedMissions = [];
+    this.availableJobs = [];
+    this.availableSortType = 'ABC';
+    this.availableSortAsc = true;
+    this.sortSeparateDeadline = false;
+    this.sortSeparatePossible = false;
     this.missionCargo = new Map();
     this.missionPassengers = new Map();
     this.commodities = new Map();
@@ -212,11 +259,16 @@ export class PlayerInfo {
 
   // The reference's TakeOff clears the buy-back stock (PlayerInfo.cpp:1895,
   // stock.clear()): outfits sold since landing are buyable back only while
-  // landed — once the ship leaves, the shop forgets what it bought back. The
-  // rest of TakeOff (recharge, cargo distribution, the leftover-cargo sale,
-  // PlayerInfo.cpp:1900-2090) has no counterpart here: ships are always with
-  // the player and nothing fills a fleet hold in this build (docs/LIMITS.md).
-  // Planetary storage persists — it is keyed by planet, not by the visit.
+  // landed — once the ship leaves, the shop forgets what it bought back. It
+  // also clears the available job list (:1891-1892 — "Jobs are only
+  // available when you are landed"; the reference clears availableMissions
+  // and doneMissions in the same lines — this build's offer list is rebuilt
+  // per landing by the offer step, so only the job list needs the clear).
+  // The rest of TakeOff (recharge, cargo distribution, the leftover-cargo
+  // sale, PlayerInfo.cpp:1900-2090) has no counterpart here: ships are
+  // always with the player and nothing fills a fleet hold in this build
+  // (docs/LIMITS.md). Planetary storage persists — it is keyed by planet,
+  // not by the visit.
   //
   // The NPC spawn conditions are re-evaluated here too: the reference
   // updates them on every flight frame before placing the NPCs' ships
@@ -224,6 +276,7 @@ export class PlayerInfo {
   // at this moment — the flight view's spawnMissionNpcs places them.
   takeOff(): void {
     this.stock = new Map();
+    this.availableJobs = [];
     this.updateMissionNpcs();
   }
 
@@ -262,14 +315,36 @@ export class PlayerInfo {
   }
 
   // The reference's CanView: visited systems (or the current one) show their
-  // contents; KnowsName reduces to it (mission destinations not modeled).
+  // contents; the mission half of the reference's KnowsName
+  // (PlayerInfo.cpp:3128-3143) reads through here too.
   canView(name: string): boolean {
     return this.visitedSystems.has(name) || name === this.systemName;
   }
 
+  // The reference's KnowsName (PlayerInfo.cpp:3128-3143): a system counts as
+  // known when the pilot can view it, OR when an available job or a visible
+  // accepted mission has its destination in it — jobs chart their
+  // destinations (:3135-3137). This build has no shroud/hidden gating (every
+  // system is indexed), so the only reader is the star map's name rendering;
+  // the planet→system resolver is a fetch the app injects once it has the
+  // index (Game sets planetSystemResolver after it loads). Without a
+  // resolver, knowsName stays canView.
   knowsName(name: string): boolean {
-    return this.canView(name);
+    if (this.canView(name)) return true;
+    const resolver = this.planetSystemResolver;
+    if (!resolver) return false;
+    const charts = (mission: Mission): boolean =>
+      mission.destination !== '' && resolver(mission.destination) === name;
+    for (const mission of this.availableJobs)
+      if (charts(mission)) return true;
+    for (const mission of this.acceptedMissions)
+      if (!mission.invisible && charts(mission)) return true;
+    return false;
   }
+
+  // The planet→system resolver the KnowsName mission half reads (set by the
+  // app layer once the index loads; null keeps knowsName at canView).
+  planetSystemResolver: ((planet: string) => string | undefined) | null = null;
 
   // Plot / clear the travel plan (reference order: front = destination,
   // back = next hop).
@@ -805,6 +880,146 @@ export class PlayerInfo {
     }
   }
 
+  // --- the job board (the reference's availableJobs lifecycle) -------------
+
+  // The reference's CreateMissions job half (PlayerInfo.cpp:4839-4876), run
+  // at every landing (Land :1827-1829) and once at game start (New :287-
+  // 288): the available job list is rebuilt from the mission registry. A
+  // planet whose port lacks the JobBoard service skips every JOB mission
+  // (:4846-4850, skipJobs); every registry mission that passes CanOffer is
+  // instantiated into the list (:4852-4860) — so a `random <` gate re-throws
+  // its roll at every visit, and the passenger/cargo counts re-roll from
+  // their parsed bases (Mission.instantiateRandom). The reference instantiates
+  // a fresh copy per visit; this model's missions are shared pool entries, so
+  // the instantiation recomputes from the parsed base — the observable
+  // outcome (fresh roll and counts per visit) is the same. The in-flight
+  // locations (boarding/assisting/entering/transition) never reach this list
+  // in the reference either (:4847-4849); they are not offer surfaces here.
+  createJobs(planet: string, hasJobBoard: boolean, registry: Mission[]): void {
+    this.availableJobs = [];
+    if (hasJobBoard) {
+      for (const mission of registry) {
+        if (mission.location !== 'job') continue;
+        if (!mission.canOfferAt(planet, this)) continue;
+        mission.instantiateRandom(this.rand);
+        // The reference recalculates the tracked systems and drops an
+        // instantiation that failed (:4858-4859): a mission that just
+        // passed canOfferAt is not failed, and no job block carries a
+        // "tracked" personality NPC (measured 2026-12-06), so the recalc
+        // is a no-op here.
+        this.availableJobs.push(mission);
+      }
+    }
+    this.sortAvailableJobs();
+  }
+
+  // The reference's SortAvailable (PlayerInfo.cpp:2392-2512): the job list's
+  // ordering. The deadline and can-accept separations run first (when
+  // toggled, :2417-2430 — the comparator's `availableSortAsc` returns are
+  // mirrored as written, including the interaction with the final reverse),
+  // then the sort type's rung with its tiebreakers falling through:
+  // CONVENIENT (:2435-2451 — destinations the accepted missions already
+  // reach; the CONVENIENT pre-pass counts destination and system pointers
+  // over the accepted visible missions, :2396-2413) → SPEED (:2453-2477 —
+  // fewer jumps; the comparator's '>' carries the reference's own comment,
+  // "Lower values are better, so this '>' is not '<' as expected", :2459)
+  // → PAY (:2479-2487 — DisplayedPayment) → ABC (:2489-2494 — display
+  // name). The final UUID tiebreak (:2496-2497) has no counterpart: JS's
+  // sort is stable, so equal missions keep the list order. The
+  // planet→system resolver feeds the CONVENIENT pre-pass; it is injected
+  // the way knowsName's is.
+  sortAvailableJobs(planetSystem?: (planet: string) => string | undefined): void {
+    const destinations = new Set<string>();
+    if (this.availableSortType === 'CONVENIENT') {
+      const add = (planet: string): void => {
+        if (!planet) return;
+        destinations.add(planet);
+        const system = planetSystem?.(planet);
+        if (system) destinations.add(system);
+      };
+      for (const mission of this.acceptedMissions) {
+        if (mission.invisible) continue;
+        add(mission.destination);
+        for (const stopover of mission.stopovers) add(stopover);
+        for (const waypoint of mission.waypoints) destinations.add(waypoint);
+      }
+    }
+    const asc = this.availableSortAsc;
+    const separateDeadline = this.sortSeparateDeadline;
+    const separatePossible = this.sortSeparatePossible;
+    const sortType = this.availableSortType;
+    this.availableJobs.sort((lhs, rhs) => {
+      if (separateDeadline) {
+        if (!lhs.deadline && rhs.deadline) return asc ? -1 : 1;
+        if (lhs.deadline && !rhs.deadline) return asc ? 1 : -1;
+      }
+      if (separatePossible) {
+        const lhsAccepts = lhs.canAccept(this);
+        const rhsAccepts = rhs.canAccept(this);
+        if (lhsAccepts && !rhsAccepts) return asc ? -1 : 1;
+        if (!lhsAccepts && rhsAccepts) return asc ? 1 : -1;
+      }
+      if (sortType === 'CONVENIENT') {
+        const lSystem = planetSystem?.(lhs.destination);
+        const rSystem = planetSystem?.(rhs.destination);
+        const lConvenient = (destinations.has(lhs.destination) ? 1 : 0)
+          + (lSystem && destinations.has(lSystem) ? 1 : 0);
+        const rConvenient = (destinations.has(rhs.destination) ? 1 : 0)
+          + (rSystem && destinations.has(rSystem) ? 1 : 0);
+        if (lConvenient < rConvenient) return -1;
+        if (lConvenient > rConvenient) return 1;
+        // Equal: fall through to the SPEED rung.
+      }
+      if (sortType === 'CONVENIENT' || sortType === 'SPEED') {
+        // A null expectedJumps (the app has not computed a charted route
+        // yet) reads as the reference's -1: an indeterminable path.
+        const lJumps = lhs.expectedJumps ?? -1;
+        const rJumps = rhs.expectedJumps ?? -1;
+        if (lJumps !== rJumps) {
+          if (lJumps > 0 && rJumps > 0) return lJumps > rJumps ? -1 : 1;
+          return lJumps < rJumps ? -1 : 1;
+        }
+        // Equal: fall through to the PAY rung.
+      }
+      if (sortType !== 'ABC') {
+        const lPay = lhs.displayedPayment();
+        const rPay = rhs.displayedPayment();
+        if (lPay < rPay) return -1;
+        if (lPay > rPay) return 1;
+        // Equal: fall through to the ABC rung.
+      }
+      const lName = lhs.title;
+      const rName = rhs.title;
+      if (lName < rName) return -1;
+      if (lName > rName) return 1;
+      return 0;
+    });
+    if (!asc) this.availableJobs.reverse();
+  }
+
+  // Accept a job from the available list — the reference's AcceptJob
+  // (PlayerInfo.cpp:2531-2547): the mission leaves availableJobs for the
+  // accepted list, its cargo and passengers are reserved (AddMissionCargo),
+  // the OFFER and ACCEPT triggers run (a JOB's OFFER shows no dialog,
+  // Mission.cpp:1340-1341 — the on-offer conversation never opens for a
+  // job), a mission that failed at acceptance is removed at once, and the
+  // list re-sorts ("might not have cargo anymore", :2544). The reference
+  // splices a unique mission (repeat == 1, Mission.cpp:1252-1255) to the
+  // front of the accepted list and the rest to the back; 733 of the 734
+  // job blocks carry the unlimited `repeat` (measured 2026-12-06), so
+  // acceptMission's push-to-back is the placement for the shapes that
+  // exist. A second acceptance of an unlimited job re-runs the triggers
+  // but cannot double the list entry — this model's shared pool objects
+  // have no instance split (the reference would hold two copies).
+  acceptJob(mission: Mission): void {
+    const index = this.availableJobs.indexOf(mission);
+    if (index < 0) return;
+    this.availableJobs.splice(index, 1);
+    this.acceptMission(mission);
+    if (mission.isFailedNow(this)) this.failMission(mission);
+    this.sortAvailableJobs();
+  }
+
   // Complete a mission: apply the on-complete conditions (": active" −1,
   // ": done" +1) and the on-complete action — the payment lands in the
   // account, the logs in the logbook, the condition assignments in the store
@@ -818,8 +1033,9 @@ export class PlayerInfo {
     const onComplete = mission.onComplete;
     if (onComplete) {
       // The reference clamps the balance at zero for a negative payment
-      // (GameAction.cpp:451-466); the intro line only pays fixed sums.
-      if (onComplete.payment !== 0) this.account.credits += onComplete.payment;
+      // (GameAction.cpp:451-466); the payment is the instantiated amount
+      // (GameAction.paid — the payload-scaled form of GameAction.cpp:547).
+      if (onComplete.paid() !== 0) this.account.credits += onComplete.paid();
       onComplete.apply(
         (entry) => this.addLogEntry(entry),
         (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
@@ -981,7 +1197,7 @@ export class PlayerInfo {
   private actionCanRun(action: GameAction, missionFailed: boolean): boolean {
     if (missionFailed) return false;
     if (!this.meetsRequirements(action.required)) return false;
-    if (this.account.credits < -action.payment) return false;
+    if (this.account.credits < -action.paid()) return false;
     return true;
   }
 
@@ -1041,9 +1257,9 @@ export class PlayerInfo {
   // cannot cover at zero rather than dropping the balance below it
   // (GameAction.cpp:451-466).
   applyGameAction(action: GameAction): void {
-    if (action.payment !== 0) {
+    if (action.paid() !== 0) {
       const account = this.account.credits;
-      if (account + action.payment >= 0) this.account.credits = account + action.payment;
+      if (account + action.paid() >= 0) this.account.credits = account + action.paid();
       else if (account > 0) this.account.credits = 0;
     }
     action.apply(

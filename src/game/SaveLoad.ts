@@ -57,6 +57,18 @@ export interface SaveShip {
   outfits: { name: string; count: number; boughtDay: number }[];
 }
 
+// One available job in the blob — the name plus the instantiated values
+// Mission::Save would write for it (the rolled cargo/passenger counts and
+// the resolved deadline; the reference's Mission::Save writes them only when
+// non-zero, Mission.cpp:438-443). The mission itself is resolved
+// back from the data at load, like the accepted missions.
+export interface SaveAvailableJob {
+  name: string;
+  passengers?: number;
+  cargoSize?: number;
+  deadline?: { day: number; month: number; year: number };
+}
+
 // The serialized shape — {v: 1, ...}. Field order mirrors the reference's
 // Save: basic player information, then "what you own", then "what you've
 // done", then "what you know".
@@ -109,6 +121,15 @@ export interface SaveBlob {
   // completion only. Optional: a blob without it loads the missions' timers
   // fresh (as before this field).
   missionTimers?: Record<string, { elapsed: number; complete?: boolean }[]>;
+  // The available job list — the reference's "available job" save nodes
+  // (PlayerInfo.cpp:476-477 load, :5246-5247 save): the jobs on the board
+  // when the game was saved, with the rolled cargo/passenger counts and the
+  // resolved deadlines (Mission::Save writes the instantiated values). The
+  // reference re-rolls at every landing (CreateMissions); a loaded player
+  // does not (:1829), so the saved list stands until the next landing —
+  // this build's loadGame applies the saved counts the same way. Optional: a
+  // blob without it loads no jobs (as before this field).
+  availableJobs?: SaveAvailableJob[];
   // Planetary storage — the reference's "storage" block: one "planet" entry
   // per planet with a non-empty hold, each carrying a "cargo" manifest
   // (PlayerInfo.cpp:5135-5150 save, :420-429 load). Planet name → the hold's
@@ -278,6 +299,26 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
       }
       return Object.keys(timers).length ? timers : undefined;
     })(),
+    // The available job list — the reference's "available job" nodes, one
+    // per job (PlayerInfo.cpp:5246-5247), carrying the rolled counts and
+    // the resolved deadline (Mission::Save writes them only when nonzero,
+    // Mission.cpp:438-443). An empty list writes no field.
+    availableJobs: (() => {
+      const jobs: SaveAvailableJob[] = player.availableJobs.map(mission => {
+        const entry: SaveAvailableJob = { name: mission.name };
+        if (mission.passengers) entry.passengers = mission.passengers;
+        if (mission.cargoSize) entry.cargoSize = mission.cargoSize;
+        if (mission.deadline?.valid()) {
+          entry.deadline = {
+            day: mission.deadline.day,
+            month: mission.deadline.month,
+            year: mission.deadline.year,
+          };
+        }
+        return entry;
+      });
+      return jobs.length ? jobs : undefined;
+    })(),
     // The buy-back stock — only the names holding units (the reference's
     // Save writes a name only when its count is nonzero, PlayerInfo.cpp:
     // 5187-5194).
@@ -321,6 +362,7 @@ export function decodeSave(json: string): SaveBlob | null {
     if (blob.stock !== undefined && !Array.isArray(blob.stock)) return null;
     if (blob.missionTimers !== undefined
       && (blob.missionTimers === null || typeof blob.missionTimers !== 'object')) return null;
+    if (blob.availableJobs !== undefined && !Array.isArray(blob.availableJobs)) return null;
     return blob;
   } catch {
     return null;

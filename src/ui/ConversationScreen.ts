@@ -313,14 +313,16 @@ export class ConversationScreen {
       s.set('<tons>', MassString(this.mission.cargoSize));
       s.set('<cargo>', `${MassString(this.mission.cargoSize)} of ${this.mission.cargoName}`);
     }
-    // The reference fills "<payment>" from the apparent payment when one is
-    // set (Mission.cpp:1670-1671); otherwise the on-complete action's payment
-    // fills it (MissionAction.cpp:374-389) — that is the intro line's case.
-    const payment = this.mission.onComplete.payment !== 0
-      ? this.mission.onComplete.payment
-      : this.mission.paymentApparent;
-    if (payment !== 0) {
-      s.set('<payment>', creditString(Math.abs(payment)));
+    // The "<payment>" substitution, in the reference's Instantiate order:
+    // the apparent payment pre-fills it when set (Mission.cpp:1670-1671),
+    // and the on-complete action's instantiated payment overwrites it when
+    // the action computes one (GameAction.cpp:548-549 — MissionAction.cpp:
+    // 374-389).
+    if (this.mission.paymentApparent !== 0) {
+      s.set('<payment>', creditString(Math.abs(this.mission.paymentApparent)));
+    }
+    if (this.mission.onComplete.paid() !== 0) {
+      s.set('<payment>', creditString(Math.abs(this.mission.onComplete.paid())));
     }
     // A resolved deadline fills <date>/<day> (Mission.cpp:1666-1667); the
     // precedence below keeps the mission's values over the player's date.

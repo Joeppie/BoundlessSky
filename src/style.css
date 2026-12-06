@@ -949,6 +949,27 @@ button { font-family: inherit; }
   margin-bottom: 0.5rem;
 }
 
+/* The available-jobs label (the reference's "Missions available here:"
+   list) — the same style as the accepted list's label, with the gap that
+   separates the two stacked sections. */
+.mission-available-label {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.1em;
+  font-size: 0.85rem;
+  margin-bottom: 0.5rem;
+}
+
+.mission-job-entry {
+  margin-bottom: 0.35rem;
+}
+
+/* The gap between the available list and the accepted list's label. */
+.mission-job-entry + .mission-list-label,
+.mission-available-label + .mission-list-label {
+  margin-top: 0.9rem;
+}
+
 .mission-entry {
   display: flex;
   align-items: center;
@@ -1062,6 +1083,10 @@ button { font-family: inherit; }
 .mission-button--abort {
   border-color: var(--destructive, #e66);
   color: inherit;
+}
+
+.mission-button--accept {
+  border-color: var(--accent, #7cf);
 }
 
 @media (max-width: 720px) {
