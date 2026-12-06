@@ -19,14 +19,22 @@ import type { UniverseEntry } from '../data/UniverseData.ts';
 import type { Commodity } from '../data/CommoditiesData.ts';
 import {
   applySaveBlob,
-  clearSave,
+  allocateSlot,
+  canAutoSave,
   decodeSave,
+  deleteSlot,
   encodeSave,
-  hasSave,
-  readSave,
+  importSlot,
+  listSlots,
+  readSlot,
+  recentSlotId,
   serializePlayer,
-  writeSave,
+  slotFileName,
+  slotKey,
+  writeSlot,
   SAVE_KEY,
+  SAVE_VERSION,
+  SLOT_LIMIT,
   type SaveBlob,
   type SaveStorage,
 } from './SaveLoad.ts';
@@ -35,7 +43,7 @@ import {
 // PlayerInfo tests use. The save stores ship models and missions by NAME (the
 // reference resolves its saved nodes against GameData the same way), so the
 // tests resolve them back from the submodule files exactly the way the app's
-// loadGame does (src/app/Game.ts).
+// loadSlot does (src/app/Game.ts).
 
 function loadDefaultScenario() {
   const root = parseData(readFileSync('endless-sky/data/starts.txt', 'utf8'));
@@ -166,7 +174,7 @@ function buildPlayer(): PlayerInfo {
   return player;
 }
 
-// Resolve the blob's fleet and missions the way the app's loadGame does:
+// Resolve the blob's fleet and missions the way the app's loadSlot does:
 // models by name from the ships file, the accepted mission re-parsed against
 // the restored conditions.
 function restore(player: PlayerInfo, blob: SaveBlob): void {
@@ -185,7 +193,7 @@ function restore(player: PlayerInfo, blob: SaveBlob): void {
       outfits: entry.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
       boughtDay: entry.boughtDay,
       // The ship hold's mission allocations re-attach the way the app's
-      // loadGame does it (PlayerInfo.cpp:587-588's distribution).
+      // loadSlot does it (PlayerInfo.cpp:587-588's distribution).
       hold: createShipHold(model, entry.hold),
     });
   }
@@ -195,7 +203,7 @@ function restore(player: PlayerInfo, blob: SaveBlob): void {
   for (const name of blob.missions) {
     if (name === 'Intro [0]') {
       const mission = parseMission(findIntroMissionNode(), player.conditions);
-      // The resolved deadline comes back with the mission (the app's loadGame
+      // The resolved deadline comes back with the mission (the app's loadSlot
       // does the same against the pool).
       const saved = blob.missionDeadlines?.[name];
       if (saved) mission.deadline = new GameDate(saved.day, saved.month, saved.year);
@@ -329,7 +337,7 @@ describe('SaveLoad', () => {
     expect(blob.reputations!.find(([n]) => n === 'Avgi')![1]).toBe(1);
 
     // The round-trip: a fresh player with the app's injected politics
-    // (resolved before the apply, Game.loadGame) reads them back.
+    // (resolved before the apply, Game.loadSlot) reads them back.
     const decoded = decodeSave(encodeSave(blob))!;
     const restored = new PlayerInfo();
     restored.politics = new Politics(governments);
@@ -393,7 +401,7 @@ describe('SaveLoad', () => {
     expect(restored.cargo.get('Silicon')).toBe(10);
     expect(restored.cargo.get('Lead')).toBe(2);
 
-    // The economy is the caller's to apply (the app's loadGame does the same:
+    // The economy is the caller's to apply (the app's loadSlot does the same:
     // Game.ts applies blob.economy with applySnapshot).
     const restoredEconomy = syntheticEconomy();
     restoredEconomy.applySnapshot(decoded!.economy!);
@@ -447,31 +455,94 @@ describe('SaveLoad', () => {
     expect(restoredMission!.checkDeadlinePassed(after)).toBe(true);
   });
 
-  it('writes, reads, reports and clears the single slot', () => {
+  it('writes, reads, lists and deletes the slots (the registry CRUD)', () => {
     const storage = memoryStorage();
-    expect(hasSave(storage)).toBe(false);
+    expect(listSlots(storage)).toEqual([]);
 
     const player = buildPlayer();
-    expect(writeSave(player, 'planet', storage)).toBe(true);
-    expect(hasSave(storage)).toBe(true);
-    // One slot — one key.
-    expect(storage.backing.size).toBe(1);
-    expect(storage.backing.has(SAVE_KEY)).toBe(true);
+    // The allocation is the new pilot's slot; the write lands the blob and
+    // moves the recent pointer.
+    const slotId = allocateSlot(player, 'planet', storage)!;
+    expect(slotId).toBe('slot-1');
+    expect(listSlots(storage)).toHaveLength(1);
+    // One blob key per slot + the registry key — nothing under the legacy key.
+    expect(storage.backing.has(SAVE_KEY)).toBe(false);
+    expect(storage.backing.has(slotKey(slotId))).toBe(true);
 
-    const blob = readSave(storage);
+    const blob = readSlot(slotId, storage);
     expect(blob).not.toBeNull();
     expect(blob!.pilot.firstName).toBe('Elena');
     expect(blob!.scene).toBe('planet');
+    // The registry carries the list metadata.
+    const info = listSlots(storage)[0];
+    expect(info.id).toBe(slotId);
+    expect(info.name).toBe('Elena Voss');
+    expect(info.system).toBe('Rutilicus');
+    expect(info.scene).toBe('planet');
+    // The metadata's credits read the blob's account (the purchases in
+    // buildPlayer have already spent into it).
+    expect(info.credits).toBe(blob!.account.credits);
+    expect(info.shipCount).toBe(2);
+    expect(info.savedAt).toBeGreaterThan(0);
 
-    clearSave(storage);
-    expect(hasSave(storage)).toBe(false);
-    expect(readSave(storage)).toBeNull();
+    // A second pilot's slot — a distinct id, the recent pointer follows.
+    const second = new PlayerInfo();
+    second.new(loadDefaultScenario(), new PilotProfile());
+    second.setName('Bjorn', 'Karlsson');
+    const slot2 = allocateSlot(second, 'planet', storage)!;
+    expect(slot2).toBe('slot-2');
+    expect(recentSlotId(storage)).toBe(slot2);
+    expect(writeSlot(slotId, player, 'space', storage)).toBe(true);
+    expect(recentSlotId(storage)).toBe(slotId);
+    // The list holds both, registry (creation) order.
+    expect(listSlots(storage).map(s => s.id)).toEqual([slotId, slot2]);
+    // The refreshed record's metadata reads the new scene and the pilot name.
+    const refreshed = listSlots(storage).find(s => s.id === slotId)!;
+    expect(refreshed.scene).toBe('space');
+    expect(refreshed.name).toBe('Elena Voss');
+  });
+
+  it('deletes a slot, drops its blob and moves the recent pointer', () => {
+    const storage = memoryStorage();
+    const player = buildPlayer();
+    const slot = allocateSlot(player, 'planet', storage)!;
+    const slot2 = allocateSlot(player, 'planet', storage)!;
+    writeSlot(slot, player, 'planet', storage);
+    expect(recentSlotId(storage)).toBe(slot);
+
+    expect(deleteSlot(slot, storage)).toBe(true);
+    expect(readSlot(slot, storage)).toBeNull();
+    expect(listSlots(storage).map(s => s.id)).toEqual([slot2]);
+    // The pointer pointed at the deleted slot — it falls back to the
+    // remaining slot (the newest savedAt).
+    expect(recentSlotId(storage)).toBe(slot2);
+    // Deleting a slot that is gone reports false and changes nothing.
+    expect(deleteSlot(slot, storage)).toBe(false);
+  });
+
+  it('holds the registry at the slot cap', () => {
+    const storage = memoryStorage();
+    const player = buildPlayer();
+    for (let i = 0; i < SLOT_LIMIT; i += 1)
+      expect(allocateSlot(player, 'planet', storage)).toBe(`slot-${i + 1}`);
+    // The cap — the ninth allocation refuses (the caller reports it; the
+    // slot screen's Delete frees one).
+    expect(allocateSlot(player, 'planet', storage)).toBeNull();
+    expect(listSlots(storage)).toHaveLength(SLOT_LIMIT);
+    // A write into a deleted slot re-creates the record (the reference
+    // re-creates the save file) — but an id past the cap does not sneak in.
+    expect(deleteSlot('slot-3', storage)).toBe(true);
+    expect(writeSlot('slot-3', player, 'planet', storage)).toBe(true);
+    expect(listSlots(storage)).toHaveLength(SLOT_LIMIT);
+    expect(writeSlot('slot-99', player, 'planet', storage)).toBe(false);
+    expect(listSlots(storage)).toHaveLength(SLOT_LIMIT);
   });
 
   it('refuses to write an unloaded player and reports a failed write', () => {
     const storage = memoryStorage();
-    expect(writeSave(new PlayerInfo(), 'planet', storage)).toBe(false);
-    expect(hasSave(storage)).toBe(false);
+    expect(allocateSlot(new PlayerInfo(), 'planet', storage)).toBeNull();
+    expect(writeSlot('slot-1', new PlayerInfo(), 'planet', storage)).toBe(false);
+    expect(listSlots(storage)).toEqual([]);
 
     // A storage that refuses the write (quota, private mode) reports false.
     const broken: SaveStorage = {
@@ -479,7 +550,8 @@ describe('SaveLoad', () => {
       setItem: () => { throw new Error('quota exceeded'); },
       removeItem: () => {},
     };
-    expect(writeSave(buildPlayer(), 'space', broken)).toBe(false);
+    expect(allocateSlot(buildPlayer(), 'space', broken)).toBeNull();
+    expect(writeSlot('slot-1', buildPlayer(), 'space', broken)).toBe(false);
   });
 
   it('rejects a malformed or foreign blob instead of misreading it', () => {
@@ -493,5 +565,168 @@ describe('SaveLoad', () => {
     expect(decodeSave(JSON.stringify({ ...blob, scene: 'nowhere' }))).toBeNull();
     expect(decodeSave(JSON.stringify({ ...blob, ships: 'nope' }))).toBeNull();
     expect(decodeSave(encodeSave(blob))?.v).toBe(1);
+  });
+});
+
+describe('the single-key migration', () => {
+  // The pre-slot build wrote the whole game under SAVE_KEY; the owner may
+  // have a save in there. The first read after the upgrade moves it into the
+  // first slot — the bytes move as-is, the legacy key drops.
+  it('moves an existing legacy save into the first slot', () => {
+    const storage = memoryStorage();
+    const blob = serializePlayer(buildPlayer(), 'planet');
+    const legacyJson = encodeSave(blob);
+    storage.setItem(SAVE_KEY, legacyJson);
+
+    const slots = listSlots(storage);
+    expect(slots).toHaveLength(1);
+    expect(slots[0].id).toBe('slot-1');
+    expect(slots[0].name).toBe('Elena Voss');
+    expect(slots[0].system).toBe('Rutilicus');
+    // The bytes moved as-is — no re-encode.
+    expect(storage.getItem(slotKey('slot-1'))).toBe(legacyJson);
+    // The legacy key dropped; the recent pointer reads the migrated slot.
+    expect(storage.getItem(SAVE_KEY)).toBeNull();
+    expect(recentSlotId(storage)).toBe('slot-1');
+    // And the slot reads back through the normal path.
+    expect(readSlot('slot-1', storage)?.pilot.firstName).toBe('Elena');
+  });
+
+  it('leaves a malformed legacy blob untouched and lists no slots', () => {
+    const storage = memoryStorage();
+    storage.setItem(SAVE_KEY, 'not a save');
+    expect(listSlots(storage)).toEqual([]);
+    // Never destroyed — the migration retries on the next read.
+    expect(storage.getItem(SAVE_KEY)).toBe('not a save');
+  });
+
+  it('leaves a foreign-version legacy blob untouched', () => {
+    const storage = memoryStorage();
+    const blob = serializePlayer(buildPlayer(), 'planet');
+    storage.setItem(SAVE_KEY, encodeSave({ ...blob, v: 99 }));
+    expect(listSlots(storage)).toEqual([]);
+    expect(storage.getItem(SAVE_KEY)).not.toBeNull();
+  });
+
+  it('does not migrate once the registry exists', () => {
+    const storage = memoryStorage();
+    const player = buildPlayer();
+    const slot = allocateSlot(player, 'planet', storage)!;
+    // A legacy key coexisting with the registry (somehow) is left alone —
+    // the migration runs only while no registry exists.
+    storage.setItem(SAVE_KEY, encodeSave(serializePlayer(buildPlayer(), 'planet')));
+    expect(listSlots(storage).map(s => s.id)).toEqual([slot]);
+    expect(storage.getItem(SAVE_KEY)).not.toBeNull();
+  });
+
+  it('migrates on the read paths too (recentSlotId)', () => {
+    const storage = memoryStorage();
+    storage.setItem(SAVE_KEY, encodeSave(serializePlayer(buildPlayer(), 'planet')));
+    // recentSlotId migrates as well — Continue finds the owner's old save
+    // even when the slot list was never read first.
+    expect(recentSlotId(storage)).toBe('slot-1');
+    expect(storage.getItem(SAVE_KEY)).toBeNull();
+  });
+});
+
+describe('upload — importSlot', () => {
+  it('imports a valid file as a new slot', () => {
+    const storage = memoryStorage();
+    const json = encodeSave(serializePlayer(buildPlayer(), 'planet'));
+    const result = importSlot(json, storage);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.slotId).toBe('slot-1');
+    expect(result.name).toBe('Elena Voss');
+    expect(readSlot(result.slotId, storage)?.pilot.firstName).toBe('Elena');
+    expect(listSlots(storage)).toHaveLength(1);
+    // The recent pointer does NOT move on an import — an import is not a
+    // save; the fallback covers an imported-only registry.
+    expect(recentSlotId(storage)).toBe(result.slotId);
+  });
+
+  it('suffixes a colliding pilot name', () => {
+    const storage = memoryStorage();
+    const json = encodeSave(serializePlayer(buildPlayer(), 'planet'));
+    expect(importSlot(json, storage)).toMatchObject({ ok: true, name: 'Elena Voss' });
+    // The same pilot imported again — the display name takes a numeric
+    // suffix; the registry's label, so it survives the slot's later saves.
+    const second = importSlot(json, storage);
+    expect(second).toMatchObject({ ok: true, name: 'Elena Voss 2' });
+    if (!second.ok) return;
+    // A third takes the next number.
+    expect(importSlot(json, storage)).toMatchObject({ ok: true, name: 'Elena Voss 3' });
+    expect(listSlots(storage).map(s => s.name)).toEqual(['Elena Voss', 'Elena Voss 2', 'Elena Voss 3']);
+    // The label survives a later save's metadata refresh (the slot's name,
+    // not the blob's).
+    writeSlot(second.slotId, buildPlayer(), 'planet', storage);
+    expect(listSlots(storage).find(s => s.id === second.slotId)?.name).toBe('Elena Voss 2');
+  });
+
+  it('reports a malformed file and imports nothing', () => {
+    const storage = memoryStorage();
+    expect(importSlot('not json', storage)).toEqual({ ok: false, reason: 'malformed' });
+    expect(importSlot('null', storage)).toEqual({ ok: false, reason: 'malformed' });
+    expect(importSlot('[1,2,3]', storage)).toEqual({ ok: false, reason: 'malformed' });
+    // A right version, wrong shape — the decode checks reject it.
+    expect(importSlot(JSON.stringify({ v: SAVE_VERSION }), storage))
+      .toEqual({ ok: false, reason: 'malformed' });
+    expect(listSlots(storage)).toEqual([]);
+    expect(storage.backing.size).toBe(0);
+  });
+
+  it('reports a foreign version and imports nothing', () => {
+    const storage = memoryStorage();
+    const blob = serializePlayer(buildPlayer(), 'planet');
+    expect(importSlot(encodeSave({ ...blob, v: 99 }), storage))
+      .toEqual({ ok: false, reason: 'version' });
+    expect(listSlots(storage)).toEqual([]);
+  });
+
+  it('refuses a full registry', () => {
+    const storage = memoryStorage();
+    const player = buildPlayer();
+    for (let i = 0; i < SLOT_LIMIT; i += 1)
+      allocateSlot(player, 'planet', storage);
+    const json = encodeSave(serializePlayer(buildPlayer(), 'planet'));
+    expect(importSlot(json, storage)).toEqual({ ok: false, reason: 'full' });
+    expect(listSlots(storage)).toHaveLength(SLOT_LIMIT);
+  });
+});
+
+describe('slotFileName', () => {
+  it('sanitizes the pilot name and carries the in-game date', () => {
+    expect(slotFileName('Elena Voss', { day: 16, month: 11, year: 3013 }))
+      .toBe('Elena_Voss_16-11-3013.json');
+    // No date — the name alone.
+    expect(slotFileName('Bjorn Karlsson', null)).toBe('Bjorn_Karlsson.json');
+    // Path separators, quotes and other junk drop; whitespace collapses.
+    expect(slotFileName('  Weird /Name: "x"  ', null)).toBe('Weird_Name_x.json');
+    // An empty name still names a file.
+    expect(slotFileName('', null)).toBe('pilot.json');
+  });
+});
+
+describe('canAutoSave — the gate', () => {
+  // This build's reading of the reference's CanBeSaved (PlayerInfo.cpp:
+  // 5621-5624): the bound slot stands in for the file path; the dead-player,
+  // locked-pilot and planet gates have no faithful counterpart here (no
+  // death model, no locked pilot, planetName persists past takeoff).
+  it('refuses with no slot bound', () => {
+    expect(canAutoSave(buildPlayer(), null)).toBe(false);
+  });
+
+  it('refuses an unloaded player', () => {
+    expect(canAutoSave(new PlayerInfo(), 'slot-1')).toBe(false);
+  });
+
+  it('refuses a player not in a system', () => {
+    const player = buildPlayer();
+    player.systemName = '';
+    expect(canAutoSave(player, 'slot-1')).toBe(false);
+  });
+
+  it('passes for a loaded pilot in a system with a slot', () => {
+    expect(canAutoSave(buildPlayer(), 'slot-1')).toBe(true);
   });
 });

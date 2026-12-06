@@ -4316,3 +4316,240 @@ input, textarea {
 @media (max-width: 880px) {
   .cargo-body { grid-template-columns: 1fr; gap: 1rem; }
 }
+
+/* =========================================================================
+   Save-slot screen (the slot list the menu's LOAD GAME opens — the
+   reference's LoadPanel is the content model; the startconditions list
+   idiom is the look). Appended as its own block — .flight-* and the other
+   sections above are untouched.
+   ========================================================================= */
+
+.saveslots-screen {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: clamp(0.8rem, 2vw, 1.6rem);
+  padding: clamp(1rem, 3vw, 2.4rem);
+}
+
+.saveslots-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.saveslots-kicker {
+  font-family: var(--font-ui);
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  text-shadow: 0 0 14px var(--cyan-dim);
+  margin-bottom: 0.4rem;
+}
+
+.saveslots-title {
+  font-family: var(--font-title);
+  font-size: clamp(1rem, 2.6vw, 1.5rem);
+  letter-spacing: 0.12em;
+  color: var(--text);
+  text-shadow: 0 0 22px rgba(127, 212, 255, 0.3);
+  margin: 0 0 1rem;
+}
+
+.saveslots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 0.5rem;
+}
+
+.saveslots-list::-webkit-scrollbar { width: 5px; }
+.saveslots-list::-webkit-scrollbar-track { background: transparent; }
+.saveslots-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+.saveslots-empty {
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  border: 1px dashed var(--border-soft);
+  border-radius: 10px;
+  padding: 1.4rem 1rem;
+  text-align: center;
+  letter-spacing: 0.05em;
+}
+
+.saveslots-row {
+  display: grid;
+  grid-template-columns: 2.4rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(8, 11, 20, 0.66);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.saveslots-row:hover { transform: translateX(4px); border-color: var(--border); }
+
+.saveslots-row.is-selected {
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.16), rgba(8, 14, 26, 0.9));
+  border-color: var(--accent);
+  box-shadow: 0 0 24px rgba(127, 212, 255, 0.24);
+}
+
+.saveslots-row.is-confirming { border-color: rgba(255, 107, 94, 0.55); }
+
+.saveslots-row-index {
+  font-family: var(--font-title);
+  font-size: 0.62rem;
+  color: var(--text-dim);
+  letter-spacing: 0.08em;
+}
+
+.saveslots-row.is-selected .saveslots-row-index { color: var(--accent-bright); }
+
+.saveslots-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.saveslots-row-name {
+  font-family: var(--font-ui);
+  font-size: 1.2rem;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saveslots-row.is-selected .saveslots-row-name { color: #fff; text-shadow: 0 0 12px var(--accent-glow); }
+
+.saveslots-row-sub,
+.saveslots-row-meta {
+  font-family: var(--font-body);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saveslots-row-meta { color: var(--text-dim); }
+
+.saveslots-row-actions {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.saveslots-row-button {
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 0.4rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: rgba(10, 14, 24, 0.7);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.saveslots-row-button:hover { color: var(--text); border-color: var(--border); }
+
+.saveslots-row-button--load { color: var(--accent-bright); border-color: var(--border); }
+.saveslots-row-button--load:hover { box-shadow: 0 0 14px rgba(127, 212, 255, 0.25); }
+
+.saveslots-row-button--delete { color: var(--text-dim); }
+.saveslots-row-button--delete:hover { color: var(--danger); border-color: rgba(255, 107, 94, 0.4); }
+
+.saveslots-row.is-confirming .saveslots-row-button--delete {
+  color: var(--danger);
+  border-color: rgba(255, 107, 94, 0.55);
+  box-shadow: 0 0 14px rgba(255, 107, 94, 0.2);
+}
+
+.saveslots-status {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  min-height: 1.4rem;
+  padding-top: 0.5rem;
+  letter-spacing: 0.04em;
+}
+
+.saveslots-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+  padding-top: 0.2rem;
+}
+
+.saveslots-count {
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.saveslots-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.09), rgba(10, 14, 24, 0.85));
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 4px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.saveslots-button:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: 0 0 20px rgba(127, 212, 255, 0.3);
+}
+
+.saveslots-button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.saveslots-button-label {
+  font-family: var(--font-ui);
+  font-size: 1.05rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.saveslots-button-key {
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  letter-spacing: 0.2em;
+  color: var(--accent-dim);
+}
+
+.saveslots-file-input { display: none; }
+
+@media (max-width: 720px) {
+  .saveslots-row { grid-template-columns: 2rem minmax(0, 1fr); }
+  .saveslots-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+  .saveslots-controls { flex-wrap: wrap; }
+}

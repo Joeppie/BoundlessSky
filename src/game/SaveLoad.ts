@@ -1,4 +1,4 @@
-// Save and load — the running game in a single localStorage slot.
+// Save and load — the running game in named localStorage slots.
 //
 // The reference persists a pilot's game through PlayerInfo::Save /
 // PlayerInfo::Load (endless-sky/source/PlayerInfo.cpp:5031, 303): the pilot
@@ -10,8 +10,22 @@
 // every government but the player's (the reference's "reputation with"
 // block, PlayerInfo.cpp:5098-5104), the harvested record, the missions, the
 // logbook and the visited systems. This module mirrors that substance in a
-// versioned JSON blob under one localStorage key — no file I/O, one slot
-// (`boundless-sky:save`).
+// versioned JSON blob — one blob key per slot, an ordered slot registry
+// (the metadata the slot list shows) under its own key, and a "most
+// recently saved slot" pointer for Continue (the reference's recent.txt,
+// PlayerInfo.cpp:624, :649 — every Save writes the file path there). No
+// file I/O; the owner's ask is multiple slots in localStorage, upload and
+// download included.
+//
+// Documented reductions against the reference:
+//   - The backup rotation (the "~~previous-N" files, PlayerInfo.cpp:652-
+//     660, Preferences::GetPreviousSaveCount at Preferences.cpp:978) is NOT
+//     implemented — the owner asked for slots, not save history; one blob
+//     per slot, overwritten in place.
+//   - The reference's ~autosave side file (PlayerInfo::Autosave, :5006-
+//     5013 — a "~autosave.txt" next to the pilot's file) has no counterpart:
+//     an autosave here writes the bound slot itself, silently (the owner's
+//     ask: the game saves automatically at takeoff).
 //
 // The reputations' load path mirrors the reference's: Load reads them into
 // reputationChanges (PlayerInfo.cpp:385-392) and ApplyChanges writes them to
@@ -35,7 +49,7 @@
 // serialized — they are resolved back from the game data at load, the way the
 // reference's Load reads its nodes against GameData (ships by name, missions
 // by name, the start by identifier). Resolution is the caller's job (the
-// src/app/Game.ts loadGame); this module owns the blob shape, the storage
+// src/app/Game.ts loadSlot); this module owns the blob shape, the storage
 // access and the apply step — including the mission runtime re-attach
 // (applyMissionState).
 
@@ -56,11 +70,15 @@ import type { NpcState } from './NPC.ts';
 import { parseData } from '../data/DataParser.ts';
 import { fetchText } from '../data/fetchText.ts';
 
-// The single save slot and the blob version. A blob from another version is
-// rejected rather than misread (decodeSave) — the reference rejects saves it
-// cannot parse the same way.
-export const SAVE_KEY = 'boundless-sky:save';
+// The blob version. A blob from another version is rejected rather than
+// misread (decodeSave) — the reference rejects saves it cannot parse the same
+// way, and an uploaded file from a foreign version says so (importSlot).
 export const SAVE_VERSION = 1;
+
+// The legacy single-slot key — the pre-slot build wrote the whole game under
+// it. It survives as the migration source (migrateLegacySave): an owner's
+// existing save becomes the first slot on the first read after the upgrade.
+export const SAVE_KEY = 'boundless-sky:save';
 
 // Where the player was when the game was saved — the reference resumes the
 // saved game in the state it was saved in (Engine::Load places the player in
@@ -124,7 +142,7 @@ export interface SaveBlob {
   // live Reputation()). Load reads them into reputationChanges (:385-392)
   // and ApplyChanges writes them to the governments' politics (:3817-3819);
   // this build's politics is the instance the app injects (Game.wirePolitics,
-  // which clear() keeps) and Game.loadGame resolves before applying.
+  // which clear() keeps) and Game.loadSlot resolves before applying.
   // Optional: a blob without it keeps the seeded reputations (as before this
   // field).
   reputations?: [string, number][];
@@ -183,7 +201,7 @@ export interface SaveBlob {
   // resolved deadlines (Mission::Save writes the instantiated values). The
   // reference re-rolls at every landing (CreateMissions); a loaded player
   // does not (:1829), so the saved list stands until the next landing —
-  // this build's loadGame applies the saved counts the same way. Optional: a
+  // this build's loadSlot applies the saved counts the same way. Optional: a
   // blob without it loads no jobs (as before this field).
   availableJobs?: SaveAvailableJob[];
   // Planetary storage — the reference's "storage" block: one "planet" entry
@@ -216,7 +234,7 @@ export interface SaveBlob {
   // per-system supplies ("system" header + rows, GameData.cpp:400-415) and
   // the deferred purchases ("purchases", :384-398). The economy is
   // universe-wide state (GameData), not player state, so the caller applies
-  // it (src/app/Game.ts loadGame) — the blob carries it like the reference
+  // it (src/app/Game.ts loadSlot) — the blob carries it like the reference
   // carries it in the same save file. Optional, as above.
   economy?: EconomySnapshot;
   // The harvested record — the reference's "harvested" block (PlayerInfo.cpp:
@@ -237,7 +255,7 @@ export interface SaveBlob {
   startIdentifier: string | null;
 }
 
-// --- storage ----------------------------------------------------------------
+// --- the storage access ----------------------------------------------------------
 
 // The storage this module reads and writes — localStorage by default. The
 // browser can refuse access entirely (privacy modes throw on the property
@@ -262,20 +280,185 @@ function storageOf(storage?: SaveStorage): SaveStorage | null {
   return storage ?? defaultStorage();
 }
 
-// Whether a save blob is stored (the menu's Load Game availability).
-export function hasSave(storage?: SaveStorage): boolean {
+// --- storage: the slot registry -------------------------------------------------
+
+// How many slots the registry holds — the owner asked for "multiple slots";
+// eight is the cap (localStorage's quota is the real ceiling — a blob is tens
+// of KB — and eight named pilots is more than a playthrough cycle reaches).
+// The reference has no count cap (it rotates files instead — the reduction
+// above), so the cap is this build's, and the UI reports it.
+export const SLOT_LIMIT = 8;
+
+// The registry key and the per-slot blob key prefix. The legacy key
+// ('boundless-sky:save') and the prefix ('boundless-sky:save:') are distinct
+// strings — a slot key never collides with the migration source.
+export const SLOT_REGISTRY_KEY = 'boundless-sky:save-slots';
+export const SLOT_KEY_PREFIX = 'boundless-sky:save:';
+
+export function slotKey(id: string): string {
+  return SLOT_KEY_PREFIX + id;
+}
+
+// One slot's list metadata — the registry record, denormalized so the slot
+// list never reads the blobs. The name is the slot's display name: the
+// registry's label override when one is set (the upload collision suffix),
+// else the pilot name the blob carried at the last save.
+export interface SaveSlotInfo {
+  id: string;
+  name: string;
+  date: { day: number; month: number; year: number } | null;
+  system: string;
+  planet: string;
+  scene: SaveScene;
+  credits: number;
+  shipCount: number;
+  // Wall-clock time of the save (the blob's savedAt) — display only.
+  savedAt: number;
+}
+
+// The stored record — the metadata plus the label override. The label is the
+// slot's, not the blob's: it survives a later save's metadata refresh (an
+// imported pilot named "Elena Voss" keeps its "Elena Voss 2" display name
+// through every takeoff save).
+interface SlotRecord {
+  id: string;
+  label?: string;
+  pilotName: string;
+  date: { day: number; month: number; year: number } | null;
+  system: string;
+  planet: string;
+  scene: SaveScene;
+  credits: number;
+  shipCount: number;
+  savedAt: number;
+}
+
+// The registry — an ordered list of slot records (creation order), the
+// allocator counter (ids are never reused) and the recent pointer.
+interface SlotRegistry {
+  v: 1;
+  seq: number;
+  slots: SlotRecord[];
+  // The most recently saved slot's id (the reference's recent.txt —
+  // PlayerInfo.cpp:649 writes it at every Save; :624 reads it). Null when no
+  // save has moved it since the last delete.
+  recent: string | null;
+}
+
+function emptyRegistry(): SlotRegistry {
+  return { v: 1, seq: 0, slots: [], recent: null };
+}
+
+function pilotDisplayName(blob: SaveBlob): string {
+  return [blob.pilot.firstName, blob.pilot.lastName].filter(Boolean).join(' ') || '(Unnamed pilot)';
+}
+
+function recordFromBlob(id: string, blob: SaveBlob, label?: string): SlotRecord {
+  return {
+    id,
+    label,
+    pilotName: pilotDisplayName(blob),
+    date: blob.date,
+    system: blob.system,
+    planet: blob.planet,
+    scene: blob.scene,
+    credits: blob.account.credits,
+    shipCount: blob.ships.length,
+    savedAt: blob.savedAt,
+  };
+}
+
+// Refresh a record's metadata from a freshly written blob. The label (the
+// display-name override) is the slot's — it does not ride the blob.
+function refreshRecord(rec: SlotRecord, blob: SaveBlob): void {
+  rec.pilotName = pilotDisplayName(blob);
+  rec.date = blob.date;
+  rec.system = blob.system;
+  rec.planet = blob.planet;
+  rec.scene = blob.scene;
+  rec.credits = blob.account.credits;
+  rec.shipCount = blob.ships.length;
+  rec.savedAt = blob.savedAt;
+}
+
+function readRegistry(store: SaveStorage): SlotRegistry | null {
+  const raw = store.getItem(SLOT_REGISTRY_KEY);
+  if (raw == null) return null;
   try {
-    return storageOf(storage)?.getItem(SAVE_KEY) != null;
+    const reg = JSON.parse(raw) as SlotRegistry;
+    if (!reg || reg.v !== 1 || !Array.isArray(reg.slots)) return null;
+    return reg;
+  } catch {
+    return null;
+  }
+}
+
+function writeRegistry(store: SaveStorage, reg: SlotRegistry): boolean {
+  try {
+    store.setItem(SLOT_REGISTRY_KEY, JSON.stringify(reg));
+    return true;
   } catch {
     return false;
   }
 }
 
-// Read the stored blob, or null when there is none, the JSON is malformed or
-// the version is not this build's.
-export function readSave(storage?: SaveStorage): SaveBlob | null {
+// The single-key migration — the pre-slot build wrote the whole game under
+// SAVE_KEY ('boundless-sky:save'); the owner may have a save in there. The
+// first read after the upgrade moves that blob into the first slot (the bytes
+// move as-is — no re-encode), drops the legacy key and points the recent
+// pointer at it. A refused write keeps the legacy key (the move did not
+// land — the next read retries); a malformed legacy blob is left untouched
+// (never destroyed) and the migration retries on the next read too. An
+// existing registry ends the migration for good — the legacy key, if one
+// somehow coexists, is left alone.
+function migrateLegacySave(store: SaveStorage): void {
+  if (readRegistry(store)) return;
+  const legacy = store.getItem(SAVE_KEY);
+  if (legacy == null) return;
+  if (!decodeSave(legacy)) return;
+  const id = 'slot-1';
   try {
-    const raw = storageOf(storage)?.getItem(SAVE_KEY);
+    store.setItem(slotKey(id), legacy);
+    const blob = decodeSave(legacy)!;
+    writeRegistry(store, { v: 1, seq: 1, slots: [recordFromBlob(id, blob)], recent: id });
+    store.removeItem(SAVE_KEY);
+  } catch {
+    // The move did not land — the legacy key stays for the next read.
+  }
+}
+
+// The slot list in registry (creation) order — the migration runs first. The
+// slot screen sorts by savedAt for display; this stays deterministic.
+export function listSlots(storage?: SaveStorage): SaveSlotInfo[] {
+  try {
+    const store = storageOf(storage);
+    if (!store) return [];
+    migrateLegacySave(store);
+    const reg = readRegistry(store);
+    if (!reg) return [];
+    return reg.slots.map(rec => ({
+      id: rec.id,
+      name: rec.label ?? rec.pilotName,
+      date: rec.date,
+      system: rec.system,
+      planet: rec.planet,
+      scene: rec.scene,
+      credits: rec.credits,
+      shipCount: rec.shipCount,
+      savedAt: rec.savedAt,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// Read one slot's blob — null when the slot is gone, the JSON is malformed or
+// the version is not this build's.
+export function readSlot(slotId: string, storage?: SaveStorage): SaveBlob | null {
+  try {
+    const store = storageOf(storage);
+    if (!store) return null;
+    const raw = store.getItem(slotKey(slotId));
     if (raw == null) return null;
     return decodeSave(raw);
   } catch {
@@ -283,30 +466,192 @@ export function readSave(storage?: SaveStorage): SaveBlob | null {
   }
 }
 
-// Drop the stored blob (a future "new game over a save" would call this).
-export function clearSave(storage?: SaveStorage): void {
-  try {
-    storageOf(storage)?.removeItem(SAVE_KEY);
-  } catch {
-    // Nothing to clear when the storage is unreachable.
-  }
-}
-
-// Write the running game into the single slot. Returns false — and changes
-// nothing — when no pilot is loaded or the storage refuses the write (quota,
-// private mode); the caller reports it. The economy snapshot (the universe
-// state the reference's GameData::Save writes into the same file) rides
-// along when the caller has one.
-export function writeSave(player: PlayerInfo, scene: SaveScene, storage?: SaveStorage, economy?: EconomySnapshot): boolean {
+// Write the running game into a slot — the blob under the slot key, the
+// registry record refreshed (the metadata + savedAt), the recent pointer
+// moved (the reference's recent.txt semantics). A record for the slot is
+// (re-)created when it is gone — the reference re-creates the save file on
+// the next Save after a delete — but only while the registry is under the
+// cap. Returns false — and changes nothing — when no pilot is loaded or the
+// storage refuses the write; the caller reports it. The economy snapshot
+// (the universe state the reference's GameData::Save writes into the same
+// file) rides along when the caller has one.
+export function writeSlot(slotId: string, player: PlayerInfo, scene: SaveScene, storage?: SaveStorage, economy?: EconomySnapshot): boolean {
   if (!player.isLoaded()) return false;
   try {
     const store = storageOf(storage);
     if (!store) return false;
-    store.setItem(SAVE_KEY, encodeSave(serializePlayer(player, scene, economy)));
+    const blob = serializePlayer(player, scene, economy);
+    const reg = readRegistry(store) ?? emptyRegistry();
+    const rec = reg.slots.find(s => s.id === slotId);
+    if (!rec) {
+      // The self-healing re-create — only under the cap (a delete freed the
+      // room; an id that was never allocated does not sneak past the cap).
+      if (reg.slots.length >= SLOT_LIMIT) return false;
+      reg.slots.push(recordFromBlob(slotId, blob));
+    } else {
+      refreshRecord(rec, blob);
+    }
+    reg.recent = slotId;
+    const blobJson = encodeSave(blob);
+    const regJson = JSON.stringify(reg);
+    store.setItem(slotKey(slotId), blobJson);
+    store.setItem(SLOT_REGISTRY_KEY, regJson);
     return true;
   } catch {
     return false;
   }
+}
+
+// A new slot for a new pilot — the reference's pilot flow gives the new
+// pilot its own named file (LoadPanel::WriteSnapshot copies the autosave to
+// the named file, LoadPanel.cpp:597); this build's new pilot plays in a new
+// slot. Returns the new slot's id, or null when the registry is at the cap
+// (the caller reports it — the slot screen's Delete frees one), the pilot is
+// unloaded, or the storage refuses the write.
+export function allocateSlot(player: PlayerInfo, scene: SaveScene, storage?: SaveStorage, economy?: EconomySnapshot): string | null {
+  if (!player.isLoaded()) return null;
+  try {
+    const store = storageOf(storage);
+    if (!store) return null;
+    const reg = readRegistry(store) ?? emptyRegistry();
+    if (reg.slots.length >= SLOT_LIMIT) return null;
+    reg.seq += 1;
+    const id = `slot-${reg.seq}`;
+    const blob = serializePlayer(player, scene, economy);
+    reg.slots.push(recordFromBlob(id, blob));
+    reg.recent = id;
+    store.setItem(slotKey(id), encodeSave(blob));
+    if (!writeRegistry(store, reg)) return null;
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+// Drop a slot — its record and its blob. The recent pointer falls back to
+// the newest savedAt when it pointed at the deleted slot (recentSlotId).
+export function deleteSlot(slotId: string, storage?: SaveStorage): boolean {
+  try {
+    const store = storageOf(storage);
+    if (!store) return false;
+    migrateLegacySave(store);
+    const reg = readRegistry(store);
+    if (!reg) return false;
+    const idx = reg.slots.findIndex(s => s.id === slotId);
+    if (idx < 0) return false;
+    reg.slots.splice(idx, 1);
+    if (reg.recent === slotId) reg.recent = null;
+    store.removeItem(slotKey(slotId));
+    return writeRegistry(store, reg);
+  } catch {
+    return false;
+  }
+}
+
+// The most recently saved slot (the reference's recent.txt — PlayerInfo.cpp:
+// 624 reads it, :649 writes it at every Save). Null when the registry holds
+// no slot; a pointer to a deleted slot falls back to the newest savedAt (the
+// pointer is a hint, never a hard link — ties read the registry order).
+export function recentSlotId(storage?: SaveStorage): string | null {
+  try {
+    const store = storageOf(storage);
+    if (!store) return null;
+    migrateLegacySave(store);
+    const reg = readRegistry(store);
+    if (!reg || !reg.slots.length) return null;
+    if (reg.recent && reg.slots.some(s => s.id === reg.recent)) return reg.recent;
+    let best = reg.slots[0];
+    for (const s of reg.slots) if (s.savedAt > best.savedAt) best = s;
+    return best.id;
+  } catch {
+    return null;
+  }
+}
+
+// --- upload / download ------------------------------------------------------------
+
+// What an upload did — the slot it landed in (and its display name), or the
+// reason nothing landed: the file is not a save this build reads
+// ('malformed'), it was written by another version ('version'), the registry
+// is at the cap ('full'), or the storage is unreachable ('unavailable').
+export type ImportResult =
+  | { ok: true; slotId: string; name: string }
+  | { ok: false; reason: 'malformed' | 'version' | 'full' | 'unavailable' };
+
+// Upload — a save file from outside (downloaded from another machine, shared
+// around). The file is parsed and validated exactly like a stored blob: the
+// version check first (a foreign-version file says so, not "junk"), then the
+// full shape check (decodeSave). A file that fails imports nothing. The
+// imported game lands as a NEW slot — an upload never overwrites a slot —
+// and a colliding display name takes a numeric suffix ("Elena Voss 2", then
+// "Elena Voss 3", ...): the registry's label, so the suffix survives the
+// slot's later saves. The recent pointer does NOT move — an import is not a
+// save; recentSlotId's newest-savedAt fallback covers an imported-only
+// registry.
+export function importSlot(json: string, storage?: SaveStorage): ImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'malformed' };
+  if ((parsed as SaveBlob).v !== SAVE_VERSION) return { ok: false, reason: 'version' };
+  const blob = decodeSave(json);
+  if (!blob) return { ok: false, reason: 'malformed' };
+  try {
+    const store = storageOf(storage);
+    if (!store) return { ok: false, reason: 'unavailable' };
+    const reg = readRegistry(store) ?? emptyRegistry();
+    if (reg.slots.length >= SLOT_LIMIT) return { ok: false, reason: 'full' };
+    const pilotName = pilotDisplayName(blob);
+    const taken = new Set(reg.slots.map(s => s.label ?? s.pilotName));
+    let name = pilotName;
+    let n = 2;
+    while (taken.has(name)) {
+      name = `${pilotName} ${n}`;
+      n += 1;
+    }
+    reg.seq += 1;
+    const id = `slot-${reg.seq}`;
+    reg.slots.push(recordFromBlob(id, blob, name === pilotName ? undefined : name));
+    store.setItem(slotKey(id), encodeSave(blob));
+    if (!writeRegistry(store, reg)) return { ok: false, reason: 'unavailable' };
+    return { ok: true, slotId: id, name };
+  } catch {
+    return { ok: false, reason: 'unavailable' };
+  }
+}
+
+// The download file name — the pilot name and the in-game date, sanitized
+// for a file system (the reference names its save files after the pilot,
+// PlayerInfo.cpp:641). Letters, numbers, spaces, underscores, dots and dashes
+// survive; whitespace collapses to underscores; the rest drops.
+export function slotFileName(name: string, date: { day: number; month: number; year: number } | null): string {
+  const cleaned = [...name
+    .replace(/[^\p{L}\p{N} _.-]/gu, '')
+    .replace(/\s+/g, '_')]
+    .slice(0, 60)
+    .join('')
+    .replace(/^_+|_+$/g, '') || 'pilot';
+  const when = date ? `_${date.day}-${date.month}-${date.year}` : '';
+  return `${cleaned}${when}.json`;
+}
+
+// --- the autosave gate -------------------------------------------------------------
+
+// The silent-save gate — this build's reading of the reference's CanBeSaved
+// (PlayerInfo.cpp:5621-5624: !isDead && planet && system && !filePath.empty()
+// && !pilot->IsLocked()). The bound slot stands in for the file path; the
+// other three have no faithful counterpart here: this build models no death
+// (no game-over state exists — the dead-player gate reads nothing), the
+// pilot is never locked, and planetName persists past takeoff (it does not
+// mark "landed" — resumeScene does). What the gate reads: a slot is bound,
+// the pilot is loaded, and the player is in a system.
+export function canAutoSave(player: PlayerInfo, slotId: string | null): boolean {
+  if (!slotId) return false;
+  if (!player.isLoaded()) return false;
+  return player.systemName !== '';
 }
 
 // --- serialize ----------------------------------------------------------------
@@ -559,7 +904,7 @@ export interface ResolvedSaveData {
 // clear, pilot, basic information, then "what you own", "what you've done"
 // and "what you know". The accepted-mission objects are NOT applied here —
 // they re-parse against the restored conditions, so the caller (the
-// src/app/Game.ts loadGame) appends them after this returns.
+// src/app/Game.ts loadSlot) appends them after this returns.
 export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: ResolvedSaveData): void {
   player.clear();
 
@@ -654,7 +999,7 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   // them into reputationChanges, PlayerInfo.cpp:385-392, and ApplyChanges
   // writes them to the governments' politics, :3817-3819). This build's
   // politics is the instance the app injects (wirePolitics, which clear()
-  // keeps) and resolves before applying (Game.loadGame); a blob without the
+  // keeps) and resolves before applying (Game.loadSlot); a blob without the
   // field — or a player without the injected politics — keeps the seeded
   // reputations.
   if (blob.reputations && player.politics)
@@ -675,7 +1020,7 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
 // 561-597) and its NPC nodes (NPC::Save, NPC.cpp:268-338), reduced to what
 // this build's re-parse model cannot restore from data. The caller runs it
 // after the mission's NPCs re-instantiate (the home systems and the
-// "<npc>" substitutions, Game.loadGame) and before the restored game's
+// "<npc>" substitutions, Game.loadSlot) and before the restored game's
 // first step or offer.
 //
 // The order inside is the reference's load order: the NPC state first — the

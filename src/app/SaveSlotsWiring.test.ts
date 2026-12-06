@@ -1,0 +1,150 @@
+// The save-game wiring pins — the app-layer shapes the SaveLoad suites do
+// not reach (the PoliticsWiring.test.ts source-pin idiom): the takeoff
+// auto-save rides the takeoff handler, the mission `autosave` action saves
+// at the conversation accept, the new-pilot flow binds its slot, and the
+// menu's Continue/Load ride the slot registry. Plus the measured reach of
+// the `autosave` action in the loaded mission set.
+//
+// What these pins do NOT measure: the screens' feel (the owner's eyes) and
+// the browser's localStorage behaviour — the registry itself is pinned in
+// src/game/SaveLoad.test.ts with injected storage.
+
+import { describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+const GAME = readFileSync('src/app/Game.ts', 'utf8');
+const MENU = readFileSync('src/ui/MenuScreen.ts', 'utf8');
+const SLOTS = readFileSync('src/ui/SaveSlotsScreen.ts', 'utf8');
+
+describe('the takeoff auto-save (PlanetPanel::TakeOff semantics)', () => {
+  it('the takeoff handler saves before the flight transition', () => {
+    // The reference saves at TAKEOFF, not landing: PlanetPanel::TakeOff
+    // calls player.Save() as its first act (PlanetPanel.cpp:601-604). The
+    // takeoff save captures the whole visit — trading, missions, purchases.
+    const start = GAME.indexOf('onDepart: () => {');
+    expect(start).toBeGreaterThan(-1);
+    const handler = GAME.slice(start, start + 1200);
+    const saveAt = handler.indexOf('this.autoSave();');
+    const takeOffAt = handler.indexOf('this.player.takeOff();');
+    expect(saveAt).toBeGreaterThan(-1);
+    expect(takeOffAt).toBeGreaterThan(-1);
+    // The save rides the takeoff, before the flight transition — the saved
+    // scene is the planet the ship is leaving (resumeScene at the menu).
+    expect(saveAt).toBeLessThan(takeOffAt);
+  });
+
+  it('the silent save is gated and writes the current slot', () => {
+    // canAutoSave — the reference's CanBeSaved reading (PlayerInfo.cpp:
+    // 5621-5624): no save without a bound slot, a loaded pilot, a system.
+    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot)) return;');
+    // Silent per the reference — the takeoff handler shows no save toast
+    // (the reference's TakeOff just calls player.Save()).
+    const start = GAME.indexOf('onDepart: () => {');
+    const handler = GAME.slice(start, start + 1200);
+    expect(handler).not.toContain('Game saved');
+  });
+});
+
+describe('the mission autosave action', () => {
+  it('the conversation accept saves a mission carrying `autosave`', () => {
+    // The reference: PlayerInfo.cpp:2805 reads RecommendsAutosave at the
+    // ACCEPT endpoint and :2822-2823 calls Autosave() — the parsed mission
+    // key (Mission.cpp:238-239; this build's Mission.ts:1232-1233).
+    expect(GAME).toContain('if (mission.autosave) this.autoSave();');
+    // The job-board accept path does not autosave — the reference's
+    // AcceptJob (PlayerInfo.cpp:2531-2547) has no Autosave call either.
+    const jobStart = GAME.indexOf('private acceptAvailableJob(');
+    const job = GAME.slice(jobStart, jobStart + 1200);
+    expect(job).not.toContain('autoSave');
+  });
+
+  it('the autosave action reaches the loaded mission set (measured 2026-12-06)', () => {
+    // The reach in the loaded set — the registry's mission files (the same
+    // 85 files src/data/MissionRegistry.ts lists). Mission-level `autosave`
+    // action lines: 149 across 10 files (wanderer stories 57, human free
+    // worlds 88, avgi first contact 2, hai unfettered 1, human deep 1).
+    // The intro set (human/intro missions.txt — the new-pilot flow's
+    // missions) carries none: the grammar lands regardless, and the story
+    // missions that carry it are reachable through the loaded pool.
+    const tree = 'endless-sky/data';
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (entry.endsWith('.txt')) files.push(full);
+      }
+    };
+    walk(tree);
+    const actionLine = /^[ \t]*autosave[ \t]*$/;
+    let total = 0;
+    const perFile = new Map<string, number>();
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      const count = text.split('\n').filter(l => actionLine.test(l)).length;
+      if (count) {
+        total += count;
+        perFile.set(file, count);
+      }
+    }
+    expect(total).toBe(149);
+    expect(perFile.size).toBe(10);
+    // The intro set carries none — measured, not assumed.
+    const intro = readFileSync('endless-sky/data/human/intro missions.txt', 'utf8');
+    expect(intro.split('\n').filter(l => actionLine.test(l))).toHaveLength(0);
+    // Every carrying file is inside the loaded registry (the pool parses
+    // all of them — the grammar is reachable, not dead data).
+    const registry = readFileSync('src/data/MissionRegistry.ts', 'utf8');
+    for (const file of perFile.keys())
+      expect(registry).toContain(`'${file.replace(/^endless-sky\//, '')}',`);
+  });
+});
+
+describe('the new-pilot slot binding', () => {
+  it('the pilot flow allocates a slot at the conversation end', () => {
+    // The reference's pilot flow gives the new pilot its own named file
+    // (LoadPanel::WriteSnapshot copies the autosave to the named file,
+    // LoadPanel.cpp:597) — this build's new pilot plays in a new slot,
+    // bound when the intro conversation ends.
+    expect(GAME).toContain("allocateSlot(this.player, 'planet')");
+    expect(GAME).toContain('this.currentSlot = slot;');
+    // A full registry refuses the flow up front — the menu says why.
+    expect(GAME).toContain('listSlots().length >= SLOT_LIMIT');
+  });
+
+  it('a loaded slot binds as the current one', () => {
+    expect(GAME).toContain('this.currentSlot = slotId;');
+  });
+});
+
+describe('the menu wiring', () => {
+  it('Continue runs the in-memory pilot, else the most recent slot', () => {
+    // continuePilot keeps today's behavior for an in-memory running game;
+    // with no pilot in memory, Continue loads the recent slot (the
+    // reference's recent.txt, PlayerInfo.cpp:624, :649).
+    expect(MENU).toContain('this.onContinue();');
+    expect(MENU).toContain('this.onContinueRecent();');
+    expect(GAME).toContain('private async continueRecent(): Promise<string | null>');
+    expect(GAME).toContain('recentSlotId()');
+  });
+
+  it('Load opens the slot screen; Save writes the current slot', () => {
+    expect(MENU).toContain('this.onLoad();');
+    expect(GAME).toContain('private openSaveSlots(): void');
+    expect(GAME).toContain('new SaveSlotsScreen(');
+    // The manual Save stays, alongside the auto-save — the current slot.
+    expect(GAME).toContain('return writeSlot(this.currentSlot, this.player, this.resumeScene, undefined, this.economy?.snapshot());');
+  });
+
+  it('the slot screen confirms the delete and re-reads the registry', () => {
+    // Delete is destructive — one tap arms the confirmation, the next
+    // deletes (no modal in this build's idiom for in-row actions).
+    expect(SLOTS).toContain('Confirm?');
+    // The list re-reads live — a delete or an upload re-renders in place.
+    expect(SLOTS).toContain('this.getSlots()');
+    // Upload rides a file input; a refusal imports nothing (importSlot).
+    expect(SLOTS).toContain('type = \'file\'');
+    expect(GAME).toContain('importSlot(text)');
+  });
+});

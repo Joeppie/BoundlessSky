@@ -22,6 +22,7 @@ import { CornerHud } from '../ui/CornerHud';
 import { PlayerInfoScreen } from '../ui/PlayerInfoScreen';
 import { OutfitterScreen } from '../ui/OutfitterScreen';
 import { CheatMenuScreen } from '../ui/CheatMenuScreen';
+import { SaveSlotsScreen } from '../ui/SaveSlotsScreen';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
 import { loadPlanet, loadPlanetSpecNames, loadPlanetFacts } from '../data/PlanetData';
@@ -61,7 +62,9 @@ import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, createShipHold, type MissionLandingEvent, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
-  writeSave, readSave, applySaveBlob, applyMissionState, loadShipModels,
+  allocateSlot, canAutoSave, deleteSlot, importSlot, listSlots, readSlot,
+  slotFileName, writeSlot, recentSlotId, encodeSave, applySaveBlob,
+  applyMissionState, loadShipModels, SLOT_LIMIT,
   type SaveScene,
 } from '../game/SaveLoad';
 import type { StartConditions } from '../game/StartConditions';
@@ -166,6 +169,12 @@ export class Game {
   // it was saved in). Updated at the two places the player can be: the planet
   // menu and the flight view.
   private resumeScene: SaveScene = 'planet';
+  // The slot this game plays in (src/game/SaveLoad.ts) — bound when a pilot
+  // starts (the new-pilot flow allocates one) and when a slot is loaded. The
+  // takeoff auto-save, the mission `autosave` action and the menu's manual
+  // Save all write here. Null when no slot is bound (a full registry refused
+  // the new pilot; the menu says why).
+  private currentSlot: string | null = null;
 
   constructor(appElement: HTMLElement) {
     this.app = appElement;
@@ -193,6 +202,16 @@ export class Game {
 
   private startNewPilot(): void {
     if (this.starting) return;
+    // A new pilot plays in its own slot (the reference's pilot flow gives the
+    // new pilot a named file — LoadPanel::WriteSnapshot copies the autosave
+    // to the named file, LoadPanel.cpp:597). A full registry refuses the flow
+    // up front, before the scenario picker — the menu says why.
+    if (listSlots().length >= SLOT_LIMIT) {
+      const menu = this.menuScreen();
+      menu.noteStatus(this.slotsFullMessage());
+      this.showScreen(menu);
+      return;
+    }
     this.starting = true;
     this.ensureData().then(data => {
       this.showScreen(new StartConditionsScreen(
@@ -349,6 +368,25 @@ export class Game {
         phrases: this.phrases,
         onDone: () => {
           this.starting = false;
+          // The new pilot binds its slot — the pilot-start snapshot rides it
+          // (the first real save is the takeoff auto-save; the reference
+          // copies its autosave to the pilot's named file the same way,
+          // LoadPanel.cpp:597). A full registry here is defensive only (the
+          // picker checked): the half-started pilot is dropped and the menu
+          // says why.
+          const slot = allocateSlot(this.player, 'planet');
+          if (slot === null) {
+            this.player.clear();
+            const menu = this.menuScreen();
+            // The two refusals — a full registry (the usual one; the picker
+            // checked) or an unreachable storage.
+            menu.noteStatus(listSlots().length >= SLOT_LIMIT
+              ? this.slotsFullMessage()
+              : 'The browser\'s storage is unavailable — the game could not be saved.');
+            this.showScreen(menu);
+            return;
+          }
+          this.currentSlot = slot;
           // The reference: MainPanel opens and the planet panel pops up over
           // it; with no ships the shipyard opens on top
           // (StartConditionsPanel::OnConversationEnd). PlayerInfo::New →
@@ -440,6 +478,13 @@ export class Game {
       // lines ride the info dialog instead — the same stand-in the app uses
       // for the deadline-failure messages — only when there are any.
       onDepart: () => {
+        // The reference saves at TAKEOFF, not landing: PlanetPanel::TakeOff
+        // calls player.Save() as its first act (PlanetPanel.cpp:601-604),
+        // gated by CanBeSaved (PlayerInfo.cpp:5621-5624). The takeoff save
+        // captures the whole visit — the trades, the purchases, the missions
+        // accepted — which a landing-only save would miss. Silent, per the
+        // reference (no toast on a departure).
+        this.autoSave();
         const report = this.player.takeOff();
         this.audio.play('takeoff');
         if (report.messages.length) {
@@ -1892,6 +1937,14 @@ export class Game {
   private async acceptOfferedMission(mission: Mission): Promise<void> {
     await this.resolveMissionDeadline(mission);
     this.player.acceptMission(mission);
+    // The mission's `autosave` action (Mission.cpp:238-239 — the parsed
+    // mission key this build's Mission.ts reads at :1232-1233): the reference
+    // saves right at the conversation accept of a mission that recommends it
+    // (PlayerInfo.cpp:2805, 2822-2823 → Autosave(), :5006-5013) — story
+    // missions with a high fail chance carry it. The job-board accept path
+    // (AcceptJob, PlayerInfo.cpp:2531-2547) does not autosave in the
+    // reference, and neither does this one.
+    if (mission.autosave) this.autoSave();
     // The reference's Instantiate text substitutions for the waypoint/
     // stopover/mark sets (Mission.cpp:1672-1690) — baked at Instantiate;
     // this model captures them at accept (its Instantiate moment, the same
@@ -2218,32 +2271,123 @@ export class Game {
       () => this.continuePilot(),
       () => this.quit(),
       () => this.saveGame(),
-      () => this.loadGame(),
+      () => this.openSaveSlots(),
+      () => this.continueRecent(),
     );
     menu.setPlayer(this.player.isLoaded() ? this.player : null);
     return menu;
   }
 
-  // Save the running game into the single localStorage slot (the reference's
-  // PlayerInfo::Save writes the same substance to a save file). Returns
-  // whether the save landed — the menu reports a refusal (no pilot, storage
-  // unavailable).
+  // The full-registry line — the new-pilot flow's refusal (the slot screen's
+  // Delete frees a slot).
+  private slotsFullMessage(): string {
+    return `All ${SLOT_LIMIT} save slots are full — delete one in Load Game first.`;
+  }
+
+  // The silent save — the takeoff auto-save and the mission `autosave`
+  // action's save. Gated like the reference's CanBeSaved through canAutoSave
+  // (a slot bound, the pilot loaded, in a system); silent per the reference
+  // (PlanetPanel::TakeOff just calls player.Save() — no toast on a
+  // departure). The scene is where the player is (the takeoff rides the
+  // planet menu: 'planet' — the save resumes landed, like the reference's).
+  private autoSave(): void {
+    if (!canAutoSave(this.player, this.currentSlot)) return;
+    writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());
+  }
+
+  // Save the running game into the CURRENT slot (the reference's
+  // PlayerInfo::Save writes the same substance to the pilot's file). Returns
+  // whether the save landed — the menu reports a refusal (no pilot, no slot,
+  // storage unavailable).
   private saveGame(): boolean {
     if (!this.player.isLoaded()) return false;
+    if (!this.currentSlot) return false;
     // The economy snapshot rides the blob (the reference's GameData::Save
     // writes the supplies and the purchases into the same save file,
     // GameData.cpp:384-415).
-    return writeSave(this.player, this.resumeScene, undefined, this.economy?.snapshot());
+    return writeSlot(this.currentSlot, this.player, this.resumeScene, undefined, this.economy?.snapshot());
   }
 
-  // Load the saved game: resolve the blob against the game data (the ship
-  // models, the start scenario and the accepted missions — the reference's
-  // PlayerInfo::Load reads the same nodes against GameData), apply it, and
-  // resume the game at the saved system. Returns a status message on failure,
-  // null when the game resumed (the menu is replaced either way).
-  private async loadGame(): Promise<string | null> {
-    const blob = readSave();
-    if (!blob) return 'No saved game found.';
+  // --- the save-slot screen (the reference's LoadPanel is the content model) ---
+
+  // Load Game opens the slot screen: one row per slot (Load / Download /
+  // Delete), plus Upload. The screen re-reads the registry after a delete or
+  // an upload; a successful load swaps it for the resumed game.
+  private openSaveSlots(): void {
+    this.showScreen(new SaveSlotsScreen({
+      audio: this.audio,
+      getSlots: () => listSlots(),
+      onLoad: (slotId) => this.loadSlot(slotId),
+      onDownload: (slotId) => this.downloadSlot(slotId),
+      onDelete: (slotId) => { deleteSlot(slotId); },
+      onUpload: (file) => this.uploadSlot(file),
+      onBack: () => this.showScreen(this.menuScreen()),
+    }));
+  }
+
+  // Continue with no pilot in memory — the most recently saved slot (the
+  // reference's recent.txt, PlayerInfo.cpp:624, :649).
+  private async continueRecent(): Promise<string | null> {
+    const slotId = recentSlotId();
+    if (!slotId) return 'No saved game found.';
+    return this.loadSlot(slotId);
+  }
+
+  // Download a slot as a JSON file — the blob as-is, the file name sanitized
+  // from the pilot name and the in-game date (the reference names its save
+  // files after the pilot, PlayerInfo.cpp:641).
+  private downloadSlot(slotId: string): void {
+    const blob = readSlot(slotId);
+    if (!blob) return;
+    const info = listSlots().find(s => s.id === slotId);
+    const name = info?.name ?? [blob.pilot.firstName, blob.pilot.lastName].filter(Boolean).join(' ');
+    const fileName = slotFileName(name, blob.date);
+    const url = URL.createObjectURL(new Blob([encodeSave(blob)], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    // The revoke rides a beat — a synchronous revoke can cancel the download
+    // in some browsers.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Upload — a save file read, parsed and validated (the version + the shape,
+  // through importSlot), imported as a NEW slot (a colliding display name
+  // takes a numeric suffix). A malformed or foreign-version file reports
+  // clearly and imports nothing.
+  private async uploadSlot(file: File): Promise<string | null> {
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      return 'The file could not be read.';
+    }
+    const result = importSlot(text);
+    if (result.ok) return null;
+    switch (result.reason) {
+      case 'version':
+        return 'That save was written by a different version of the game.';
+      case 'full':
+        return this.slotsFullMessage();
+      case 'unavailable':
+        return 'The browser\'s storage is unavailable.';
+      default:
+        return 'That file is not a valid Boundless Sky save.';
+    }
+  }
+
+  // Load a slot: resolve the blob against the game data (the ship models,
+  // the start scenario and the accepted missions — the reference's
+  // PlayerInfo::Load reads the same nodes against GameData), apply it, bind
+  // the slot as the current one, and resume the game at the saved system.
+  // Returns a status message on failure, null when the game resumed (the
+  // calling screen is replaced either way).
+  private async loadSlot(slotId: string): Promise<string | null> {
+    const blob = readSlot(slotId);
+    if (!blob) return 'That save slot could not be read.';
 
     let data: LoadedGameData;
     let shipModels: Map<string, Ship>;
@@ -2395,6 +2539,10 @@ export class Game {
       const economy = await this.ensureEconomy();
       economy?.applySnapshot(blob.economy);
     }
+
+    // The slot is bound from here on — the resumed game's takeoff auto-
+    // saves, the menu's Save and the mission `autosave` action all write it.
+    this.currentSlot = slotId;
 
     // Resume at the saved system: the flight view when the player was in
     // space with a ship to fly, else the planet menu (the reference places

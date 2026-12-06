@@ -2,17 +2,20 @@
 //
 // Shows the title, a credits marquee (from the reference's credits.txt), the
 // pilot card (hidden until a pilot is loaded) and four actions:
-//   - NEW PILOT — start the new-pilot flow (StartConditionsPanel)
-//   - CONTINUE — go to the planet menu (the pilot's start state)
-//   - SAVE GAME — write the running game to the single save slot
-//     (src/game/SaveLoad.ts; enabled when a pilot is loaded)
-//   - LOAD GAME — restore the saved game and resume it (enabled when a save
-//     exists)
+//   - NEW PILOT — start the new-pilot flow (StartConditionsPanel); the new
+//     pilot plays in its own save slot (src/game/SaveLoad.ts allocateSlot)
+//   - CONTINUE — the in-memory pilot when one is loaded (today's behavior:
+//     the planet menu, the pilot's start state), else the most recently
+//     saved slot (the reference's recent.txt, PlayerInfo.cpp:624, :649)
+//   - SAVE GAME — write the running game to the CURRENT slot (enabled when a
+//     pilot is loaded; the takeoff auto-save rides the same slot)
+//   - LOAD GAME — open the save-slot screen (src/ui/SaveSlotsScreen.ts):
+//     one row per slot with Load / Download / Delete, plus Upload
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
-import { hasSave } from '../game/SaveLoad';
+import { listSlots } from '../game/SaveLoad';
 import { contentUrl } from '../util/content';
 import { fetchWithRetry } from '../util/net';
 
@@ -41,11 +44,13 @@ export class MenuScreen {
   private onNewPilot: () => void;
   private onContinue: () => void;
   private onQuit: () => void;
-  // Save writes the running game and reports whether it landed; Load restores
-  // the saved game and returns a status message on failure (null when the
-  // game resumed — the menu is replaced either way).
+  // Save writes the running game to the current slot and reports whether it
+  // landed; Load opens the save-slot screen (the app swaps this screen out);
+  // ContinueRecent loads the most recently saved slot and returns a status
+  // message on failure (null when the game resumed — the menu is replaced).
   private onSave: () => boolean;
-  private onLoad: () => Promise<string | null>;
+  private onLoad: () => void;
+  private onContinueRecent: () => Promise<string | null>;
   private player: PlayerInfo | null = null;
 
   constructor(
@@ -54,7 +59,8 @@ export class MenuScreen {
     onContinue: () => void,
     onQuit: () => void,
     onSave: () => boolean,
-    onLoad: () => Promise<string | null>,
+    onLoad: () => void,
+    onContinueRecent: () => Promise<string | null>,
   ) {
     this.audio = audio;
     this.onNewPilot = onNewPilot;
@@ -62,6 +68,7 @@ export class MenuScreen {
     this.onQuit = onQuit;
     this.onSave = onSave;
     this.onLoad = onLoad;
+    this.onContinueRecent = onContinueRecent;
 
     this.element = createScreen('menu-screen');
 
@@ -114,9 +121,9 @@ export class MenuScreen {
     this.continueButton = this.makeButton('Continue', 'normal', () => this.clickContinue(), 'ENTER');
     this.continueButton.disabled = true;
 
-    // Save / Load — the single-slot persistence (src/game/SaveLoad.ts). Save
-    // is enabled when a pilot is loaded; Load when a save exists — a saved
-    // game loads into a fresh page too.
+    // Save / Load — the slot persistence (src/game/SaveLoad.ts). Save is
+    // enabled when a pilot is loaded; Load opens the slot screen when any
+    // slot exists — a saved game loads into a fresh page too.
     this.saveButton = this.makeButton('Save Game', 'save', () => this.clickSave(), 'S');
     this.saveButton.disabled = true;
     this.loadButton = this.makeButton('Load Game', 'load', () => this.clickLoad(), 'L');
@@ -167,24 +174,29 @@ export class MenuScreen {
   private refreshPilotCard(): void {
     const player = this.player;
     const hasPilot = player?.isLoaded();
+    // Any slot at all keeps Continue and Load alive — the most recent slot
+    // plays even with no pilot in memory.
+    const hasSlots = listSlots().length > 0;
     if (hasPilot && player) {
       const name = [player.firstName, player.lastName].filter(Boolean).join(' ') || '(Unnamed pilot)';
       this.pilotName.textContent = name;
       const detailParts = [player.systemName, player.planetName].filter(Boolean);
       this.pilotDetail.textContent = detailParts.join(' · ');
-      this.continueButton.disabled = false;
       this.newPilotButton.disabled = true;
       this.newPilotButton.classList.add('menu-button--dimmed');
     } else {
       this.pilotName.textContent = 'No Pilot Loaded';
-      this.pilotDetail.textContent = 'Press NEW PILOT to begin.';
-      this.continueButton.disabled = true;
+      this.pilotDetail.textContent = hasSlots
+        ? 'Press CONTINUE to resume your most recent save.'
+        : 'Press NEW PILOT to begin.';
       this.newPilotButton.disabled = false;
       this.newPilotButton.classList.remove('menu-button--dimmed');
     }
-    // Save needs a loaded pilot; Load needs a save — independent of each other.
+    // Continue: the in-memory pilot when one is loaded, else the most recent
+    // slot; Load needs a slot — independent of the pilot.
+    this.continueButton.disabled = !(hasPilot || hasSlots);
     this.saveButton.disabled = !hasPilot;
-    this.loadButton.disabled = !hasSave();
+    this.loadButton.disabled = !hasSlots;
   }
 
   private clickNewPilot(): void {
@@ -194,30 +206,44 @@ export class MenuScreen {
 
   private clickContinue(): void {
     if (this.continueButton.disabled) return;
-    this.onContinue();
+    // The in-memory pilot keeps today's behavior (the planet menu, the
+    // pilot's start state); with no pilot in memory, Continue resumes the
+    // most recently saved slot.
+    if (this.player?.isLoaded()) {
+      this.onContinue();
+      return;
+    }
+    void this.runContinueRecent();
+  }
+
+  private async runContinueRecent(): Promise<void> {
+    this.continueButton.disabled = true;
+    const message = await this.onContinueRecent();
+    // A resumed game replaces this screen; the status only shows on failure.
+    if (message) {
+      this.setStatus(message);
+      this.refreshPilotCard();
+    }
   }
 
   private clickSave(): void {
     if (this.saveButton.disabled) return;
     const saved = this.onSave();
-    this.setStatus(saved ? 'Game saved.' : 'Could not save — the storage is unavailable.');
-    // A landed save makes Load available right away.
-    this.loadButton.disabled = !hasSave();
+    this.setStatus(saved ? 'Game saved.' : 'Could not save — the storage or the slot is unavailable.');
+    // A landed save makes the slot list available right away.
+    this.loadButton.disabled = listSlots().length === 0;
   }
 
   private clickLoad(): void {
     if (this.loadButton.disabled) return;
-    void this.runLoad();
+    // The app swaps this screen for the save-slot screen.
+    this.onLoad();
   }
 
-  private async runLoad(): Promise<void> {
-    this.loadButton.disabled = true;
-    const message = await this.onLoad();
-    // A successful load replaces this screen; the status only shows on failure.
-    if (message) {
-      this.setStatus(message);
-      this.loadButton.disabled = !hasSave();
-    }
+  // A status line from outside — the app reports e.g. a full slot registry
+  // when the new-pilot flow cannot bind a slot.
+  noteStatus(message: string): void {
+    this.setStatus(message);
   }
 
   private setStatus(message: string): void {
