@@ -24,7 +24,7 @@ import { OutfitterScreen } from '../ui/OutfitterScreen';
 import { CheatMenuScreen } from '../ui/CheatMenuScreen';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
-import { loadPlanet } from '../data/PlanetData';
+import { loadPlanet, loadPlanetSpecNames } from '../data/PlanetData';
 import { loadSystem } from '../data/SystemData';
 import { loadUniverse, planRoute, type UniverseEntry } from '../data/UniverseData';
 import { NEIGHBOR_DISTANCE } from '../game/System';
@@ -739,6 +739,15 @@ export class Game {
     const pick = pickMissionOffer(pool, this.player.planetName, this.player);
     if (!pick) return;
 
+    // The reference instantiates every offerable mission at every landing
+    // (CreateMissions, PlayerInfo.cpp:4862); the instantiation's destination
+    // fallback (Mission.cpp:1570-1578) replaces a destination that is not a
+    // valid planet with the player's planet. This build's validity rule and
+    // the fallback itself: Mission.resolveDestinationFallback. The pick's
+    // mission carries the resolved destination into its offer text, its
+    // acceptance (the deadline resolves from it) and its completion.
+    await this.applyDestinationFallback(pick.mission, this.player.planetName);
+
     if (pick.blocked) {
       // Can be offered but not accepted: the reference shows the mission's
       // blocked message (HandleBlockedMissions). A mission without one stays
@@ -825,6 +834,27 @@ export class Game {
       mission.resolveRelativeDeadline(this.player.date, jumps);
     } catch (err) {
       console.warn(`mission "${mission.name}": deadline resolution failed`, err);
+    }
+  }
+
+  // The reference's Instantiate destination fallback (Mission.cpp:1570-1578),
+  // applied at offer time: a destination this build cannot land on — an
+  // undefined planet, or a nested moon it treats as scenery (System.ts:46-48) —
+  // is replaced by the offering planet, so the mission stays completable
+  // instead of dead-ending. Landability is the two facts the landing targets
+  // and the mission markers already use: a spec in map planets.txt and a
+  // top-level named object in map systems.txt. See
+  // Mission.resolveDestinationFallback for the full reduction and citations.
+  private async applyDestinationFallback(mission: Mission, planet: string): Promise<void> {
+    try {
+      const [specNames, planetToSystem] = await Promise.all([
+        loadPlanetSpecNames((m) => console.warn(m)),
+        loadPlanetSystemIndex((m) => console.warn(m)),
+      ]);
+      const isLandable = (name: string) => specNames.has(name) && planetToSystem.has(name);
+      mission.resolveDestinationFallback(planet, isLandable);
+    } catch (err) {
+      console.warn(`mission "${mission.name}": destination fallback skipped — planet data unavailable`, err);
     }
   }
 

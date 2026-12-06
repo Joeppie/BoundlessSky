@@ -61,6 +61,12 @@ export class Mission {
   cargoSize = 0;
   source = '';
   destination = '';
+  // The destination name exactly as the file defines it (the reference's
+  // template Mission::destination, Mission.cpp:298-302) — `destination` is the
+  // effective value, which the offer step may re-resolve (see
+  // resolveDestinationFallback). Empty when the mission carries no
+  // `destination` key.
+  rawDestination = '';
   // The displayed payment (`apparent payment`); the real payment is the
   // on-complete action's `payment` (Mission.cpp:932-935, MissionAction.cpp:374).
   paymentApparent = 0;
@@ -163,6 +169,41 @@ export class Mission {
     if (this.failed) return false;
     if (this.destination && this.destination !== planet) return false;
     return this.isSatisfiedNow(player);
+  }
+
+  // The reference's Instantiate destination fallback (Mission.cpp:1570-1578):
+  // "If no destination is specified, it is the same as the source planet. Also
+  // use the source planet if the given destination is not a valid planet." A
+  // destination that is not a valid planet is replaced by the player's planet
+  // at instantiate (offer) time; when the player stands on no planet the
+  // mission fails and is never offered (:1574-1577). Validity is
+  // Planet::IsValid (Planet.cpp:441-445): the planet carries a spec
+  // (isDefined, set at Planet.cpp:65) and is bound to a system (System.cpp:
+  // 1202-1204 binds every named object at any depth to its planet).
+  //
+  // This build's reduction of "valid": a planet the build can land on, which
+  // needs both halves of the reference's rule here — a spec in map planets.txt
+  // and a top-level named object in map systems.txt (the landing targets and
+  // the mission markers' planet-to-system index use exactly these two facts).
+  // A destination naming an undefined planet, or a nested moon (the intro
+  // pool's Norn and Ingot: both defined in the reference, where moons are
+  // landable, but scenery in this build — System.ts:46-48), would otherwise
+  // be a dead-end mission the reference never produces, so the fallback
+  // applies: the destination takes the offering planet. The reference
+  // re-instantiates at every landing (PlayerInfo.cpp:4862), so the check keys
+  // on the RAW parsed name: a deferred-then-re-offered mission re-resolves at
+  // the new planet. A mission with no destination key keeps this model's
+  // milestone-1 semantics (canCompleteAt completes it anywhere its conditions
+  // pass); the pool's only destination-less missions are the shipyard
+  // invalid-start guards. Returns true when the destination was replaced.
+  resolveDestinationFallback(planet: string, isLandable: (name: string) => boolean): boolean {
+    // The template name: the parsed one; a hand-built mission carries its
+    // template in `destination` itself.
+    const template = this.rawDestination || this.destination;
+    if (!template || isLandable(template)) return false;
+    if (this.destination === planet) return false;
+    this.destination = planet;
+    return true;
   }
 
   // Whether the mission has failed — the reference's IsFailed (Mission.cpp:1153),
@@ -291,6 +332,10 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.source = child.token(1);
     } else if (key === 'destination' && hasValue) {
       mission.destination = child.token(1);
+      // The template name the fallback keys on (Mission.cpp:298-302 resolves
+      // the name against the planet table; the offer step may re-resolve the
+      // effective destination — resolveDestinationFallback).
+      mission.rawDestination = child.token(1);
     } else if (key === 'deadline') {
       // Fixed: `deadline <day> <month> <year>` (Mission.cpp:180-181).
       // Relative: base/multiplier accumulators (:182-190) — a bare `deadline`

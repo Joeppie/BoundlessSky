@@ -46,6 +46,32 @@ async function planetNode(name: string, onWarn?: (message: string) => void): Pro
   return node;
 }
 
+// The set of planet names the file defines — the spec half of this build's
+// landability rule: a mission destination names a landable planet only when
+// this set holds it and the system file places it as a top-level object (the
+// offer step's destination fallback, Mission.resolveDestinationFallback, and
+// its Game.ts caller). Memoized over the same fetch as the index above.
+let specNamesPromise: Promise<Set<string>> | null = null;
+
+export function loadPlanetSpecNames(onWarn?: (message: string) => void): Promise<Set<string>> {
+  if (!specNamesPromise) {
+    const promise = loadPlanetsFile(onWarn).then(root => {
+      const names = new Set<string>();
+      for (const node of root.children) {
+        if (node.tokenOr(0) === 'planet') {
+          const key = node.tokenOr(1);
+          if (key) names.add(key);
+        }
+      }
+      return names;
+    });
+    specNamesPromise = promise;
+    // A failed attempt must not poison later attempts — the next call refetches.
+    specNamesPromise.catch(() => { if (specNamesPromise === promise) specNamesPromise = null; });
+  }
+  return specNamesPromise;
+}
+
 // Load the planet named by the start scenario. The result is re-parsed per
 // call (the description conditions evaluate against the LIVE conditions store).
 export async function loadPlanet(
