@@ -22,7 +22,7 @@ import { parseIntroMissionPool, buildMissionPool, type MissionPool } from '../da
 import { REGISTRY_FILES, buildMissionRegistry } from '../data/MissionRegistry.ts';
 import { Mission, parseMission } from './Mission.ts';
 import { SHIP_EVENT } from './NPC.ts';
-import { pickMissionOffer, buildOfferList, sortMissionOffers } from './MissionPool.ts';
+import { pickMissionOffer, buildOfferList, sortMissionOffers, PLANET_MENU_SURFACE } from './MissionPool.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
 import { PilotProfile } from './PilotProfile.ts';
@@ -73,12 +73,15 @@ function poolFor(player: PlayerInfo): MissionPool {
 
 // A single pick: build the offerable list for the planet (the CreateMissions
 // equivalent — PlayerInfo.cpp:4839-4876, evaluated once per landing) and pick
-// from it (the MissionToOffer equivalent — :2554-2568). Mirrors the app's
-// two-phase offer step. Tests that pick repeatedly at one planet build the
-// list ONCE and pick from the same list — the once-per-landing roll semantics
-// are pinned by "the random gate rolls at the visit build, not per pick".
+// from it (the MissionToOffer equivalent — :2554-2568) on the planet menu's
+// surface — the spaceport and landing endpoints (the menu stands in for the
+// reference's two panels; the shipyard guards ride the built list but the
+// menu never offers them). Mirrors the app's two-phase offer step. Tests that
+// pick repeatedly at one planet build the list ONCE and pick from the same
+// list — the once-per-landing roll semantics are pinned by "the random gate
+// rolls at the visit build, not per pick".
 function pickAt(pool: MissionPool, planet: string, player: PlayerInfo) {
-  return pickMissionOffer(buildOfferList(pool, planet, player), player);
+  return pickMissionOffer(buildOfferList(pool, planet, player), player, PLANET_MENU_SURFACE);
 }
 
 // The credit total a full transport-line walk pays out: Intro [0] 10000 +
@@ -878,7 +881,7 @@ describe('The whole-tree pool rides the same intro line', () => {
     const available = shared ?? buildOfferList(pool, planet, player);
     let consumed = 0;
     for (;;) {
-      const pick = pickMissionOffer(available, player);
+      const pick = pickMissionOffer(available, player, PLANET_MENU_SURFACE);
       expect(pick, `an offerable mission at ${planet}`).not.toBeNull();
       const m = pick!.mission;
       const silent = !pick!.blocked
@@ -942,7 +945,7 @@ describe('The whole-tree pool rides the same intro line', () => {
     // first pick is the Archon compatibility patch (silent — it fails itself
     // on offer), and the step after it offers Intro [0] from the same list.
     const bostonOffers = buildOfferList(pool, 'New Boston', player);
-    const archon = pickMissionOffer(bostonOffers, player);
+    const archon = pickMissionOffer(bostonOffers, player, PLANET_MENU_SURFACE);
     expect(archon?.mission.name).toBe('Archon Personality Compatibility Patch');
     player.acceptMission(archon!.mission);
     player.applyMissionAction(archon!.mission, archon!.mission.onOffer!);
@@ -995,7 +998,7 @@ describe('The whole-tree pool rides the same intro line', () => {
       const available = buildOfferList(pool, planet, player);
       let consumed = 0;
       for (;;) {
-        const rest = pickMissionOffer(available, player);
+        const rest = pickMissionOffer(available, player, PLANET_MENU_SURFACE);
         if (!rest) break;
         const m = rest.mission;
         const silent = !rest.blocked

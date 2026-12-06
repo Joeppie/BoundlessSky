@@ -44,7 +44,10 @@ import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { loadPhrases } from '../data/PhraseData';
 import { type PhraseRegistry } from '../game/Phrase';
-import { pickMissionOffer, buildOfferList } from '../game/MissionPool';
+import {
+  pickMissionOffer, buildOfferList, buildInFlightOfferList, pickInFlightOffer,
+  PLANET_MENU_SURFACE, type OfferSurface,
+} from '../game/MissionPool';
 import { buildMissionMarkers, type MapMissionMarker } from '../game/MissionMap';
 import { loadPlanetSystemIndex } from '../data/UniverseData';
 import { loadCommodities } from '../data/CommoditiesData';
@@ -61,7 +64,7 @@ import {
   type SaveScene,
 } from '../game/SaveLoad';
 import type { StartConditions } from '../game/StartConditions';
-import type { Mission } from '../game/Mission';
+import type { Mission, MissionLocation } from '../game/Mission';
 import type { DataNode } from '../data/DataNode';
 import { Date as GameDate } from '../util/Date';
 import type { Ship } from '../game/Ship';
@@ -354,6 +357,13 @@ export class Game {
   // any offerable mission's conversation (PlanetPanel.cpp:186-198).
   private enterPlanetMenu(): void {
     this.resumeScene = 'planet';
+    // The planet menu is a surface change: a panel's or the flight view's
+    // pending offer return does not ride along, and the in-flight lists
+    // (the reference's, cleared by CreateMissions at the landing,
+    // PlayerInfo.cpp:4841-4843) do not survive it.
+    this.panelOffers = null;
+    this.offerReturn = null;
+    this.invalidateInFlight();
     this.showScreen(this.planetMenuScreen());
     this.offerMissionStep();
   }
@@ -470,11 +480,22 @@ export class Game {
   private async openShipyard(planet: Planet): Promise<void> {
     const denied = await this.serviceAccessDenied(planet);
     this.showScreen(this.shipyardScreen(planet, denied));
+    // The reference's shipyard panel would not be open when the services are
+    // closed (PlanetPanel.cpp:212-235 hides the button) — its step, and the
+    // offers it runs, are not either.
+    if (denied) return;
+    this.runPanelOfferStep('shipyard', () => {
+      this.showScreen(this.shipyardScreen(planet, denied));
+    });
   }
 
   private async openOutfitter(planet: Planet): Promise<void> {
     const denied = await this.serviceAccessDenied(planet);
     this.showScreen(this.outfitterScreen(planet, denied));
+    if (denied) return;
+    this.runPanelOfferStep('outfitter', () => {
+      this.showScreen(this.outfitterScreen(planet, denied));
+    });
   }
 
   // The trading panel (the reference's TradingPanel, opened from the planet
@@ -589,6 +610,14 @@ export class Game {
           targetPlanetName: planetName,
           speed,
         }));
+        // The reference's in-flight offer triggers: the transition list is
+        // built when the new system is set up (Engine.cpp:488-489) and the
+        // entering list on the flagship's JUMP event (MainPanel.cpp:697-
+        // 700) — this build's single warp-arrival hook stands in for both
+        // (documented reduction). The MainPanel's per-frame offer loop
+        // (MainPanel.cpp:109-121: transition first, then entering) runs
+        // from the lists built here.
+        void this.runInFlightOffers({ facingDeg, targetPlanetName: planetName, speed });
       },
       onAbort: () => this.enterPlanetMenu(),
       onMenu: () => this.showScreen(this.menuScreen()),
@@ -873,7 +902,13 @@ export class Game {
       loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
       accessDenied: accessDenied,
       onPurchase: () => this.refreshHud(),
-      onBack: () => this.showScreen(this.planetMenuScreen()),
+      // Leaving the panel without resolving its offer: the pending return
+      // does not ride along (the reference's panel simply closes).
+      onBack: () => {
+        this.panelOffers = null;
+        this.offerReturn = null;
+        this.showScreen(this.planetMenuScreen());
+      },
     });
   }
 
@@ -904,7 +939,13 @@ export class Game {
       loadPhrases: () => this.ensurePhrases(),
       accessDenied: accessDenied,
       onBuy: (model, givenName) => this.afterBuy(model, givenName),
-      onFleetChanged: () => this.refreshHud(),
+      // A fleet change re-runs the panel's offer step — the reference's
+      // per-frame Step (ShipyardPanel.cpp:73) re-evaluates every frame, and
+      // the purchase is what makes the shipyard-endpoint guards offerable.
+      onFleetChanged: () => {
+        this.refreshHud();
+        this.recheckPanelOffers();
+      },
       onLeave: () => this.enterPlanetMenu(),
     });
   }
@@ -1063,6 +1104,40 @@ export class Game {
   // landing, and a blocked mission's message shows once per visit.
   private offeredThisVisit = new Set<string>();
   private blockedShown = new Set<string>();
+  // The panel an offer step runs from (the reference's shop panels re-run
+  // CheckForMissions every frame the panel is top — ShipyardPanel.cpp:73,
+  // OutfitterPanel.cpp:137 → ShopPanel.cpp:314-324): the surface scopes the
+  // pick to that panel's endpoint (MissionToOffer's IsAtLocation filter,
+  // :2562) and reopen re-shows the panel after an offer resolves (the
+  // reference's panel stays open under the offer UI). Null when the planet
+  // menu's own step runs.
+  private panelOffers: { surface: OfferSurface; reopen: () => void } | null = null;
+  // Where a resolved offer returns — null: the planet menu (the established
+  // path). Set by the panel offer step (reopen the panel and re-run its step)
+  // and by the in-flight offer step (rebuild the flight view the offer UI
+  // replaced and re-run the loop — MainPanel.cpp:109-121). finishMission
+  // consumes it; leaving a surface clears it (enterPlanetMenu, the panel's
+  // own leave callbacks).
+  private offerReturn: (() => void) | null = null;
+  // The in-flight offer lists held for the current system entry — the
+  // reference's availableEnteringMissions / availableTransitionMissions
+  // (PlayerInfo.h:534-538): built at the entry (this build's warp-arrival
+  // hook stands in for the reference's two triggers — Engine.cpp:488-489
+  // transition, MainPanel.cpp:697-700 entering), re-picked from after each
+  // resolved offer (the MainPanel loop's per-frame step), cleared at the
+  // next landing or planet-menu entry (CreateMissions clears them,
+  // PlayerInfo.cpp:4841-4843). The arrival spec rebuilds the flight view
+  // the offer UI replaced.
+  private inFlightLists: {
+    transition: Mission[];
+    entering: Mission[];
+    arrival: { facingDeg: number; targetPlanetName: string | null; speed: number };
+  } | null = null;
+  // One offer step at a time; a re-run request that arrives under a running
+  // step rides the pending flag (runOfferStep's finally re-runs the open
+  // panel's step — the reference's per-frame Step re-evaluates every frame).
+  private offerStepRunning = false;
+  private offerStepPending = false;
   // The offerable list for the current visit — the reference's availableMissions
   // after CreateMissions (PlayerInfo.cpp:4839-4876). Built once per landing
   // (runLandingMissions at the visit boundary; lazily by runOfferStep for the
@@ -1076,12 +1151,46 @@ export class Game {
 
   // The reference's planet-panel step: offer the mission the planet offers
   // (PlanetPanel.cpp:186-198 → MissionToOffer, falling back to
-  // HandleBlockedMissions, PlayerInfo.cpp:2718).
+  // HandleBlockedMissions, PlayerInfo.cpp:2718). The menu stands in for the
+  // reference's spaceport and landing panels as one — the surface is the
+  // pair (MissionToOffer's IsAtLocation filter, :2562).
   private offerMissionStep(): void {
-    void this.runOfferStep();
+    void this.runOfferStep(PLANET_MENU_SURFACE);
   }
 
-  private async runOfferStep(): Promise<void> {
+  // One offer step for a surface. `surface` scopes the pick to the
+  // endpoints that surface routes; `panel` is the panel entry whose step
+  // this is — the loop stops when the player left the panel (the
+  // reference's IsTop check, ShopPanel.cpp:316-317). One step runs at a
+  // time; a re-run request that arrives under a running step (a fleet
+  // change inside the start flow's pool load) rides the pending flag and
+  // re-runs when the step ends — the reference's per-frame Step
+  // re-evaluates every frame anyway.
+  private async runOfferStep(
+    surface: OfferSurface = PLANET_MENU_SURFACE,
+    panel?: { surface: OfferSurface; reopen: () => void },
+  ): Promise<void> {
+    if (this.offerStepRunning) {
+      this.offerStepPending = true;
+      return;
+    }
+    this.offerStepRunning = true;
+    try {
+      await this.runOfferStepBody(surface, panel);
+    } finally {
+      this.offerStepRunning = false;
+      if (this.offerStepPending) {
+        this.offerStepPending = false;
+        const entry = this.panelOffers;
+        if (entry) void this.runOfferStep(entry.surface, entry);
+      }
+    }
+  }
+
+  private async runOfferStepBody(
+    surface: OfferSurface,
+    panel?: { surface: OfferSurface; reopen: () => void },
+  ): Promise<void> {
     if (!this.player.isLoaded()) return;
     let pool: MissionPool;
     try {
@@ -1119,7 +1228,10 @@ export class Game {
     // is what the player (and the e2e) sees.
     for (;;) {
       if (!this.player.isLoaded()) return;
-      const pick = pickMissionOffer(this.offerCache, this.player);
+      // The panel's step stops when the player left the panel (the
+      // reference's IsTop check, ShopPanel.cpp:316-317).
+      if (panel && this.panelOffers !== panel) return;
+      const pick = pickMissionOffer(this.offerCache, this.player, surface);
       if (!pick) return;
 
       // The reference instantiates every offerable mission at every landing
@@ -1145,10 +1257,19 @@ export class Game {
         const text = this.missionText(pick.mission, blocked);
         if (!text) return;
         this.blockedShown.add(pick.mission.name);
+        // The reference pushes the info dialog over the offering panel
+        // (HandleBlockedMissions, PlayerInfo.cpp:2718-2734) — closing it
+        // returns to that panel; the planet menu's own step has the menu
+        // home. The once-per-visit set above carries the reference's
+        // per-frame re-scan's net effect (the message shows once).
+        const stayOnPanel = panel && this.panelOffers === panel ? panel.reopen : null;
         this.showScreen(new DialogScreen({
           title: 'Missions',
           text,
-          onOk: () => this.enterPlanetMenu(),
+          onOk: () => {
+            if (stayOnPanel) stayOnPanel();
+            else this.enterPlanetMenu();
+          },
         }));
         return;
       }
@@ -1174,6 +1295,178 @@ export class Game {
     if (!this.offerCache) return;
     const index = this.offerCache.indexOf(mission);
     if (index >= 0) this.offerCache.splice(index, 1);
+  }
+
+  // The panel offer step — the reference's shop-panel Step (ShipyardPanel.cpp:
+  // 73, OutfitterPanel.cpp:137 → ShopPanel::CheckForMissions, ShopPanel.cpp:
+  // 314-324): offer the missions whose endpoint is this panel's, from the
+  // landing-built list (the reference scans the same availableMissions every
+  // frame the panel is top). The panel stays open under the offer: a
+  // resolved offer's return re-shows it and re-runs the step (the reference's
+  // per-frame Step offers the next mission of the surface). Leaving the
+  // panel clears the pending return (enterPlanetMenu / the back callback).
+  private runPanelOfferStep(surface: MissionLocation, reopen: () => void): void {
+    const entry = { surface: [surface] as readonly MissionLocation[], reopen };
+    this.panelOffers = entry;
+    this.offerReturn = () => {
+      if (this.panelOffers !== entry) return;
+      entry.reopen();
+      void this.runOfferStep(entry.surface, entry);
+    };
+    void this.runOfferStep(entry.surface, entry);
+  }
+
+  // A fleet change re-runs the open panel's offer step — the reference's
+  // per-frame Step re-evaluates every frame (ShipyardPanel.cpp:73), and a
+  // purchase is what makes the shipyard-endpoint guards offerable (their
+  // to-accept reads the flagship: Intro [0 Fighter]'s "ships: Fighter" ==
+  // "total ships"). A step already running takes the request through the
+  // pending flag (runOfferStep).
+  private recheckPanelOffers(): void {
+    const entry = this.panelOffers;
+    if (!entry) return;
+    void this.runOfferStep(entry.surface, entry);
+  }
+
+  // --- the in-flight offers (the entering / transition endpoints) ---------
+
+  // The generation of the in-flight offer state: bumped by every system
+  // entry (a new run supersedes a pending one) and by every landing /
+  // planet-menu entry (the lists do not survive the visit boundary).
+  private inFlightGeneration = 0;
+
+  // Drop the held in-flight lists and supersede any pending run — the
+  // reference's CreateMissions clears availableEnteringMissions /
+  // availableTransitionMissions at every landing (PlayerInfo.cpp:4841-
+  // 4843).
+  private invalidateInFlight(): void {
+    this.inFlightGeneration++;
+    this.inFlightLists = null;
+  }
+
+  // The in-flight offer step for one system entry — the reference builds
+  // both lists at the entry (the transition list when the system is set up,
+  // Engine.cpp:488-489; the entering list on the flagship's JUMP event,
+  // MainPanel.cpp:697-700) and the MainPanel's loop offers from them
+  // (MainPanel.cpp:109-121). This build's warp-arrival hook stands in for
+  // the two triggers; the lists are held for the entry and re-picked after
+  // each resolved offer.
+  private async runInFlightOffers(
+    arrival: { facingDeg: number; targetPlanetName: string | null; speed: number },
+  ): Promise<void> {
+    const gen = ++this.inFlightGeneration;
+    // The loop's flagship gate (MainPanel.cpp:110; EnteringMission /
+    // TransitionMission, PlayerInfo.cpp:2654, :2672).
+    if (!this.player.isLoaded() || !this.player.flagship()) return;
+    let pool: MissionPool;
+    try {
+      pool = await this.ensureMissionPool();
+      await this.injectPlayerLocation();
+    } catch (err) {
+      console.warn('in-flight offer lists failed to load', err);
+      return;
+    }
+    if (gen !== this.inFlightGeneration) return;
+    if (!this.player.isLoaded() || !this.player.flagship()) return;
+    const system = this.player.systemName;
+    const lists = {
+      transition: buildInFlightOfferList(pool, system, this.player, 'transition'),
+      entering: buildInFlightOfferList(pool, system, this.player, 'entering'),
+      arrival,
+    };
+    this.inFlightLists = lists;
+    this.offerInFlightStep();
+  }
+
+  private offerInFlightStep(): void {
+    void this.runInFlightOfferStep();
+  }
+
+  private async runInFlightOfferStep(): Promise<void> {
+    const lists = this.inFlightLists;
+    if (!lists || !this.player.isLoaded() || !this.player.flagship()) return;
+    // Transition first, then entering (MainPanel.cpp:112-114); the first
+    // entry with space for the flagship — HasSpace only: the in-flight path
+    // never checks CanAccept/toAccept (PlayerInfo.cpp:2660, :2678).
+    const mission = pickInFlightOffer(lists.transition, this.player)
+      ?? pickInFlightOffer(lists.entering, this.player);
+    if (!mission) {
+      this.handleBlockedInFlightMissions(lists);
+      return;
+    }
+    // Lift it from the held lists — the reference's MissionCallback splices
+    // (accept, PlayerInfo.cpp:2820) or pops (decline / defer, :2834, :2839)
+    // the resolved mission out of the offered list; the held lists mirror
+    // that, so the loop never re-picks it.
+    const held = lists.transition.includes(mission) ? lists.transition : lists.entering;
+    held.splice(held.indexOf(mission), 1);
+    let pool: MissionPool;
+    try {
+      pool = await this.ensureMissionPool();
+    } catch (err) {
+      console.warn('in-flight offer failed to load the pool', err);
+      return;
+    }
+    // A newer entry or the landing replaced the lists — this offer is stale.
+    if (this.inFlightLists !== lists) return;
+    // The destination fallback also carries the other half of the
+    // reference's in-flight rule (Mission.cpp:1570-1577 — an explicit
+    // destination that is not a valid planet fails the instantiation in
+    // flight, where the player stands on no planet; this build's
+    // landability table is an async fetch, so an invalid name falls back to
+    // the arrival planet instead of dropping — documented reduction).
+    await this.applyDestinationFallback(mission, this.player.planetName);
+    if (this.inFlightLists !== lists) return;
+    // The offer UI replaces the arrival view — the reference pushes it over
+    // the still-simulating flight view (MainPanel.cpp:116; the overlay host
+    // belongs to the flight view itself, out of this wave's scope): the
+    // return rebuilds the arrival view and re-runs the loop. The simulation
+    // pauses while the offer UI is up — the documented reduction.
+    this.offerReturn = () => {
+      this.showScreen(this.flightScreen(false, lists.arrival));
+      this.offerInFlightStep();
+    };
+    const showedUi = await this.offerMission(pool, mission);
+    if (!showedUi) {
+      // Silent auto-accept: the flight view is still up; the reference's
+      // loop offers the next mission on the next frame.
+      this.offerReturn = null;
+      this.offerInFlightStep();
+    }
+  }
+
+  // The reference's HandleBlockedInflightMissions (PlayerInfo.cpp:2738-
+  // 2777): every entry the flagship has no space for is erased from its
+  // list (the MainPanel loop stops trying to offer it) and the first
+  // non-empty blocked message shows. The reference scans ENTERING first
+  // (:2743), then TRANSITION (:2760) — the other way round from the offer
+  // loop's order (:112-114); mirrored as written. The reference's scan runs
+  // a frame at a time; this build's one-shot arrival erases every space-less
+  // entry (the pick just found none) and shows the first message.
+  private handleBlockedInFlightMissions(
+    lists: { entering: Mission[]; transition: Mission[]; arrival: { facingDeg: number; targetPlanetName: string | null; speed: number } },
+  ): void {
+    if (!this.player.flagship()) return;
+    let message: string | null = null;
+    for (const held of [lists.entering, lists.transition]) {
+      for (let i = held.length - 1; i >= 0; --i) {
+        const mission = held[i];
+        held.splice(i, 1);
+        if (message) continue;
+        const blocked = mission.blockedText(this.player)
+          .replace('<capacity>', this.player.capacityText(mission));
+        const text = this.missionText(mission, blocked);
+        if (text) message = text;
+      }
+    }
+    if (!message) return;
+    this.showScreen(new DialogScreen({
+      title: 'Missions',
+      text: message,
+      onOk: () => {
+        this.showScreen(this.flightScreen(false, lists.arrival));
+      },
+    }));
   }
 
   // The reference's CreateMissions offer half (PlayerInfo.cpp:4839-4876) for
@@ -1432,8 +1725,18 @@ export class Game {
     // picks. (A deferred mission writes no condition and re-offers at the next
     // landing — the visit boundary rebuilds the list.)
     this.liftFromOfferCache(mission);
-    // The conversation pops and the player is back on the planet either way —
-    // the planet menu, here. No splash: the player never left the planet.
+    // The conversation pops and the player is back on the surface the offer
+    // ran from: the panel that set a return re-opens and re-runs its step
+    // (the reference's panel stays open under the offer, ShopPanel.cpp:314-
+    // 324; the in-flight loop re-runs over the flight view, MainPanel.cpp:
+    // 109-121); with no return set, the planet menu is home — the player
+    // never left the planet.
+    const ret = this.offerReturn;
+    this.offerReturn = null;
+    if (ret) {
+      ret();
+      return;
+    }
     this.enterPlanetMenu();
   }
 
@@ -1455,7 +1758,7 @@ export class Game {
     }
   }
 
-  // The job-board step — the reference's CreateMissions run at landing
+  // The job board step — the reference's CreateMissions run at landing
   // (PlayerInfo.cpp:1827-1829 → :4839-4876) and once at game start (New,
   // :287-288): rebuild the planet's available job list. The registry read
   // is the seam below; the planet's JobBoard service gates it; the
@@ -1497,9 +1800,12 @@ export class Game {
   // credits, salary:, outfit:, combat rating, landing access:, visited,
   // hyperjumps, ...), and the offer-action `require` gates (CanOffer's action
   // check, Mission.cpp:1032-1049, via Mission.canOfferAt). The documented
-  // partials remain: the in-flight locations (boarding/assisting/entering/
-  // transition) are not offer surfaces here, and the combat-rating write path
-  // (the enemy-DISABLE event) has no counterpart in the traffic model.
+  // partials remain: the boarding/assisting endpoints parse and gate (a
+  // surface would have to carry the boarded ship — the boarding flow is out
+  // of this wave), the mission panel's job-board scan (MissionPanel.cpp:213-
+  // 235) is unwired (0 data missions carry the location at this pin), and
+  // the combat-rating write path (the enemy-DISABLE event) has no counterpart
+  // in the traffic model.
   private async ensureJobRegistry(): Promise<Mission[]> {
     return (await this.ensureMissionPool()).missions;
   }
@@ -1566,6 +1872,10 @@ export class Game {
     // the null makes the next pick's step build it for the new planet (the
     // build below runs it now, at landing time).
     this.offerCache = null;
+    // The in-flight lists do not survive the landing either (the
+    // reference's CreateMissions clears them, PlayerInfo.cpp:4841-4843),
+    // and a pending in-flight run is superseded.
+    this.invalidateInFlight();
     const events = this.player.checkLanded(this.player.planetName);
     await this.runJobBoardStep();
     // The offer half of CreateMissions runs here too (PlayerInfo.cpp:

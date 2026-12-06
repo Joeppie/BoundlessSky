@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseIntroMissionPool, type MissionPool } from '../data/MissionData.ts';
 import { parseMission, type Mission } from './Mission.ts';
-import { pickMissionOffer, buildOfferList } from './MissionPool.ts';
+import { pickMissionOffer, buildOfferList, PLANET_MENU_SURFACE } from './MissionPool.ts';
 import { buildMissionMarkers } from './MissionMap.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
@@ -60,11 +60,13 @@ function poolFor(player: PlayerInfo): MissionPool {
 
 // A single pick: build the offerable list for the planet (the CreateMissions
 // equivalent — PlayerInfo.cpp:4839-4876, once per landing) and pick from it
-// (the MissionToOffer equivalent — :2554-2568). Mirrors the app's two-phase
-// offer step; the once-per-landing roll semantics are pinned in
-// MissionLine.test.ts.
+// (the MissionToOffer equivalent — :2554-2568) on the planet menu's surface
+// (the spaceport and landing endpoints — the menu stands in for the
+// reference's two panels; the shipyard guards ride the built list but the
+// menu never offers them). Mirrors the app's two-phase offer step; the
+// once-per-landing roll semantics are pinned in MissionLine.test.ts.
 function pickAt(pool: MissionPool, planet: string, player: PlayerInfo) {
-  return pickMissionOffer(buildOfferList(pool, planet, player), player);
+  return pickMissionOffer(buildOfferList(pool, planet, player), player, PLANET_MENU_SURFACE);
 }
 
 // A pilot with a ship and Intro [0] accepted, with the pool bound to the

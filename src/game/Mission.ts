@@ -14,9 +14,12 @@
 // availableJobs lifecycle (PlayerInfo.createJobs), not the offer pick.
 //
 // The lifecycle predicates here are the reference's, in miniature:
-//   - CanOffer  (Mission.cpp:999): source == the player's planet, toOffer,
-//     toFail not tested, the repeat cap (": offered" < repeat, default 1 —
-//     every unique mission can only ever be taken once), not failed.
+//   - CanOffer  (Mission.cpp:999): the location dispatch on the source
+//     match (:1001-1021 — boarding/assisting read the boarded ship,
+//     entering/transition the player's system, every other endpoint the
+//     player's planet), toOffer, toFail not tested, the repeat cap
+//     (": offered" < repeat, default 1 — every unique mission can only
+//     ever be taken once), not failed.
 //   - CanAccept (Mission.cpp:1055): toAccept. The reference also checks
 //     HasSpace (cargo bunks); cargo and bunks are not modeled
 //     (docs/LIMITS.md), so space is always available here.
@@ -55,6 +58,34 @@ import {
 import { LocationFilter, parseLocationFilter, type LocationContext } from './LocationFilter.ts';
 import { polya, randomInt } from './Random.ts';
 import { Date as GameDate } from '../util/Date.ts';
+
+// The reference's full location enum (Mission.h:108 — SPACEPORT, LANDING,
+// JOB, ASSISTING, BOARDING, SHIPYARD, OUTFITTER, JOB_BOARD, ENTERING,
+// TRANSITION; parsed at Mission.cpp:240-264): the offer-surface endpoint a
+// mission is offered from. The routing (this wave's offer-surface parity):
+//   - spaceport/landing — the planet menu (this build stands the one menu
+//     in for the reference's two panels: PlanetPanel.cpp:186-198 offers
+//     LANDING, SpaceportPanel.cpp:74-88 SPACEPORT with a LANDING fallback);
+//   - shipyard/outfitter — their own panels (ShipyardPanel.cpp:73,
+//     OutfitterPanel.cpp:137 → ShopPanel::CheckForMissions,
+//     ShopPanel.cpp:314-324);
+//   - job — the availableJobs lifecycle (PlayerInfo.createJobs), not the
+//     offer pick, with the planet's JobBoard service gate (PlayerInfo.cpp:
+//     4846, :4854-4855);
+//   - job board — the mission panel's step (MissionPanel.cpp:213-235); zero
+//     data missions carry the location at this pin (measured), and the
+//     mission screen's offer step is not wired this wave — the missions ride
+//     the built list (CreateMissions routes them into availableMissions,
+//     PlayerInfo.cpp:4859-4860) without a surface;
+//   - entering/transition — the in-flight lists, built at system entry and
+//     offered over the flight view (PlayerInfo.cpp:2604-2684, MainPanel.cpp:
+//     109-121);
+//   - boarding/assisting — the boarding flow's own path (PlayerInfo.cpp:
+//     2574-2600, at boarding an NPC ship): no surface of this build carries
+//     a boarding ship, so CanOffer's no-ship reading (:1003-1004) stands.
+export type MissionLocation =
+  | 'spaceport' | 'landing' | 'job' | 'assisting' | 'boarding'
+  | 'shipyard' | 'outfitter' | 'job board' | 'entering' | 'transition';
 
 // The player view the lifecycle predicates read — PlayerInfo satisfies it
 // structurally. hasSpace is the reference's CanAccept space check
@@ -124,12 +155,19 @@ export class Mission {
   name = '';
   displayName = '';
   description = '';
-  // Where the mission is offered. The reference's full location enum
-  // (spaceport, landing, shipyard, outfitter, job board, boarding, assisting,
-  // entering, transition — Mission.cpp:240-264); this model offers every
-  // location from the planet menu, so the key is carried but not routed on.
-  location = 'spaceport';
+  // Where the mission is offered — the endpoint the offer surfaces route on
+  // (MissionLocation above; the reference's enum, Mission.h:108). The
+  // default is the reference's (Mission.h:227 — `Location location =
+  // SPACEPORT`).
+  location: MissionLocation = 'spaceport';
   landing = false;
+  // The boarding block's `override capture` child key (Mission.cpp:246-254
+  // → OverridesCapture, read by PlayerInfo::CaptureOverriden,
+  // PlayerInfo.cpp:2688-2703 — a declined boarding mission grants one-time
+  // capture access to its ship). Carried; the capture mechanic has no
+  // counterpart in this build (zero uses in the data at this pin —
+  // measured).
+  overridesCapture = false;
   passengers = 0;
   // The `passengers N L P` forms (Mission.cpp:213-219): N the base, L the
   // upper limit, P the Polya probability. The reference instantiates the
@@ -398,13 +436,33 @@ export class Mission {
   }
 
   // Whether the mission may be offered at the given planet right now — the
-  // reference's CanOffer (Mission.cpp:999-1051), minus the in-flight
-  // locations (boarding/assisting/entering/transition — this build's offer
-  // surface routes spaceport/landing only, MissionPool.ts). The action
-  // gates the reference runs here (:1032-1049 — the offer/accept/decline/
-  // defer actions' CanBeDone: the failed-mission rule, the credits rule and
-  // the required outfits) ride on the offer action's require gates (the 18
-  // measured offer actions that carry one).
+  // reference's CanOffer (Mission.cpp:999-1051). The location dispatch on
+  // the source match (:1001-1021) reads the player's actual state per
+  // endpoint:
+  //   - boarding/assisting (:1001-1008): the ship being boarded is required
+  //     and the source filter matches the SHIP (LocationFilter's ship forms
+  //     — category/outfits/attributes on a Ship, LocationFilter.cpp:396-
+  //     447). No offer surface of this build carries a boarding ship (the
+  //     boarding flow — BoardingMission, PlayerInfo.cpp:2574-2600 — is the
+  //     flight view's), so the reference's own no-ship reading (:1003-1004)
+  //     stands: these never pass here. The ship-attribute match has no
+  //     counterpart — LocationFilter.ts carries the category form but has
+  //     no Matches(ship); wiring it belongs to the boarding flow.
+  //   - entering/transition (:1009-1013): the source filter matches the
+  //     player's SYSTEM (the in-flight lists are built at system entry,
+  //     PlayerInfo.cpp:2604-2648); the explicit `source` planet check does
+  //     not run for these (measured: 0 of the 61 in-flight data missions
+  //     carry one — the rule is faithful but unreachable at this pin).
+  //   - everything else (:1014-1021): source == the player's planet and the
+  //     source filter matches it.
+  // The action gates the reference runs here (:1032-1049 — the offer/accept/
+  // decline/defer actions' CanBeDone: the failed-mission rule, the credits
+  // rule and the required outfits) ride on the offer action's require gates
+  // (the 18 measured offer actions that carry one). The reference's
+  // `executeWhenLanded` argument (:1035 — !LocationInFlight, Mission.cpp:
+  // 116-131) shapes only the outfit-count resolution, which this build's
+  // meetsRequirements carries fleet-wide in both readings (PlayerInfo.ts —
+  // the pool is the fleet hold landed and in flight).
   canOfferAt(planet: string, player: MissionPlayer): boolean {
     if (this.neverOffer) return false;
     // An invalid mission is never offered. The reference's CanOffer does not
@@ -415,15 +473,31 @@ export class Mission {
     // explicit invalidReason filter is the defense in depth).
     if (this.invalidReason !== null) return false;
     if (this.failed) return false;
-    if (this.source && this.source !== planet) return false;
-    // The source LocationFilter form (Mission.cpp:1019-1020): the filter
-    // matches the player's planet. CanOffer passes no origin (the reference's
-    // Matches default, LocationFilter.h:57). A filter without a location
-    // world cannot match (LocationFilter.cpp:346).
-    if (!this.sourceFilter.isEmpty) {
-      const context = player.locationContext ?? null;
-      if (!context || !planet) return false;
-      if (!this.sourceFilter.matchesPlanet(planet, null, context)) return false;
+    if (this.location === 'boarding' || this.location === 'assisting') {
+      // The boarding ship is required and this build's surfaces never carry
+      // one (see above) — the reference's :1003-1004 reading.
+      return false;
+    }
+    if (this.location === 'entering' || this.location === 'transition') {
+      // :1009-1013 — the system match, no origin (CanOffer's Matches call
+      // passes none — LocationFilter.h:57).
+      if (!this.sourceFilter.isEmpty) {
+        const context = player.locationContext ?? null;
+        const system = player.systemName ?? '';
+        if (!context || !system) return false;
+        if (!this.sourceFilter.matchesSystem(system, null, context)) return false;
+      }
+    } else {
+      if (this.source && this.source !== planet) return false;
+      // The source LocationFilter form (Mission.cpp:1019-1020): the filter
+      // matches the player's planet. CanOffer passes no origin (the
+      // reference's Matches default, LocationFilter.h:57). A filter without
+      // a location world cannot match (LocationFilter.cpp:346).
+      if (!this.sourceFilter.isEmpty) {
+        const context = player.locationContext ?? null;
+        if (!context || !planet) return false;
+        if (!this.sourceFilter.matchesPlanet(planet, null, context)) return false;
+      }
     }
     if (!this.toOffer.test()) return false;
     if (this.hasToFail && this.toFail.test()) return false;
@@ -1102,14 +1176,47 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       mission.displayName = child.token(1);
     } else if (key === 'description' && hasValue) {
       mission.description = child.token(1);
+    } else if (key === 'job') {
+      // Mission.cpp:240-241. An UNQUOTED `job board` line lands here too:
+      // Token(0) is "job", and the reference's `key == "job board"` branch
+      // (:259-260) only fires on the quoted single-token form (0 uses at
+      // this pin — measured tree-wide).
+      mission.location = 'job';
+    } else if (key === 'job board') {
+      // Mission.cpp:259-260 — the quoted `"job board"` form: the JOB_BOARD
+      // location, offered from the mission panel's step (MissionPanel.cpp:
+      // 213-235). Zero uses in the data at this pin (measured).
+      mission.location = 'job board';
     } else if (key === 'landing') {
+      // Mission.cpp:242-243.
       mission.landing = true;
       mission.location = 'landing';
+    } else if (key === 'assisting') {
+      // Mission.cpp:244-245 — offered at boarding a NON-enemy ship.
+      mission.location = 'assisting';
+    } else if (key === 'boarding') {
+      // Mission.cpp:246-254 — offered at boarding an enemy ship; the
+      // `override capture` child key carries the capture-override flag
+      // (the capture mechanic itself has no counterpart — see the field).
+      mission.location = 'boarding';
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) === 'override capture') mission.overridesCapture = true;
+        else onWarn?.(`mission "${mission.name}": Skipping unrecognized attribute "${grand.tokenOr(0)}" (line ${grand.lineNumber}).`);
+      }
     } else if (key === 'shipyard') {
+      // Mission.cpp:255-256.
       mission.location = 'shipyard';
-    } else if (key === 'job') {
-      // `job` and `job board` both land here (the second token is `board`).
-      mission.location = 'job';
+    } else if (key === 'outfitter') {
+      // Mission.cpp:257-258.
+      mission.location = 'outfitter';
+    } else if (key === 'entering') {
+      // Mission.cpp:261-262 — offered when the player ENTERS the system
+      // (the in-flight list, PlayerInfo.cpp:2604-2624).
+      mission.location = 'entering';
+    } else if (key === 'transition') {
+      // Mission.cpp:263-264 — offered on the system TRANSITION (the
+      // in-flight list, PlayerInfo.cpp:2628-2648).
+      mission.location = 'transition';
     } else if (key === 'invisible') {
       mission.invisible = true;
     } else if (key === 'priority') {

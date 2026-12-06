@@ -1,4 +1,4 @@
-// The offer step — which mission the planet menu offers, and how the
+// The offer step — which mission each surface offers, and how the
 // reference's offer contention reduces to this model.
 //
 // The reference rebuilds the offerable list on every landing
@@ -19,13 +19,22 @@
 // condition and is offered again at the next landing; a declined or accepted
 // one never is.
 //
-// Deviations (docs/LIMITS.md): the planet menu stands in for every sub-panel,
-// so the in-flight locations are not routed (the JOB location has its own
-// lifecycle — PlayerInfo.createJobs, not this pick); the blocked message is
-// surfaced through the game's info channel rather than the mission panel.
+// Surface routing (this wave's offer-surface parity): CreateMissions skips
+// the in-flight locations into their own lists (:4841-4843, :4851-4853 —
+// buildInFlightOfferList) and JOB missions into availableJobs (:4854-4860 —
+// PlayerInfo.createJobs, with the planet's JobBoard service gate, :4846);
+// every other endpoint rides availableMissions and each surface scans it
+// for its own location (MissionToOffer's IsAtLocation filter, :2562): the
+// planet menu for spaceport/landing, the shipyard and outfitter panels for
+// theirs (ShipyardPanel.cpp:73, OutfitterPanel.cpp:137 →
+// ShopPanel.cpp:314-324), the mission panel for job board (MissionPanel.cpp:
+// 213-235 — unwired this wave; 0 data missions carry it). Deviations
+// (docs/LIMITS.md): the planet menu stands in for the reference's spaceport
+// and landing panels as one; the blocked message is surfaced through the
+// game's info channel rather than the mission panel.
 
 import type { MissionPool } from '../data/MissionData';
-import type { Mission } from './Mission';
+import type { Mission, MissionLocation } from './Mission';
 import type { PlayerInfo } from './PlayerInfo';
 
 export interface MissionOfferPick {
@@ -77,6 +86,19 @@ export function sortMissionOffers(missions: Mission[]): Mission[] {
   return result;
 }
 
+// The locations that never ride the built list — the reference's
+// CreateMissions routing (PlayerInfo.cpp:4849-4860): the in-flight ones
+// (boarding/assisting/entering/transition — :4851-4853; their own lists,
+// buildInFlightOfferList below) and JOB (:4854-4860 — the availableJobs
+// lifecycle, PlayerInfo.createJobs, with the planet's JobBoard service gate,
+// :4846). Everything else — spaceport, landing, shipyard, outfitter, job
+// board — rides availableMissions here, and each surface scans it for its
+// own endpoint (MissionToOffer's IsAtLocation filter, :2562; pickMissionOffer's
+// surface parameter).
+const NEVER_RIDES_OFFER_LIST: ReadonlySet<MissionLocation> = new Set([
+  'job', 'assisting', 'boarding', 'entering', 'transition',
+]);
+
 // The reference's CreateMissions offer half (PlayerInfo.cpp:4839-4876, run
 // on Land at :1827-1829 and once at game start at :287-288): every mission
 // whose CanOffer passes is instantiated into the available list — evaluated
@@ -84,25 +106,25 @@ export function sortMissionOffers(missions: Mission[]): Mission[] {
 // is the build half of the offer step; the app runs it at the visit boundary
 // and caches the result (Game.runLandingMissions / buildOfferCache), because
 // the evaluation is per-landing, not per-pick. A `to offer: random < N` gate
-// therefore rolls once per landing — the reference's CreateMissions evaluation
-// — not once per offer step (the bug this split fixes: re-evaluating per pick
-// re-threw the roll every step, turning a 10%-per-landing side event into a
-// near-certain one).
+// therefore rolls once per landing — the reference's CreateMissions
+// evaluation — not once per offer step (the bug this split fixes:
+// re-evaluating per pick re-threw the roll every step, turning a 10%-per-
+// landing side event into a near-certain one).
 //
-// Location routing: the planet menu stands in for the spaceport and landing
-// panels, so only those two locations are offered from here. The JOB
-// location never rides this list: the reference's CreateMissions routes JOB
-// missions into availableJobs and every other non-in-flight location into
-// availableMissions (PlayerInfo.cpp:4852-4860), and MissionToOffer iterates
-// availableMissions only (:2554-2568) — the job board panel reads the
-// available list directly (PlayerInfo.createJobs). The reference offers the
-// shipyard/outfitter missions from their own panels (ShopPanel.cpp:314,
-// SpaceportPanel.cpp:78) — this app's shipyard screen has no offer step yet
-// (docs/LIMITS.md), so those missions stay put; the invalid-start guards
-// (Intro [0 Fighter/Drone/Jackal], shipyard location) are the ones this
-// filter holds back. The 24 spaceport-default bounty/advisory missions in
-// the job files (no `job` keyword — location SPACEPORT) ride this surface
-// now that the registry loads (coverage #8).
+// Location routing: the in-flight locations and JOB never ride this list
+// (NEVER_RIDES_OFFER_LIST above). Every other endpoint does — the
+// reference's CreateMissions instantiates all of them into one
+// availableMissions (:4859-4860) and the panels scan it per location
+// (:2562): the planet menu stands in for the spaceport and landing panels,
+// the shipyard and outfitter panels scan their own endpoint (this wave's
+// offer surfaces — Game.runPanelOfferStep), and the mission panel's job-
+// board scan (MissionPanel.cpp:213-235) is unwired this wave (0 data
+// missions carry the location at this pin — measured). The invalid-start
+// guards (Intro [0 Fighter/Drone/Jackal], shipyard location) ride here now
+// — the shipyard panel's surface is what offers them (ShipyardPanel.cpp:73).
+// The 24 spaceport-default bounty/advisory missions in the job files (no
+// `job` keyword — location SPACEPORT) ride this surface since the registry
+// loads (coverage #8).
 //
 // Invalid missions never ride any surface: the reference's load path erases
 // them from the available lists (PlayerInfo.cpp:3966-3970 — "there is no
@@ -127,12 +149,29 @@ export function buildOfferList(pool: MissionPool, planet: string, player: Player
   const offerable: Mission[] = [];
   for (const mission of pool.missions) {
     if (mission.invalidReason !== null) continue;
-    if (mission.location !== 'spaceport' && mission.location !== 'landing') continue;
+    if (NEVER_RIDES_OFFER_LIST.has(mission.location)) continue;
     if (!mission.canOfferAt(planet, player)) continue;
     if (!mission.instantiateLocation(origin, context)) continue;
     offerable.push(mission);
   }
   return sortMissionOffers(offerable);
+}
+
+// The offer surfaces that scan the built list — the reference's
+// MissionToOffer(location) filters availableMissions by IsAtLocation
+// (PlayerInfo.cpp:2562; HandleBlockedMissions carries the same filter,
+// :2725). One location or a set of them; undefined scans the whole list.
+// The planet menu passes the pair (this build stands the one menu in for
+// the reference's spaceport and landing panels — PlanetPanel.cpp:186-198
+// offers LANDING from every non-spaceport tab, SpaceportPanel.cpp:78-82
+// SPACEPORT with a LANDING fallback); the panels pass their own endpoint.
+export type OfferSurface = MissionLocation | readonly MissionLocation[];
+
+// The planet menu's surface — the spaceport and landing endpoints.
+export const PLANET_MENU_SURFACE: readonly MissionLocation[] = ['spaceport', 'landing'];
+
+function surfaceLocations(surface: OfferSurface): readonly MissionLocation[] {
+  return typeof surface === 'string' ? [surface] : surface;
 }
 
 // Pick the mission to offer from a built list — the reference's MissionToOffer
@@ -153,7 +192,15 @@ export function buildOfferList(pool: MissionPool, planet: string, player: Player
 // this model keeps exactly that. A mission consumed during the visit (accepted,
 // declined, deferred or silently auto-accepted) is lifted from the list by the
 // caller (the reference's MissionCallback splices/pops it, :2803-2839).
-export function pickMissionOffer(available: Mission[], player: PlayerInfo): MissionOfferPick | null {
+//
+// `surface` scopes the scan to the endpoints the offering surface routes
+// (MissionToOffer's IsAtLocation filter, :2562) — the blocked scan carries
+// it too (HandleBlockedMissions, :2725).
+export function pickMissionOffer(
+  available: Mission[],
+  player: PlayerInfo,
+  surface?: OfferSurface,
+): MissionOfferPick | null {
   // The reference's MissionToOffer first gate (PlayerInfo.cpp:2556-2557): a
   // pilot without a ship is offered nothing — and HandleBlockedMissions
   // carries the same gate (:2720-2721), so the blocked pick is silent too.
@@ -162,11 +209,78 @@ export function pickMissionOffer(available: Mission[], player: PlayerInfo): Miss
   // the planet panel's step once the pilot owns a ship (PlanetPanel.cpp:
   // 186-198).
   if (player.ships.length === 0) return null;
-  for (const mission of available) {
+  const eligible = surface === undefined
+    ? available
+    : available.filter(m => surfaceLocations(surface).includes(m.location));
+  for (const mission of eligible) {
     if (mission.canAccept(player)) return { mission, blocked: false };
   }
-  for (const mission of available) {
+  for (const mission of eligible) {
     if (!mission.canAccept(player)) return { mission, blocked: true };
+  }
+  return null;
+}
+
+// The reference's CreateEnteringMissions / CreateTransitionMissions
+// (PlayerInfo.cpp:2604-2648) — the in-flight offer lists. Built at system
+// entry: the transition list when the new system is set up (Engine.cpp:
+// 488-489) and the entering list on the flagship's JUMP event (MainPanel.
+// cpp:697-700) — this build's single warp-arrival hook (Game's onWarp)
+// stands in for both triggers. Every mission at the location whose CanOffer
+// passes is instantiated into the list (:2610-2621, :2634-2645); a failed
+// instantiation is dropped (:2614-2615, :2638-2639 — this build's
+// instantiateLocation false, and the reference's destination rule for the
+// in-flight reading: a mission with no destination fails the instantiation
+// when the player stands on no planet — Mission.cpp:1570-1577, measured:
+// 2 of the 61 in-flight data missions carry none, Ka'het Patir Mystery
+// 37B/38B); the list is sorted (SortMissions over the whole list —
+// :2618-2623, :2640-2647, the same tail sortMissionOffers derives).
+//
+// CanOffer's in-flight gate reads the player's system (Mission.cpp:1009-
+// 1013 — canOfferAt dispatches on the location). The `planet` argument is
+// unused for these endpoints; '' marks that reading.
+export function buildInFlightOfferList(
+  pool: MissionPool,
+  system: string,
+  player: PlayerInfo,
+  location: 'entering' | 'transition',
+): Mission[] {
+  const origin = system || null;
+  const context = player.locationContext ?? null;
+  const offerable: Mission[] = [];
+  for (const mission of pool.missions) {
+    if (mission.invalidReason !== null) continue;
+    if (mission.location !== location) continue;
+    if (!mission.canOfferAt('', player)) continue;
+    if (!mission.instantiateLocation(origin, context)) continue;
+    // The reference's in-flight destination rule (Mission.cpp:1570-1577):
+    // Instantiate runs in flight (no planet to fall back to), so a mission
+    // left without a destination fails the instantiation and never rides
+    // the list (:2614-2615, :2638-2639). A mission whose explicit
+    // destination is not a valid planet fails the same way — this build's
+    // landability table is an async fetch, so that half of the rule rides
+    // the offer step's destination fallback instead (documented reduction,
+    // Game.runInFlightOfferStep).
+    if (!mission.destination) continue;
+    offerable.push(mission);
+  }
+  return sortMissionOffers(offerable);
+}
+
+// The reference's EnteringMission / TransitionMission (PlayerInfo.cpp:
+// 2652-2684): the first entry with space for the flagship — HasSpace ONLY;
+// the in-flight path never checks CanAccept/toAccept (the offer pops, the
+// conversation's endpoints decide; the reference's HasSpace(player) reading
+// at :1074-1081 is fleet-level like this build's hasSpace — the flagship's
+// exact hold at :1086-1089 differs only in the landed fleet pooling this
+// build does not model). Null without a flagship (:2654, :2672 — and the
+// MainPanel loop's own gate, MainPanel.cpp:110). The reference splices the
+// pick to the list's front so its callback finds it (:2662, :2680); this
+// build's caller lifts the pick from the held list instead.
+export function pickInFlightOffer(list: Mission[], player: PlayerInfo): Mission | null {
+  if (!player.flagship()) return null;
+  for (const mission of list) {
+    if (player.hasSpace(mission)) return mission;
   }
   return null;
 }
