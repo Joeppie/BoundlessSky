@@ -142,6 +142,22 @@ PlayerInfo.cpp:1379-1416), and SaveLoad persistence for both stores. The
 parse side already carries everything needed; the dropped non-numeric refs
 are display-only.
 
+**Closed 2026-12-06.** `src/game/CargoHold.ts` (outfits map, OutfitsSize/
+Used, add/remove/get/transfer, serialize), planetaryStorage + buy-back stock
+with the takeoff clear (hooked into the single takeoff path), the
+uninstall/install/sell-from-storage move flows + quantity steppers
+(OutfitterScreen), Sell Hull with outfit storage (ShipyardScreen), save/load
+for both stores. 29 new tests (CargoHold.test.ts, Storage.test.ts); 474 total
+green. Deviations the reduction forced: hold entries carry `boughtDay` per
+item (the reference keeps days in a persistent Depreciation record); stock
+keeps one record day per unit with no negative state; no chassis-depreciation
+record on ship sale (no buy-back flow for hulls); no fleet cargo — ships
+carry no hold contents beyond mission reservations, so the takeoff
+distribution/overflow (PlayerInfo.cpp:2020-2090) has no counterpart and
+`Ship::Mass()`'s cargo.Used() term is empty (installed outfit mass flows
+through the aggregated `mass` attribute); quantities pick with option
+buttons, not held modifier keys.
+
 ### #3 NPC objectives — measured 2026-12-06
 
 **Reference (v0.11.4).** `npc` is a mission-level key parsed into
@@ -796,6 +812,23 @@ flyTo/stopCommand/turnToward/isReadyToJump; no data or architecture change,
 impact (≤ 0.8° facing and ≤ 0.3% speed over a 5-second sustained turn),
 closing is optional polish, not a correctness fix.
 
+**Closed 2026-12-06.** FlightSim now represents facing as the reference's
+int32 angle steps: llround'd turn deltas (halves away from zero, unlike JS
+Math.round), a 65536-entry unit table matching InitUnitCache's exact formula,
+sqrt-of-squares lengths (Point::Length), FORWARD−BACK cancellation
+(Ship.cpp:5573), isReadyToJump's exact integer comparison (Ship.cpp:
+3130-3137); every facing reader converts at the degree boundary. The A/B was
+re-run: **zero mismatches, bit-identical Δv/Δpos across all 12 ship×phase
+combinations** — the measured divergence is gone. 7 quantization tests added;
+one pre-existing expectation adjusted (turnRate now reads in steps: 523 =
+llround(2.875 × 65536/360)). Three pre-existing deviations surfaced during
+the port and deliberately left (outside this gap's measurement):
+prepareForHyperspace aims at the jump direction rather than the reference's
+ring point (AI.cpp:2762 — already AUDIT #10); stoppingPoint uses the
+accelMult-scaled reverse acceleration where the reference uses bare
+reverseThrust/InertialMass (AI.cpp:3723); turnToward returns 0 for a zero
+vector where the reference's sign algebra yields −1.
+
 ## Run protocol
 
 One subagent per entry, at most two in flight, spawned as slots free.
@@ -805,8 +838,11 @@ semantics with citations, our state with citations, the numbers, and an
 S/M/L effort to close. The *Measured* column above is filled from those
 reports; this file is committed only when the owner says so.
 
-**Run status: complete, 2026-12-06** — all ten entries measured, reports
-below the table. Two LIMITS.md claims were corrected en route: #9's
+**Run status: measurement complete, 2026-12-06** — all ten entries measured,
+reports below the table. **Closure run started 2026-12-06** (owner: "all of
+em, 2 at a time if they don't clash or 1 by 1"): #10 and #2 closed (see their
+reports); the queue serializes by file conflict — #5 timers → #7 phrases →
+#3 NPC → #4 waypoints → #6 job mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions

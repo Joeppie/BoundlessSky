@@ -232,9 +232,17 @@ orbital positions, animated asteroids.
   buy & install an outfit (the reference's affordability and install checks, with its
   messages verbatim) and sell one back at a depreciated refund. Installed outfits are
   listed, and the owned ship's outfit list drives flight physics and jump readiness.
-- **No cargo or planetary storage** — an outfit leaves a ship only by being sold; there
-  is no "Sell Hull" / Uninstall-to-storage move, no quantity steppers, and planets do
-  not reprice stock over time (stock sells at full price).
+- **Planetary storage exists; fleet cargo does not** — outfits uninstall to a
+  per-planet storage, reinstall, buy back (the buy-back stock clears on takeoff,
+  depreciated per unit), and hulls sell with their outfits stored (CargoHold,
+  PlayerInfo planetaryStorage + stock, OutfitterScreen move flows — CargoHold.cpp:
+  84-91/217-230, PlayerInfo.cpp:1651-1656/1895/3612-3637, OutfitterPanel.cpp:
+  723-980). What is still absent: ships carry no hold contents beyond mission
+  reservations, so the takeoff cargo distribution/overflow (PlayerInfo.cpp:
+  2020-2090) has no counterpart and `Ship::Mass()`'s cargo.Used() term
+  (Ship.cpp:3726-3730) is empty — installed outfit mass flows through the
+  aggregated `mass` attribute instead; no negative stock state; quantities pick
+  with option buttons, not held modifier keys.
 - **Licenses gate purchases** — buying a license records it (the reference's
   `license: <root>` condition), and the purchase gating below reads it: a ship or
   outfit whose licenses cannot be obtained here is refused, with the reference's
