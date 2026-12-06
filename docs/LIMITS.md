@@ -52,14 +52,31 @@ orbital positions, animated asteroids.
   AI.cpp's autopilot): W/Up thrust, S/Down reverse, A/D turn; **Shift+S** is
   the STOP command (the reference's shift+BACK) — the reference's Stop order
   runs until the ship is stopped (turn around + thrust, or reverse if that is
-  faster), with the Full-Stop fudge; **clicking a planet targets it** (the
-  reference's orbit-view click sets the flagship's target stellar); clicking
-  the targeted planet again, or **L**, issues the LAND command — the landing
-  autopilot (`MoveToPlanet`: radius = planet radius, slow 1.0) and the
-  landing engages the moment `CanLand()` is true (speed < 1.0 units/step
-  within the planet's sprite radius). **Any manual thrust/turn key cancels
-  the autopilot** (the reference's `ShouldCancelAutopilot`) — the target
-  stays. Not modeled: AUTOSTEER (auto-turn toward the target) and the
+  faster), with the Full-Stop fudge. The held **S/Down reverse key runs the
+  same AI::Stop orientation logic while the ship moves** (AI.cpp:2678-2740 —
+  the forward vs reverse-thruster timing comparison takes the faster; a ship
+  already facing retrograde stops with its forward engine), then latches to
+  plain reverse thrust at rest (the owner's request, 2026-12-06); without
+  the latch a held key oscillates around zero. **Clicking a planet targets
+  it** (the reference's orbit-view click sets the flagship's target stellar);
+  clicking the targeted planet again, **double-clicking** a planet, or
+  **L**, issues the LAND command — the landing autopilot (`MoveToPlanet`:
+  radius = planet radius, slow 1.0) and the landing engages the moment
+  `CanLand()` is true (speed < 1.0 units/step within the planet's sprite
+  radius). The descent carries CanLand's full gate over the departure
+  planet, plus a **takeoff grace**: no landing on the planet you left until
+  you have flown clear of its radius — this build's stand-in for the
+  reference's zoom-window CannotAct gate (Ship.cpp:1758-1761/:2968-2975),
+  per the owner's takeoff report (a click-again right after takeoff used to
+  land instantly). **Pointer scheme** (owner's report): a brief press is a
+  tap (a click, never steering judder — 220 ms / 8 px threshold); holding
+  off a planet, ship or asteroid turns toward the pointer only (desktop
+  mouse and one touch finger — thrust stays W/Up or the two-finger gesture,
+  the owner's); asteroids are excluded from steering and clickable (a
+  selection marker — this build has no player-side mining surface to feed,
+  unlike the reference's NEAREST_ASTEROID). **Any manual thrust/turn key
+  cancels the autopilot** (the reference's `ShouldCancelAutopilot`) — the
+  target stays. Not modeled: AUTOSTEER (auto-turn toward the target) and the
   map-panel travel-destination flow (the reference sets travel destinations
   from the star map; here the orbit-view click sets the target directly).
 - **Landing animation** — the reference eases the ship toward the planet
@@ -568,8 +585,23 @@ The same honesty rules are in the code, next to the code:
   stand-in carrying the consuming launcher's reference firing attributes, and a
   real launcher skips the stand-in. Storage containers (Meteor Missile Box)
   never fire.
-- **Turrets fire along the facing.** The reference swivels turrets onto the
-  target (AI.cpp:909 AimTurrets); ours fire forward like fixed guns.
+- **Turrets swivel onto the target** (closed 2026-12-06): turret-ness = the
+  outfit's "turret mounts" ≠ 0 (Ship.cpp:1117-1131), the mount swivels at
+  the weapon's "turret turn" rate toward the intercept point (AI.cpp
+  AimTurrets — one step of lead, then RendezvousTime, :3938-4035/:4379-4407),
+  clamped to its arc (out-of-arc targets aim at the nearer edge,
+  AI.cpp:4010-4022), and fires along the aim, not the facing
+  (Hardpoint.cpp:296-300); no target swings back to the idle angle.
+  Reductions (Weapons.ts header): ship-file hardpoint arcs are not parsed
+  (no served weapon carries an "arc", so every served turret is
+  omnidirectional), the opportunistic sweep (AI.cpp:3905-3925) is not
+  ported, and one aim target per ship — no player-side mining-target arm.
+- **Thruster flames are generic** (closed 2026-12-06, reduced): stern flame
+  on forward thrust, bow flame on reverse, side puffs on turn, scaled by
+  the reference's ThrustHeldFrames/FlareCurve math (Ship.cpp:99/:5882-5886,
+  :159-163) — but at generic per-kind positions, because our hull sprites
+  carry no engine points (the ship files' `engine`/`leak` lines are not
+  parsed; DrawFlareSprites draws at per-ship engine points).
 - **Traffic fights with a labeled port of the reference's attack AI.** Hostile
   traffic (src/game/TrafficCombat.ts) gathers enemies within 1.5× its weapons'
   range (AI.cpp:4204-4210), steers by AI::MoveToAttack (AI.cpp:3014-3044), and

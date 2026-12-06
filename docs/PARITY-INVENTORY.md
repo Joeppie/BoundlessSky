@@ -1173,7 +1173,12 @@ deceleration on the reverse key per AI::Stop with the reverse thrusters
 preferred when faster; mouse-hold turn-only + tap-vs-hold + two-finger
 thrust + asteroid clicks + double-click-to-land; thruster flames per
 DrawFlareSprites; turret swivel per AI.cpp AimTurrets) is inserted before
-wave 3. Wave 3: NPC fleets/on-trigger ‖ in-flight + panel offer surfaces.
+wave 3. The package CLOSED 2026-12-06 — all five defects fixed against the
+reference plus the turret swivel in full (the aim/fire core landed with no
+partial; the reductions are the unparsed ship-file hardpoint arcs — none
+served — no opportunistic sweep, one aim target per ship), 14 tests,
+the flight + mobile e2e specs re-pointed to the new gestures. Wave 3:
+NPC fleets/on-trigger ‖ in-flight + panel offer surfaces.
 Wave 4: personality catalog ‖ live-outfit recompute + reputation wiring.
 Blocked by absent mechanics,
 documented not faked: `event:` writes (campaign events, Milestone 4),
