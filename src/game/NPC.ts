@@ -41,7 +41,9 @@
 //   - The dialog/conversation Instantiate expansion (NPC.cpp:710-712) is
 //     skipped — the held text renders as-is.
 //   - `uuid` (save-file identity) and `cargo settings` are not modeled;
-//     they warn at parse.
+//     they warn at parse. The runtime state the save carries (the spawn
+//     latches, the ships' event bits and destroys) has its own boundary —
+//     serializeState/applyState below (NpcState).
 //   - Given names are taken as the data states them; the reference expands
 //     phrases and substitutions over them (ShipFactory.h:87-89) — no intro
 //     given name carries a phrase or a substitution.
@@ -130,6 +132,57 @@ export interface NpcDoResult {
   handled: boolean;
   failedNow: boolean;
   succeededNow: boolean;
+}
+
+// The serialized runtime state of one NPC ship — the scar NPC::Save persists
+// per ship (NPC.cpp:322-335: the ship node plus its "actions" child carrying
+// the shipEvents bits). The hull is data (the re-parse restores it); what the
+// re-parse cannot restore is what happened to the ship in play.
+export interface NpcShipState {
+  // The recorded event bits — PRESENT when an event has been recorded at all
+  // (the reference's shipEvents map entry, keyed by ship pointer). The
+  // reference's Save writes the entry only when non-zero (NPC.cpp:325-326),
+  // so a zero-bit entry (an ASSIST clearing the only DISABLE bit,
+  // NPC.cpp:474-475) reads as "no entry" at its load; the gates read the
+  // same either way (the hasEvents distinction, NpcShip.events above).
+  events?: number;
+  // True once the ship is destroyed (the reference's Ship::IsDestroyed — the
+  // hull drops below zero, Ship.cpp:3222-3225, and the ship node saves the
+  // hull, Ship.cpp:1359).
+  destroyed?: boolean;
+  // The system the ship is in (the reference's Ship::Save "system" key,
+  // Ship.cpp:1501-1508 — omitted when the ship has none).
+  system?: string;
+}
+
+// The serialized runtime state of one NPC block — the latches and the ships'
+// scars. The parse-derived fields (objectives, government, personality, the
+// hulls, the toSpawn/toDespawn conditions, dialog, npcActions) the re-parse
+// restores stay out; NPC::Save writes them because its load reads the save
+// node instead of the data.
+export interface NpcState {
+  // Written only when it differs from the parse default (toSpawn.isEmpty()).
+  // The reference omits toSpawn once the NPC has spawned (NPC.cpp:287-298 —
+  // "so that if a player quits the game and returns, NPCs that were spawned
+  // do not then become despawned") and its Load derives the latch from the
+  // empty condition (NPC.cpp:248-250): a spawned NPC stays spawned because
+  // the condition it would re-test is gone. This build re-parses toSpawn
+  // from data, so the derived latch rides instead — the updateSpawning
+  // guard then skips the re-test exactly like the reference's.
+  // (checkedSpawnConditions stays out too, like the reference's load: the
+  // flag reads false after a reload until the next UpdateSpawning —
+  // NPC.h:157-159.)
+  passedSpawnConditions?: boolean;
+  // Written only when true. The reference never serializes a despawned NPC
+  // at all (NPC.cpp:270-272 — passedDespawnConditions returns before the
+  // node), so its load always reads false (NPC.cpp:251-252). This build's
+  // npc list is fixed by the data, so the latched record stands in for the
+  // omission — the gates read the same (a despawned NPC is not failed,
+  // NPC.cpp:603-604, and ignores its objectives, :527-529).
+  passedDespawnConditions?: boolean;
+  // One entry per ship, in the block's ship order (the reference's ship
+  // nodes are the ships in order; the "actions" child rides each).
+  ships?: NpcShipState[];
 }
 
 const NO_RESULT: NpcDoResult = { handled: false, failedNow: false, succeededNow: false };
@@ -378,6 +431,49 @@ export class NPC {
     if (this.ships.length === 0) return;
     subs.set('<npc>', this.ships[0].givenName || this.ships[0].model);
     subs.set('<npc model>', this.ships[0].model);
+  }
+
+  // The runtime state the save carries (NpcState — the latches NPC::Save
+  // derives at load and the ships' scars it writes, NPC.cpp:268-338). The
+  // parse-derived fields stay out: the load re-parses this block from data.
+  serializeState(): NpcState {
+    const state: NpcState = {};
+    if (this.passedSpawnConditions !== this.toSpawn.isEmpty())
+      state.passedSpawnConditions = this.passedSpawnConditions;
+    if (this.passedDespawnConditions) state.passedDespawnConditions = true;
+    state.ships = this.ships.map(ship => {
+      const entry: NpcShipState = {};
+      if (ship.hasEvents) entry.events = ship.events;
+      if (ship.destroyed) entry.destroyed = true;
+      if (ship.system !== null) entry.system = ship.system;
+      return entry;
+    });
+    return state;
+  }
+
+  // Re-attach a serialized state — the reference's NPC::Load side (the
+  // latches derive from the saved conditions, NPC.cpp:248-252; the shipEvents
+  // entry comes back with the ship node's "actions" child, :196-206).
+  // Alignment is by position: the reference keys ships by pointer and both
+  // its save and its data hold the blocks' ships in parse order; entries
+  // past the re-parsed count are ignored (a data change between save and
+  // load — the missionTimers pattern, SaveLoad.ts).
+  applyState(state: NpcState): void {
+    if (state.passedSpawnConditions !== undefined)
+      this.passedSpawnConditions = state.passedSpawnConditions;
+    if (state.passedDespawnConditions !== undefined)
+      this.passedDespawnConditions = state.passedDespawnConditions;
+    const ships = state.ships ?? [];
+    for (let i = 0; i < Math.min(ships.length, this.ships.length); i += 1) {
+      const saved = ships[i];
+      const ship = this.ships[i];
+      if (saved.events !== undefined) {
+        ship.hasEvents = true;
+        ship.events = saved.events;
+      }
+      if (saved.destroyed) ship.destroyed = true;
+      if (saved.system !== undefined) ship.system = saved.system;
+    }
   }
 }
 

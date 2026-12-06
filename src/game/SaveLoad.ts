@@ -10,9 +10,13 @@
 // versioned JSON blob under one localStorage key — no file I/O, one slot
 // (`boundless-sky:save`).
 //
-// What the blob does NOT carry (nothing to carry yet — Milestone 3+): the
-// event machinery and reputations. The hold's commodities, the fleet's
-// spare-outfit hold and the cost basis DO persist (the reference's
+// What the blob does NOT carry: the reputations (nothing reads them yet —
+// Milestone 3+). The accepted missions' runtime state DOES ride along — the
+// waypoint/stopover/mark progress, the performed on-enter/on-land markers
+// (missionProgress) and the NPCs' spawn latches and ship scars
+// (missionNpcs) — the reference's Mission::Save + NPC::Save substance
+// (Mission.cpp:561-597, NPC.cpp:268-338). The hold's commodities, the
+// fleet's spare-outfit hold and the cost basis DO persist (the reference's
 // CargoHold::Save + "basis" block, CargoHold.cpp:99-150, PlayerInfo.cpp:
 // 5163-5176), and so does the universe economy's supply state and the
 // deferred purchases (the reference's GameData save blocks, GameData.cpp:
@@ -25,7 +29,8 @@
 // reference's Load reads its nodes against GameData (ships by name, missions
 // by name, the start by identifier). Resolution is the caller's job (the
 // src/app/Game.ts loadGame); this module owns the blob shape, the storage
-// access and the apply step.
+// access and the apply step — including the mission runtime re-attach
+// (applyMissionState).
 
 import type { PlayerInfo, OwnedShip } from './PlayerInfo.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
@@ -39,6 +44,8 @@ import { parseShip } from './Ship.ts';
 import type { CargoHoldManifest } from './CargoHold.ts';
 import { CargoHold } from './CargoHold.ts';
 import type { EconomySnapshot } from './Economy.ts';
+import type { Mission, MissionProgress } from './Mission.ts';
+import type { NpcState } from './NPC.ts';
 import { parseData } from '../data/DataParser.ts';
 import { fetchText } from '../data/fetchText.ts';
 
@@ -99,12 +106,11 @@ export interface SaveBlob {
   logbook: string[][];
   specialLogs: [string, [string, string[]][]][];
   // The accepted missions, by name — re-parsed against the restored
-  // conditions at load. The reference's Mission::Save also persists the
-  // waypoint/stopover progress (waypoints, visited waypoints, stopovers,
-  // visited stopovers — Mission.cpp:559-571) and the mark sets; this blob
-  // carries none of them, so a restored mission re-parses fresh and its
-  // waypoints come back un-entered (flagged, not faked — the same
-  // reduction as #3's NPC event bits).
+  // conditions at load. The reference's Mission::Save writes the mission's
+  // runtime state inside the mission node (the waypoint/stopover progress,
+  // the mark sets, the npc nodes, Mission.cpp:561-577); this blob carries it
+  // in the two records below, keyed by the same name — the re-parsed
+  // mission re-attaches it (applyMissionState).
   missions: string[];
   // The resolved deadlines of the accepted missions (day/month/year of the
   // Date) — a relative deadline is resolved once, when the mission is offered
@@ -126,6 +132,26 @@ export interface SaveBlob {
   // completion only. Optional: a blob without it loads the missions' timers
   // fresh (as before this field).
   missionTimers?: Record<string, { elapsed: number; complete?: boolean }[]>;
+  // The accepted missions' progress — mission name → the sets Mission::Save
+  // writes inside the mission node: the waypoints and their visited forms,
+  // the stopovers and their visited forms, the mark sets (Mission.cpp:561-
+  // 574), plus the performed on-enter/on-land markers (the reference's tail
+  // block saves only the UNPERFORMED actions, :585-597 — this build re-
+  // parses every action from data, so the performed markers ride instead,
+  // Mission.MissionProgress). The tracked systems are not here: the
+  // reference recalculates them on load (PlayerInfo.cpp:542-550) rather than
+  // persisting them. A mission with nothing in any set and nothing fired
+  // writes no entry; a blob without the field loads the missions' sets
+  // fresh (as before this field). Optional, as above.
+  missionProgress?: Record<string, MissionProgress>;
+  // The accepted missions' NPC runtime state — mission name → one entry per
+  // npc block in the mission's order: the spawn/despawn latches (the
+  // reference derives them from the saved conditions, NPC.cpp:248-252, :287-
+  // 298) and each ship's event bits, destroy and system (NPC.cpp:318-335 —
+  // the "scars"; the hull itself is data, re-parsed). A mission without npc
+  // blocks writes no entry; a blob without the field loads the NPCs fresh
+  // (as before this field). Optional, as above.
+  missionNpcs?: Record<string, NpcState[]>;
   // The available job list — the reference's "available job" save nodes
   // (PlayerInfo.cpp:476-477 load, :5246-5247 save): the jobs on the board
   // when the game was saved, with the rolled cargo/passenger counts and the
@@ -331,6 +357,26 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
       }
       return Object.keys(timers).length ? timers : undefined;
     })(),
+    // The mission progress and the NPC runtime state — only the missions
+    // that carry any (the reference writes the sets and the npc nodes inside
+    // every mission node, Mission.cpp:561-577; an entry-less mission is one
+    // with nothing to write).
+    missionProgress: (() => {
+      const progress: Record<string, MissionProgress> = {};
+      for (const mission of player.acceptedMissions) {
+        const entry = mission.serializeProgress();
+        if (entry) progress[mission.name] = entry;
+      }
+      return Object.keys(progress).length ? progress : undefined;
+    })(),
+    missionNpcs: (() => {
+      const npcs: Record<string, NpcState[]> = {};
+      for (const mission of player.acceptedMissions) {
+        if (!mission.npcs.length) continue;
+        npcs[mission.name] = mission.npcs.map(npc => npc.serializeState());
+      }
+      return Object.keys(npcs).length ? npcs : undefined;
+    })(),
     // The available job list — the reference's "available job" nodes, one
     // per job (PlayerInfo.cpp:5246-5247), carrying the rolled counts and
     // the resolved deadline (Mission::Save writes them only when nonzero,
@@ -424,6 +470,10 @@ export function decodeSave(json: string): SaveBlob | null {
         || !Array.isArray(blob.economy.purchases))) return null;
     if (blob.missionTimers !== undefined
       && (blob.missionTimers === null || typeof blob.missionTimers !== 'object')) return null;
+    if (blob.missionProgress !== undefined
+      && (blob.missionProgress === null || typeof blob.missionProgress !== 'object')) return null;
+    if (blob.missionNpcs !== undefined
+      && (blob.missionNpcs === null || typeof blob.missionNpcs !== 'object')) return null;
     if (blob.availableJobs !== undefined && !Array.isArray(blob.availableJobs)) return null;
     return blob;
   } catch {
@@ -533,6 +583,35 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   // the derived conditions, like new().
   player.startData = resolved.start;
   player.registerDerivedConditions();
+}
+
+// Re-attach one restored mission's runtime state — the substance the
+// reference persists inside the mission node (Mission::Save, Mission.cpp:
+// 561-597) and its NPC nodes (NPC::Save, NPC.cpp:268-338), reduced to what
+// this build's re-parse model cannot restore from data. The caller runs it
+// after the mission's NPCs re-instantiate (the home systems and the
+// "<npc>" substitutions, Game.loadGame) and before the restored game's
+// first step or offer.
+//
+// The order inside is the reference's load order: the NPC state first — the
+// tracked-system recalculation at the end reads the ships' systems and
+// destroys — then the progress and the performed markers (independent of
+// the NPCs), then the recalculation itself. The reference recalculates the
+// tracked systems on load rather than persisting them (CacheMission-
+// Information, PlayerInfo.cpp:542-550 → RecalculateTrackedSystems,
+// Mission.cpp:848-866); the recalculation early-outs when the mission
+// carries no tracked NPC (Mission.recalculateTrackedSystems).
+export function applyMissionState(
+  mission: Mission,
+  progress?: MissionProgress,
+  npcStates?: NpcState[],
+): void {
+  if (npcStates) {
+    for (let i = 0; i < Math.min(npcStates.length, mission.npcs.length); i += 1)
+      mission.npcs[i].applyState(npcStates[i]);
+  }
+  if (progress) mission.applyProgress(progress);
+  mission.recalculateTrackedSystems();
 }
 
 // --- ship model resolution -----------------------------------------------------

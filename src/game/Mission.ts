@@ -80,6 +80,43 @@ export interface MissionPlayer {
   locationContext?: LocationContext | null;
 }
 
+// The serialized progress of an accepted mission — what Mission::Save writes
+// inside the mission node beyond the parse-derived data: the waypoint and
+// stopover sets with their visited forms (Mission.cpp:561-569), the mark sets
+// (:571-574) and the performed on-enter/on-land markers (:585-597). The
+// tracked systems are NOT here — the reference recalculates them on load
+// (CacheMissionInformation, PlayerInfo.cpp:542-550 → RecalculateTracked-
+// Systems, Mission.cpp:848-866) instead of persisting them.
+//
+// The performed-action markers are this build's reduction of the reference's
+// tail block: the reference saves only the UNPERFORMED on-enter/on-land
+// actions (a performed one is absent from the save, so the loaded mission
+// cannot fire it again — Mission.cpp:585-597), while this build re-parses
+// every action from data and rides the performed markers instead — the
+// re-attached enter/land gates skip them exactly like the reference's
+// absence (the missionTimers completion-marker pattern, SaveLoad.ts).
+export interface MissionProgress {
+  // The six sets, always written together when the entry exists (an empty
+  // set is state — "every waypoint entered" must not re-require them): the
+  // reference writes every entry of every set unconditionally (Mission.cpp:
+  // 561-574), and the loaded mission is the save itself.
+  waypoints: string[];
+  visitedWaypoints: string[];
+  stopovers: string[];
+  visitedStopovers: string[];
+  markedSystems: string[];
+  unmarkedSystems: string[];
+  // The performed actions: the named ones by their key (the system the
+  // `on enter` block names, the planet the `on land` block names — the
+  // onEnter/onLand map keys), the generic ones by their index in the
+  // re-parsed list (the reference's save holds them in list order,
+  // Mission.cpp:589-597).
+  didEnter: string[];
+  didEnterGeneric: number[];
+  didLand: string[];
+  didLandGeneric: number[];
+}
+
 export class Mission {
   // The mission's trueName (e.g. "Intro [0]") — also used as the condition
   // prefix for "offered"/"active"/"declined"/"done"/"failed" tracking.
@@ -822,9 +859,10 @@ export class Mission {
   // off. The reference calls it on load (PlayerInfo.cpp:548-550), at
   // accept (CacheMissionInformation, :2273-2275) and on a DESTROY/JUMP
   // event targeting one of the mission's NPCs (Mission.cpp:1479-1486) —
-  // this build calls it at accept and at those events; a restored mission
-  // re-parses fresh (the save carries no NPC runtime state — #3's
-  // reduction), so the load-time recalculation has nothing to read.
+  // this build calls it at accept, at those events, and at load: the
+  // tracked systems are recalculated, not persisted (SaveLoad.ts's
+  // applyMissionState runs it after the NPC state re-attaches, so the
+  // restored ships' systems and destroys are what it reads).
   //
   // A ship's system here is set at instantiate (homeSystem — NPC.cpp:674-
   // 693) and at flight-view spawn; the reference's tracked NPCs MOVE with
@@ -892,6 +930,70 @@ export class Mission {
       }
     }
     return this.didLand.size > before;
+  }
+
+  // The mission's progress (MissionProgress — the sets Mission::Save writes,
+  // Mission.cpp:561-574, plus the performed on-enter/on-land markers it
+  // leaves out, :585-597). Null when the mission carries none — every set
+  // empty and nothing fired — so the blob writes no entry for it.
+  serializeProgress(): MissionProgress | null {
+    if (this.waypoints.size === 0 && this.visitedWaypoints.size === 0
+      && this.stopovers.size === 0 && this.visitedStopovers.size === 0
+      && this.markedSystems.size === 0 && this.unmarkedSystems.size === 0
+      && this.didEnter.size === 0 && this.didLand.size === 0)
+      return null;
+    return {
+      waypoints: [...this.waypoints],
+      visitedWaypoints: [...this.visitedWaypoints],
+      stopovers: [...this.stopovers],
+      visitedStopovers: [...this.visitedStopovers],
+      markedSystems: [...this.markedSystems],
+      unmarkedSystems: [...this.unmarkedSystems],
+      didEnter: [...this.onEnter.keys()].filter(
+        system => this.didEnter.has(this.onEnter.get(system)!)),
+      didEnterGeneric: this.genericOnEnter
+        .map((action, i) => (this.didEnter.has(action) ? i : -1))
+        .filter(i => i >= 0),
+      didLand: [...this.onLand.keys()].filter(
+        planet => this.didLand.has(this.onLand.get(planet)!)),
+      didLandGeneric: this.genericOnLand
+        .map((action, i) => (this.didLand.has(action) ? i : -1))
+        .filter(i => i >= 0),
+    };
+  }
+
+  // Re-attach the progress — the reference's Mission::Load side: the
+  // `waypoint X visited` / `stopover P visited` forms land in the visited
+  // sets (Mission.cpp:320-335), the `mark` forms in the mark sets (:338-
+  // 343), and the performed markers re-attach to the re-parsed actions by
+  // key/index (entries past the re-parsed count are ignored — a data change
+  // between save and load, the missionTimers pattern). The sets REPLACE the
+  // re-parsed ones: the saved sets are the mission's state at save time, the
+  // way the reference's loaded mission is the save itself — a mission whose
+  // waypoints were all entered must not re-require them.
+  applyProgress(progress: MissionProgress): void {
+    this.waypoints = new Set(progress.waypoints);
+    this.visitedWaypoints = new Set(progress.visitedWaypoints);
+    this.stopovers = new Set(progress.stopovers);
+    this.visitedStopovers = new Set(progress.visitedStopovers);
+    this.markedSystems = new Set(progress.markedSystems);
+    this.unmarkedSystems = new Set(progress.unmarkedSystems);
+    for (const system of progress.didEnter) {
+      const action = this.onEnter.get(system);
+      if (action) this.didEnter.add(action);
+    }
+    for (const index of progress.didEnterGeneric) {
+      const action = this.genericOnEnter[index];
+      if (action) this.didEnter.add(action);
+    }
+    for (const planet of progress.didLand) {
+      const action = this.onLand.get(planet);
+      if (action) this.didLand.add(action);
+    }
+    for (const index of progress.didLandGeneric) {
+      const action = this.genericOnLand[index];
+      if (action) this.didLand.add(action);
+    }
   }
 
   // The reference's Instantiate text substitutions for the waypoint/

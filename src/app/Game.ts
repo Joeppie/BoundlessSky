@@ -57,7 +57,7 @@ import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, type OwnedShip } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
-  writeSave, readSave, applySaveBlob, loadShipModels,
+  writeSave, readSave, applySaveBlob, applyMissionState, loadShipModels,
   type SaveScene,
 } from '../game/SaveLoad';
 import type { StartConditions } from '../game/StartConditions';
@@ -1774,9 +1774,17 @@ export class Game {
       // "<npc>"/"<npc model>" substitutions are deterministic from the data
       // (the reference persists them through NPC::Save). The reference keys
       // the home on the accept-time origin system; this re-derives it from
-      // the loaded position — and the ships' runtime state (event bits,
-      // destroys) is not in this save schema (the header's note).
+      // the loaded position.
       mission.instantiateNPCs(this.player.systemName);
+      // The runtime state re-attaches to the re-parsed mission (the
+      // reference writes it inside the mission node, Mission::Save — the
+      // npc nodes and the waypoint/stopover/mark sets, Mission.cpp:561-
+      // 597): the spawn latches and the ships' scars first, then the
+      // progress and the performed on-enter/on-land markers, then the
+      // tracked-system recalculation (the reference recalculates rather than
+      // persists, PlayerInfo.cpp:542-550) — all before the restored game's
+      // first step or offer.
+      applyMissionState(mission, blob.missionProgress?.[name], blob.missionNpcs?.[name]);
       // The resolved deadline comes back with the mission (the reference
       // writes it into the save file, Mission::Save). An accepted mission is
       // not offered again — its ": offered" condition already says so.
