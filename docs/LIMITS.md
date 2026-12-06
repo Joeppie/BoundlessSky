@@ -199,12 +199,13 @@ orbital positions, animated asteroids.
   it had one jump in the tank, and landing refuels it; the reference tracks
   fuel per ship. A hull with no drive never picks a system target — it lands
   or hovers, as the reference's non-jump ships do.
-- **Ship phrase names load; formations and cargo do not.** Fleet variants'
-  `names`/`fighters` phrase keys are parsed and traffic ships spawn with
-  their given names (a measured subset of 18 phrase files — the 17
-  government name files cover all 50 fleet keys; the fallback is the hull
-  name, the reference's display fallback). The reference's formation flying
-  and cargo loads are absent.
+- **Ship phrase names load from the whole tree; formations and fleet cargo
+  loads do not.** Fleet variants' `names`/`fighters` phrase keys are parsed
+  and traffic ships spawn with their given names (the phrase registry is
+  whole-tree — 44 files, 868 entries, 642 names — the 17 government name
+  files cover all 50 fleet keys; the fallback is the hull name, the
+  reference's display fallback). The reference's formation flying and the
+  fleet definitions' `cargo` loads are absent.
 - **The mining hold is ours.** Miner hulls (those whose default outfits carry
   mining equipment) hold at a minable asteroid; the reference's harvesting
   AI (AI.cpp:3366-3420 DoHarvesting) is not ported — traffic miners produce
@@ -240,16 +241,22 @@ orbital positions, animated asteroids.
   buy & install an outfit (the reference's affordability and install checks, with its
   messages verbatim) and sell one back at a depreciated refund. Installed outfits are
   listed, and the owned ship's outfit list drives flight physics and jump readiness.
-- **Planetary storage exists; fleet cargo does not** — outfits uninstall to a
-  per-planet storage, reinstall, buy back (the buy-back stock clears on takeoff,
+- **Per-ship holds, planetary storage and buy-back stock all exist** —
+  ships carry CargoHold contents: mission cargo + passengers are placed per
+  ship at accept (the reference's AddMissionCargo order, CargoHold.cpp:
+  565-584), takeoff distributes the unplaced share across the departing
+  ships (PlayerInfo.cpp:2130-2155) and a mission that still does not fit
+  ABORTS with the reference's messages (:2001-2100 — nothing blocks
+  takeoff); `Ship::Mass()`'s cargo.Used() term (Ship.cpp:3726-3730) weighs
+  on the flight physics. Outfits uninstall to the SHIP'S HOLD first, then
+  planetary storage (the reference's 's' order, OutfitterPanel.cpp:864-875),
+  reinstall from either, buy back (the buy-back stock clears on takeoff,
   depreciated per unit), and hulls sell with their outfits stored (CargoHold,
-  PlayerInfo planetaryStorage + stock, OutfitterScreen move flows — CargoHold.cpp:
-  84-91/217-230, PlayerInfo.cpp:1651-1656/1895/3612-3637, OutfitterPanel.cpp:
-  723-980). What is still absent: ships carry no hold contents beyond mission
-  reservations, so the takeoff cargo distribution/overflow (PlayerInfo.cpp:
-  2020-2090) has no counterpart and `Ship::Mass()`'s cargo.Used() term
-  (Ship.cpp:3726-3730) is empty — installed outfit mass flows through the
-  aggregated `mass` attribute instead; no negative stock state; quantities pick
+  PlayerInfo planetaryStorage + stock + distributeCargoAtTakeOff,
+  OutfitterScreen move flows). What is still absent: commodities and spare
+  outfits stay fleet-level (the pool is never split onto the ships), so the
+  takeoff overflow's commodity-sell/outfit-store branches are inert; no
+  negative stock state (measured: no observable reader); quantities pick
   with option buttons, not held modifier keys.
 - **Licenses gate purchases** — buying a license records it (the reference's
   `license: <root>` condition), and the purchase gating below reads it: a ship or
@@ -485,21 +492,20 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   `data/_ui/*.txt`; the strings we show are verbatim copies at the pin (e.g. the route
   errors, the engage message). Nothing loads those files, so drift on a pin bump is
   invisible until a loader exists.
-- **The dialogue text pipeline expands phrases; Dictionary and personality
-  remain absent** — `Conversation.ts` parses the reference's node set and
-  conditions, and `Phrase.ts`/`PhraseData.ts` now load and expand the
-  phrase subset the surfaces reference (a measured 18 files: dialog
-  phrases.txt + the 17 government name files; `${name}` expansion with the
-  reference's bare-name fallback, weighted choices, the on-visit dialog
-  path). The Dictionary, the personality text pipeline and the global
-  `substitutions.txt` are still absent, and the phrase registry is a
-  subset — whole-tree phrase loading is future work (#8 covered missions and
-  conversations tree-wide, not phrases).
+- **The dialogue text pipeline expands whole-tree phrases; Dictionary and
+  personality remain absent** — `Conversation.ts` parses the reference's
+  node set and conditions, and `Phrase.ts`/`PhraseData.ts` load and expand
+  the whole tree's phrase registry (44 files carrying phrase nodes — 868
+  entries, 642 distinct names, zero dangling references; `${name}`
+  expansion with the reference's bare-name fallback, weighted choices, the
+  on-visit dialog path, redefinitions appending). The Dictionary, the
+  personality text pipeline and the global `substitutions.txt` are still
+  absent.
 - **Ship stats are base-ship stats** — `variants.txt` is never loaded; a ship the
   reference would show with a government variant shows base stats here. Ship
-  naming loads from the 17 government name files: a blank shipyard name draws
-  the `"civilian"` phrase (model name only if that phrase is missing or
-  empty), and traffic ships carry their fleet's given name.
+  naming draws from the whole-tree phrase registry: a blank shipyard name
+  draws the `"civilian"` phrase (model name only if that phrase is missing
+  or empty), and traffic ships carry their fleet's given name.
 - **The outfitter category order loads from `categories.txt`** (the pinned fallback list
   stands in only if the fetch fails); ship categories are read from the ships' own
   `attributes` blocks.

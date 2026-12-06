@@ -184,13 +184,15 @@ uninstall/install/sell-from-storage move flows + quantity steppers
 for both stores. 29 new tests (CargoHold.test.ts, Storage.test.ts); 474 total
 green. Deviations the reduction forced: hold entries carry `boughtDay` per
 item (the reference keeps days in a persistent Depreciation record); stock
-keeps one record day per unit with no negative state; no chassis-depreciation
-record on ship sale (no buy-back flow for hulls); no fleet cargo — ships
-carry no hold contents beyond mission reservations, so the takeoff
-distribution/overflow (PlayerInfo.cpp:2020-2090) has no counterpart and
-`Ship::Mass()`'s cargo.Used() term is empty (installed outfit mass flows
-through the aggregated `mass` attribute); quantities pick with option
-buttons, not held modifier keys.
+keeps one record day per unit with no negative state (re-measured 2026-12-06:
+no observable reader); no chassis-depreciation record on ship sale (re-measured
+2026-12-06: the reference's only reader is the shipyard's buy-back pricing —
+this build has no buy-back list — so it stays absent, documented, no dead
+code); quantities pick with option buttons, not held modifier keys. The
+fleet-cargo deviation CLOSED 2026-12-06 (the parity-completion run, wave 1):
+ships carry per-ship holds, the takeoff distribution/overflow has a
+counterpart, and `Ship::Mass()`'s cargo.Used() term weighs on the physics
+(see the audit section's run status).
 
 ### #3 NPC objectives — measured 2026-12-06
 
@@ -1136,13 +1138,33 @@ instantiation + on-trigger actions at scale (held/warn today; M); the
 personality catalog beyond intro scale (L, partially human-audit); in-flight
 offer locations (entering/transition parse into the default location; M);
 shipyard/outfitter offer surfaces (S-M); live-outfit recompute for ship
-attributes (S); fleet cargo takeoff distribution/overflow (M); data-driven
-hails (needs whole-tree phrase loading + selection; S-M); whole-tree phrase
-loading (the 18-file subset is measured and pinned; S); the WRITE sides of
+attributes (S); the WRITE sides of
 combat-rating/event:/language:/reputation: (reads work through plain
 entries — writes need disable events, campaign events, or the reputation
-model; mixed); harvested-record; bay propagation; the chassis-depreciation
-record; the negative stock state (XS-S each).
+model; mixed); harvested-record; bay propagation. The chassis-depreciation
+record and the negative stock state were RE-MEASURED 2026-12-06 and stay
+absent by decision (no observable reader in this build — documented in
+code, no dead code).
+
+**Parity-completion run (owner: "implement the unimplemented parity,
+please") — wave status, 2026-12-06:** wave 1 CLOSED — whole-tree phrase
+loading (44 files, 868 entries, 642 names — the audit's 657 was a raw-line
+artifact: 15 comment/weight variants; zero dangling references tree-wide;
+the subset pins retired) and data-driven hails (the government's four
+pools, Government.cpp:705-717; Ship::GetHail's ship layer; the H-key order
+HailPanel.cpp:56-140; CanSendHail gates; the canned responses verbatim;
+bribe/assistance/tribute/disabled-pools-in-combat documented absent) and
+fleet cargo (per-ship holds, accept placement, the takeoff distribution +
+abort messages PlayerInfo.cpp:2001-2100, the Ship::Mass() cargo term, the
+extended move flows, ship-hold save/load; commodities/spare outfits stay
+fleet-level — the overflow's sell/store branches inert, cited). Wave 2
+queued: traffic harvesting + harvest record + the traffic-combat disable
+state (which unlocks the combat-rating write). Wave 3: NPC fleets/on-
+trigger ‖ in-flight + panel offer surfaces. Wave 4: personality catalog ‖
+live-outfit recompute + reputation wiring. Blocked by absent mechanics,
+documented not faked: `event:` writes (campaign events, Milestone 4),
+boarding offers (no ship-boarding), bay propagation (no fighters/bays in
+the flight view).
 
 **Human-audit dynamic gameplay (no test can capture it beyond the
 mechanics):** escort-following and timid-AI feel; formation choreography
