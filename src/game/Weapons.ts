@@ -88,6 +88,15 @@ export interface WeaponSpec {
   // Anti-missile strength (Weapon.cpp:232-233) — recorded, never used: no
   // anti-missile fire exists in this milestone.
   missileStrength: number;
+  // Anti-missile rating (Weapon.cpp:234-235, clamped at 0) — one half of the
+  // "special" marker the peaceful mission-timer requirement excludes from
+  // the firing count (Hardpoint::IsSpecial, Hardpoint.cpp:188-193;
+  // MissionTimer.cpp:355-361 — see isSpecialWeapon). Recorded; no
+  // anti-missile fire exists in this milestone.
+  antiMissile: number;
+  // Tractor beam strength (Weapon.cpp:236-237, clamped at 0) — the other
+  // half of the special marker. Recorded, never used.
+  tractorBeam: number;
   // The projectile sprite name (e.g. "projectile/blaster") — the effects layer
   // keys its glow color off it.
   sprite: string;
@@ -172,6 +181,9 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     shieldDamage: num(weaponNode, 'shield damage'),
     hullDamage: num(weaponNode, 'hull damage'),
     missileStrength: num(weaponNode, 'missile strength'),
+    // The special-weapon markers (Weapon.cpp:234-237: max(0., value)).
+    antiMissile: Math.max(0, num(weaponNode, 'anti-missile')),
+    tractorBeam: Math.max(0, num(weaponNode, 'tractor beam')),
     sprite: str(weaponNode, 'sprite') ?? '',
     sound: str(weaponNode, 'sound') ?? '',
     ammo: str(weaponNode, 'ammo'),
@@ -179,6 +191,14 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     range: velocity * lifetime,
     isBeam: velocity >= 100 && lifetime <= 2,
   };
+}
+
+// Hardpoint::IsSpecial (Hardpoint.cpp:188-193): an anti-missile or tractor
+// beam weapon. The peaceful mission-timer requirement does not count them
+// against the player — they are defensive and automatic
+// (MissionTimer.cpp:355-361).
+export function isSpecialWeapon(spec: WeaponSpec): boolean {
+  return spec.antiMissile > 0 || spec.tractorBeam > 0;
 }
 
 // Parse one `outfit "<name>"` node into an OutfitWeaponInfo.

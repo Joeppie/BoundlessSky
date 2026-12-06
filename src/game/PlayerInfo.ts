@@ -11,7 +11,8 @@
 import { ConditionsStore } from './ConditionsStore.ts';
 import type { StartConditions } from './StartConditions.ts';
 import type { PilotProfile } from './PilotProfile.ts';
-import type { BookEntry } from './GameAction.ts';
+import type { BookEntry, GameAction } from './GameAction.ts';
+import type { TimerActivationContext } from './MissionTimer.ts';
 import { Account } from './Account.ts';
 import type { Date } from '../util/Date.ts';
 import type { Ship } from './Ship.ts';
@@ -707,6 +708,12 @@ export class PlayerInfo {
     this.conditions.add(`${mission.name}: offered`, 1);
     this.conditions.add(`${mission.name}: active`, 1);
     mission.resolveRelativeDeadline(this.date, jumps);
+    // Instantiate the mission's timers — the random wait-time variance
+    // rolls here (the reference's Mission::Instantiate, Mission.cpp:1713-
+    // 1715 → MissionTimer::Instantiate, MissionTimer.cpp:239-242; the
+    // reference rolls it at offer time — see Mission.instantiateTimers for
+    // this model's reduction).
+    mission.instantiateTimers();
     mission.onAccept.apply(
       (entry) => this.addLogEntry(entry),
       (cat, heading, entry) => this.addSpecialLog(cat, heading, entry),
@@ -860,6 +867,37 @@ export class PlayerInfo {
       if (mission.checkDeadlinePassed(this.date)) failed.push(mission);
     }
     return failed;
+  }
+
+  // Apply a game action the way the mission lifecycle actions are applied —
+  // the payment lands in the account, the logs in the logbook, the condition
+  // assignments in the store (GameAction.apply). Timer actions fire through
+  // this (MissionTimer.step / deactivate → the caller's applyGameAction);
+  // the reference's GameAction::Do clamps a negative payment the account
+  // cannot cover at zero rather than dropping the balance below it
+  // (GameAction.cpp:451-466).
+  applyGameAction(action: GameAction): void {
+    if (action.payment !== 0) {
+      const account = this.account.credits;
+      if (account + action.payment >= 0) this.account.credits = account + action.payment;
+      else if (account > 0) this.account.credits = 0;
+    }
+    action.apply(
+      (entry) => this.addLogEntry(entry),
+      (category, heading, entry) => this.addSpecialLog(category, heading, entry),
+      this.conditions,
+    );
+  }
+
+  // Step the accepted missions' timers one engine step — the reference's
+  // PlayerInfo::StepMissionTimers (PlayerInfo.cpp:4989-4993): the active
+  // missions only (the accepted list), called once per UI frame while the
+  // flight panel is active and the engine unpaused (MainPanel.cpp:129-130).
+  // The flight-state context the activation requirements read is built by
+  // the caller (FlightScreen.stepMissionTimers).
+  stepMissionTimers(ctx: TimerActivationContext): void {
+    for (const mission of this.acceptedMissions)
+      mission.stepTimers(ctx, this);
   }
 
   // --- cargo and passengers (the reference's CargoHold, reduced) -----------

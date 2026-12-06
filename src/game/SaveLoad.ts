@@ -90,6 +90,20 @@ export interface SaveBlob {
   // the mission (Mission::Save). Optional: a blob without it loads the
   // missions deadline-free (as before this field).
   missionDeadlines?: Record<string, { day: number; month: number; year: number }>;
+  // The accepted missions' mission timers, keyed by mission name — one entry
+  // per timer in the mission's parse order: the elapsed frames of a running
+  // or paused timer, plus a completion marker for one that already ran to
+  // timeup. The reference writes each INCOMPLETE timer inside the mission
+  // node and omits the completed ones entirely (Mission::Save →
+  // MissionTimer::Save, MissionTimer.cpp:162-218), so a loaded mission no
+  // longer carries them; this model re-parses missions from data at load, so
+  // completion rides along as a marker — the outcome is the same (a completed
+  // timer stops gating, Mission.cpp:1126-1129). The reference also round-
+  // trips the fired-trigger set (:201-213); no mission in the data tree uses
+  // `triggered actions` (measured 2026-12-06), so this blob carries elapsed/
+  // completion only. Optional: a blob without it loads the missions' timers
+  // fresh (as before this field).
+  missionTimers?: Record<string, { elapsed: number; complete?: boolean }[]>;
   // Planetary storage — the reference's "storage" block: one "planet" entry
   // per planet with a non-empty hold, each carrying a "cargo" manifest
   // (PlayerInfo.cpp:5135-5150 save, :420-429 load). Planet name → the hold's
@@ -246,6 +260,19 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene): SaveBlob 
       }
       return Object.keys(deadlines).length ? deadlines : undefined;
     })(),
+    // The mission timers — only the accepted missions that carry one (the
+    // reference writes the timer nodes inside the mission; completed timers
+    // are omitted there, see the SaveBlob note).
+    missionTimers: (() => {
+      const timers: Record<string, { elapsed: number; complete?: boolean }[]> = {};
+      for (const mission of player.acceptedMissions) {
+        if (!mission.timers.length) continue;
+        timers[mission.name] = mission.timers.map(t =>
+          t.complete ? { elapsed: t.elapsed, complete: true } : { elapsed: t.elapsed },
+        );
+      }
+      return Object.keys(timers).length ? timers : undefined;
+    })(),
     // The buy-back stock — only the names holding units (the reference's
     // Save writes a name only when its count is nonzero, PlayerInfo.cpp:
     // 5187-5194).
@@ -287,6 +314,8 @@ export function decodeSave(json: string): SaveBlob | null {
     // pattern).
     if (blob.storage !== undefined && !Array.isArray(blob.storage)) return null;
     if (blob.stock !== undefined && !Array.isArray(blob.stock)) return null;
+    if (blob.missionTimers !== undefined
+      && (blob.missionTimers === null || typeof blob.missionTimers !== 'object')) return null;
     return blob;
   } catch {
     return null;

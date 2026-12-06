@@ -1130,6 +1130,19 @@ export class Game {
       if (saved && !mission.deadline) {
         mission.deadline = new GameDate(saved.day, saved.month, saved.year);
       }
+      // The timers' elapsed frames and completion come back with the mission
+      // (the reference writes them inside the mission node, Mission::Save →
+      // MissionTimer::Save — see SaveLoad's missionTimers note for the
+      // completed-timer reduction). The entries align with the re-parsed
+      // mission's timer order; entries past the re-parsed count are ignored
+      // (a data change between save and load).
+      const savedTimers = blob.missionTimers?.[name];
+      if (savedTimers) {
+        for (let i = 0; i < Math.min(savedTimers.length, mission.timers.length); i += 1) {
+          mission.timers[i].elapsed = savedTimers[i].elapsed;
+          if (savedTimers[i].complete) mission.timers[i].complete = true;
+        }
+      }
     }
     // The cargo/passenger reservations are a pure function of the accepted
     // missions — rebuilt from the restored list (the reference persists

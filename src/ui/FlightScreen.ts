@@ -51,6 +51,7 @@ import {
   createWeaponMounts,
   loadWeaponInfos,
   regenerateShields,
+  isSpecialWeapon,
   type Combatant,
   type OutfitWeaponInfo,
   type WeaponEvent,
@@ -85,6 +86,7 @@ import { loadGovernments } from '../data/GovernmentData';
 import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
 import { Politics } from '../game/Politics';
 import type { ShipInfo } from '../game/ShipInfo';
+import type { TimerActivationContext } from '../game/MissionTimer';
 import {
   createFlightState,
   stepFlight,
@@ -317,6 +319,11 @@ export class FlightScreen {
   // The fire command held (the reference's Command::PRIMARY — Tab,
   // keys.txt:7 "Fire primary weapon" 9 = SDLK_TAB).
   private firingHeld = false;
+  // Whether a non-special weapon fired on the latest engine step — the
+  // peaceful mission-timer signal (the reference's Hardpoint::WasFiring
+  // filter over the flagship's hardpoints, MissionTimer.cpp:352-362). Set
+  // by stepWeapons from the step's fire events.
+  private nonSpecialWeaponFired = false;
   // The on-screen touch controls (phone), built only when they show.
   private touchControls: TouchControls | null = null;
   private weaponSystem: WeaponSystem | null = null;
@@ -1556,6 +1563,9 @@ export class FlightScreen {
   // moved first (stepFlight/stepTraffic above), then Ship::Fire, then the
   // projectile move, then the collision sweep (Engine::Advance).
   private stepWeapons(): void {
+    // The peaceful-timer signal describes THIS step; a step that does not
+    // fire (no weapons, handing over, game over) fires nothing.
+    this.nonSpecialWeaponFired = false;
     if (!this.weaponSystem || !this.physics || this.gameOver) return;
     // A ship in hyperspace or landing issues no fire commands and its
     // projectiles are not stepped (the view is handing over).
@@ -1629,6 +1639,13 @@ export class FlightScreen {
       },
       rand: Math.random,
     });
+    // The peaceful mission-timer signal: a non-special weapon fired this
+    // step (the reference's WasFiring filter over the flagship's hardpoints
+    // — MissionTimer.cpp:352-362; special weapons are anti-missile /
+    // tractor beam, Hardpoint.cpp:188-193).
+    this.nonSpecialWeaponFired = result.events.some(
+      e => e.kind === 'fire' && !isSpecialWeapon(e.spec),
+    );
     this.handleWeaponEvents(result.events);
 
     // Traffic return fire rides the same engine step (the reference's
@@ -1985,12 +2002,59 @@ export class FlightScreen {
     // The weapons step rides the same engine step (the reference fires, moves
     // projectiles and resolves collisions in Engine::Advance).
     this.stepWeapons();
+    // Mission timers step once per engine step, after the weapons — the
+    // reference's frame order (MainPanel::Step: engine.Step() then
+    // player.StepMissionTimers, MainPanel.cpp:127-130), so the peaceful
+    // requirement reads this step's firing.
+    this.stepMissionTimers(input);
     if (this.perfTiming) {
       const t2 = performance.now();
       this.perfSimMs += t1 - t0;
       this.perfWeaponMs += t2 - t1;
       this.perfSteps += 1;
     }
+  }
+
+  // One frame of mission timers — the reference's PlayerInfo::StepMissionTimers
+  // (PlayerInfo.cpp:4989-4993): once per UI frame while the flight panel is
+  // the active one and the engine unpaused (MainPanel.cpp:129-130 — isActive
+  // is "this is the top panel", :120), stepping the active (accepted)
+  // missions only. The reference's per-timer skips (MissionTimer.cpp:
+  // 283-292) map onto this view's states:
+  //   - no flagship (:286-288): the flight view always has one — guarded.
+  //   - Zoom() != 1 / IsHyperspacing (:289-292): the reference's ship zoom
+  //     reads the landing/takeoff phase (Ship::SetPlanet sets zoom = !planet,
+  //     Ship.cpp:1831-1835). In this build that phase is the landing
+  //     sequence, and advanceOneStep returns early through it and through
+  //     hyperspace — this hook only runs on the normal flight path (the
+  //     guard below is defensive). The camera zoom ladder (zoomIndex) is
+  //     NOT part of the reference's check: the reference's camera zoom is
+  //     engine-level (Engine.cpp:517-545) and never touches Ship::Zoom().
+  //   - the star map overlay stands in for "not the top panel": the loop
+  //     keeps flying the world while the map is open (the reference's
+  //     engine.Step(false) keeps running) but the timers do not step.
+  private stepMissionTimers(input: FlightInput): void {
+    if (this.mapOpen || this.hyperspace || this.landing) return;
+    if (!this.player.flagship()) return;
+    // The movement flags: the reference's isThrusting / isReversing /
+    // isSteering (Ship.cpp:5563, 5584-5585 — raised from this step's
+    // movement commands, cleared every step by StepFlags, Ship.cpp:
+    // 4781-4787, so they describe the current step). thrustCommand =
+    // FORWARD − BACK (Ship.cpp:5573); reversing counts only with the
+    // reverse-thrust capability the reference checks (:5585).
+    const thrustCommand = (input.thrust ? 1 : 0) - (input.reverse ? 1 : 0);
+    const reverseThrust = this.physics?.reverseThrust ?? 0;
+    const ctx: TimerActivationContext = {
+      systemName: this.system?.name ?? null,
+      thrusting: thrustCommand > 0,
+      steering: input.turn !== 0,
+      reversing: thrustCommand < 0 && reverseThrust > 0,
+      // Ship::Velocity().LengthSquared() (MissionTimer.cpp:348), after this
+      // step's movement — the reference steps the timers after Engine::Step.
+      velocitySquared: this.state.vx * this.state.vx + this.state.vy * this.state.vy,
+      nonSpecialWeaponFired: this.nonSpecialWeaponFired,
+    };
+    this.player.stepMissionTimers(ctx);
   }
 
   // --- the hyperspace sequence (DoHyperspaceLogic) --------------------------

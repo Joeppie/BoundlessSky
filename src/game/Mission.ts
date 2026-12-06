@@ -1,8 +1,9 @@
 // A mission — a port of the reference's Mission (endless-sky/source/Mission.h/.cpp)
 // limited to the lifecycle the intro quest line exercises: identity, the
-// offer/accept/complete/fail condition sets, the deadline, and the actions
-// each trigger runs (the on-offer conversation, the on-accept/on-complete
-// game actions).
+// offer/accept/complete/fail condition sets, the deadline, the mission timers
+// (MissionTimer.ts — a frame-based countdown the intro pool never carries),
+// and the actions each trigger runs (the on-offer conversation, the
+// on-accept/on-complete game actions).
 //
 // The lifecycle predicates here are the reference's, in miniature:
 //   - CanOffer  (Mission.cpp:999): source == the player's planet, toOffer,
@@ -28,6 +29,12 @@ import type { DataNode } from '../data/DataNode.ts';
 import type { ConditionsStore } from './ConditionsStore.ts';
 import { ConditionSet, parseConditionSet } from './ConditionSet.ts';
 import { GameAction } from './GameAction.ts';
+import {
+  MissionTimer,
+  parseMissionTimer,
+  type TimerActivationContext,
+  type TimerActionPlayer,
+} from './MissionTimer.ts';
 import { Date as GameDate } from '../util/Date.ts';
 
 // The player view the lifecycle predicates read — PlayerInfo satisfies it
@@ -110,6 +117,12 @@ export class Mission {
   onDecline: GameAction | null = null;
   onAbort: GameAction | null = null;
   onFail: GameAction | null = null;
+  // The mission's timers (`timer <frames> [randomFrames]`, Mission.cpp:
+  // 348-349 → MissionTimer) — frame-based state-gated countdowns, stepped
+  // once per flight step while the mission is active (Mission::StepTimers,
+  // Mission.cpp:1402-1406). Independent of the deadline below: the deadline
+  // is date-based, the timer is a frame countdown.
+  timers: MissionTimer[] = [];
   // The deadline: a fixed date (`deadline <day> <month> <year>`, resolved at
   // parse) or a relative one (`deadline [base] [multiplier]`, resolved when
   // the mission is instantiated — the reference resolves it at Instantiate
@@ -162,9 +175,10 @@ export class Mission {
 
   // Whether the mission is complete when landed on the given planet — the
   // reference's CanComplete (Mission.cpp:1093) + IsSatisfied (:1105-1149),
-  // minus waypoints/stopovers/NPCs/timers (none of which this model has):
-  // the destination, the to-complete conditions and the on-complete action's
-  // requirements (Intro [2.1 Interceptor]'s five tons of silicon).
+  // minus waypoints/stopovers/NPCs (none of which this model has): the
+  // destination, the to-complete conditions, the non-optional timers and the
+  // on-complete action's requirements (Intro [2.1 Interceptor]'s five tons
+  // of silicon).
   canCompleteAt(planet: string, player: MissionPlayer): boolean {
     if (this.failed) return false;
     if (this.destination && this.destination !== planet) return false;
@@ -254,13 +268,41 @@ export class Mission {
   }
 
   // Whether the mission's completion is satisfiable right now — the reference's
-  // IsSatisfied (Mission.cpp:1105-1149) minus the waypoints, stopovers, NPC
-  // objectives and timers this model does not have: the to-complete conditions
-  // and the on-complete action's requirements. The mission panel dims the
-  // entries this returns false for, and the star map colours their pointers
-  // (MapPanel.cpp:1713-1760: the active vs blocked mission colors).
+  // IsSatisfied (Mission.cpp:1105-1149) minus the waypoints, stopovers and NPC
+  // objectives this model does not have: the to-complete conditions, the
+  // non-optional timers (:1126-1129 — every non-optional timer must be
+  // complete; an optional timer gates nothing) and the on-complete action's
+  // requirements. The mission panel dims the entries this returns false for,
+  // and the star map colours their pointers (MapPanel.cpp:1713-1760: the
+  // active vs blocked mission colors).
   isSatisfiedNow(player: MissionPlayer): boolean {
+    // All non-optional timers must be complete (Mission.cpp:1126-1129).
+    for (const timer of this.timers)
+      if (timer.gatesCompletion() && !timer.complete) return false;
     return this.toComplete.test() && player.meetsRequirements(this.onComplete.required);
+  }
+
+  // Advance the mission's timers one engine step — the reference's
+  // Mission::StepTimers (Mission.cpp:1402-1406), called per active mission
+  // by PlayerInfo::StepMissionTimers (PlayerInfo.cpp:4989-4993) once per UI
+  // frame while the flight panel is active and the engine unpaused
+  // (MainPanel.cpp:129-130). The flight state the requirements read arrives
+  // as ctx (built by FlightScreen.stepMissionTimers); the player applies
+  // fired actions.
+  stepTimers(ctx: TimerActivationContext, player: TimerActionPlayer): void {
+    for (const timer of this.timers)
+      timer.step(ctx, player);
+  }
+
+  // Instantiate the mission's timers — the reference's Mission::Instantiate
+  // (Mission.cpp:1713-1715): each timer is replaced by its instantiated
+  // copy, which rolls the random wait-time variance (MissionTimer.cpp:
+  // 239-242). The reference instantiates at offer time (CreateMissions);
+  // this model has no template/instance split for missions — the pool
+  // object is the accepted mission — so the roll happens at accept
+  // (PlayerInfo.acceptMission), the moment the mission becomes the player's.
+  instantiateTimers(rand: () => number = Math.random): void {
+    this.timers = this.timers.map(timer => timer.instantiate(rand));
   }
 
   // Whether the mission may be offered right now at the player's planet —
@@ -282,7 +324,7 @@ function emptyConditionSet(conditions: ConditionsStore): ConditionSet {
 
 // Parse a `mission "<name>"` node. The keys covered are the ones the intro
 // missions file uses plus the grammar's core (Mission.cpp:146-421); the keys
-// this model does not carry (npc, waypoint, stopover, timer, clearance, ...)
+// this model does not carry (npc, waypoint, stopover, clearance, ...)
 // warn through onWarn — the audit's drift detector.
 export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn?: (message: string) => void): Mission {
   const mission = new Mission(conditions);
@@ -363,6 +405,11 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
         if (grand.getSize() >= 2) mission.substitutions.set(grand.token(0), grand.token(1));
         else if (grand.getSize() >= 1) onWarn?.(`mission "${mission.name}": substitution "${grand.token(0)}" has no replacement`);
       }
+    } else if (key === 'timer' && hasValue) {
+      // The mission timer (Mission.cpp:348-349) — the frame-based countdown
+      // with its activation requirements and trigger actions.
+      const timer = parseMissionTimer(child, conditions, onWarn);
+      if (timer) mission.timers.push(timer);
     } else if (key === 'on' && hasValue && child.token(1) === 'offer') {
       for (const grand of child.children) {
         if (grand.tokenOr(0) !== 'conversation') continue;
@@ -396,7 +443,7 @@ export function parseMission(node: DataNode, conditions: ConditionsStore, onWarn
       }
     } else {
       // Unrecognized keys warn instead of dropping silently — npc, waypoint,
-      // stopover, timer, clearance and the rest are Milestone 3+, and a pin
+      // stopover, clearance and the rest are Milestone 3+, and a pin
       // bump adding mission keys should show up here (the audit's drift
       // detector).
       const extra = child.getSize() >= 2 ? ` "${child.tokenOr(1)}"` : '';
