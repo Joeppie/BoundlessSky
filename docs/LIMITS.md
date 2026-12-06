@@ -322,7 +322,11 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   (boarding/assisting/entering/transition — the offer step routes
   spaceport/landing only, so the invalid-start guards at the shipyard never
   fire); the daily toast messages (a passed deadline is warned and surfaced at
-  the next landing, not toasted mid-flight); job-board missions; the mission
+  the next landing, not toasted mid-flight); job-board mission data (the
+  mechanics are modeled — the availableJobs lifecycle, per-visit rolls, the
+  payment formula, the Job Board UI — but the 748 job files are not loaded:
+  their LocationFilter gates and derived conditions are not faithful here,
+  docs/PARITY-INVENTORY.md #6 — the load rides on coverage #8); the mission
   panel's list-over-star-map integration (the list is its own screen; the map
   carries the destination pointers).
 - **One offer at a time, from the planet menu** — the reference offers from
@@ -354,7 +358,8 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   (waypoint, stopover, marked, tracked — interfaces.txt:99, closed
   2026-12-06), with the reference's per-system accounting (max 12 pointers
   per system, MapPanel.cpp:195, :97-101) and the blinking deadline-near
-  indicator (:216-230). The available-job pointers are absent (gap #6) and
+  indicator (:216-230). The available-job pointers are present (closed
+  2026-12-06, interfaces.txt:90,92 — they draw once jobs load);
   the special-mission color has no input path here (it needs a
   conversation-opened map, ConversationPanel.cpp:277 — documented). A small
   legend (bottom-left, shown only while markers are on the map) explains
@@ -367,14 +372,18 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   carries the destination as a text route line and what the mission carries
   (the reservation in the hold), while the star map itself draws the
   destination pointers (above). The reference's "Missions available here:"
-  jobs list has nothing to show (no job-board missions are modeled) and is
-  omitted; the planet-menu button is always shown (the reference gates its
-  "Job Board" button on the planet's job-board service, which is not modeled)
-  and is labeled "Missions" (the map panel's label for the same panel) on the
-  reference's job-board key, `j`. Abort is the reference's: `A` behind the
+  jobs list is implemented (MissionPanel.cpp:294-299): the planet-menu
+  "Job Board" button and its `j` key gate on the planet's job-board service
+  (PlanetPanel.cpp:317, :218-219 — planet `services` are parsed now), the
+  list shows available jobs with CanAccept dimming and deadline badges, and
+  the reference's lowercase `a` accepts an available job (MissionPanel.cpp:
+  335-338; the capacity shortfall rides the blocked/capacity text — the
+  reference's sell-cargo/fire-crew dialog has no counterpart in our hold
+  machinery). The list is empty until the job files load (coverage #8 — see
+  the absent bullet above); the mechanics are proven headless
+  (src/game/JobBoard.test.ts). Abort is the reference's: `A` behind the
   confirm dialog, `--active ++aborted ++failed`, the on-abort action with the
-  on-fail fallback (Mission.cpp:1284-1310). The reference's lowercase `a`
-  accepts an available job — with no job list it does nothing here.
+  on-fail fallback (Mission.cpp:1284-1310).
 - **Save/load** — accepted missions are stored by name and re-resolved from
   the pool; resolved deadlines are stored as day/month/year triples and come
   back with the mission. A mission the data no longer defines drops (its

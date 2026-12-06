@@ -644,6 +644,48 @@ SortAvailable, AcceptJob, save/load), the "Missions available here:" list +
 (jumps+1)×payload payment formula and passenger/cargo randomization, and the
 available/unavailable job map pointers.
 
+**Closed 2026-12-06 (mechanics; the file load defers to #8, measured).**
+`src/game/Random.ts` — randomInt mirrors Random::Int (Random.cpp:77-84);
+polya mirrors the negative_binomial_distribution the code constructs
+(Random.cpp:100-108 — the comment at :98-99 claims mean k/(1-p), which
+contradicts the distribution; verified with a g++ harness that the code's
+moments are k(1-p)/p, and mirrored the code). The `random`/`roll:` providers
+register per evaluation where the reference registers them
+(PlayerInfo.cpp:4742-4760) — the latent always-true bug closed; the intro
+pool uses neither name. Payment: the three parsed forms accumulate per
+GameAction.cpp:182-190; instantiatePayment is IDEMPOTENT from the parsed
+sums (pool objects re-instantiate per landing — cumulative mutation would
+compound), final = payment + (jumps+1) × payload × multiplier
+(GameAction.cpp:547), payload = cargoSize + 10 × passengers (Mission.cpp:
+1636); `<payment>` fill order and apparent payment pre-fill mirrored
+(:1670-71, :932-935). Passengers/cargo randomize via Polya/uniform recomputed
+from the parsed base every call (:213-219, :1608-1626). The availableJobs
+lifecycle: createJobs on every landing + at start behind the JobBoard gate
+(PlayerInfo.cpp:4839-4876), takeoff clear (:1891-1892), SortAvailable's four
+rungs with the separations (:2392-2512 — the SPEED/CONVENIENT comparators
+mirrored AS WRITTEN, their directions reading against their own comments;
+the pinned code is the spec), AcceptJob splice/reservation/re-sort (:2531-
+2547), KnowsName charting (:3128-3143), save/load of the rolled counts and
+resolved deadlines. Planet `services` parsed (bare spaceport → all five,
+Port.cpp:193-198; explicit lines → listed only, :79-100; uninhabited default
+→ missions alone, Planet.cpp:353-360) — also stops the `port`-key warning on
+the 20 custom-port planets. UI: the Job Board button + `j` gate on the
+service (PlanetPanel.cpp:317), "Missions available here:" with CanAccept
+dimming and deadline badges, `a` accept (MissionPanel.cpp:335-338); the map
+draws the available/unavailable job pointers (interfaces.txt:90,92) with the
+Reserve cap max(6, 12 − jobs). **Stretch deferred with the measurement**:
+700/748 job blocks carry a `source` LocationFilter form and 523/748 a
+`destination` one (a filter language Mission.ts does not parse — loading
+today would drop the gates), plus unregistered derived toOffer conditions
+(combat rating 192, month, day, event:, salary:, language:, landing access:,
+cargo/passenger space, credits, outfit:, hyperjumps, reputation:) and 8 offer
+actions with unmodeled require gates — so the lifecycle is wired over an
+empty registry seam (ensureJobRegistry, Game.ts, the measurement in its
+comment) and the canonical Coalition: Ringworld Workers 1 test asserts the
+real block's shapes AND the two deferral warnings (drift-detector visible).
+33 new tests (JobBoard.test.ts); intro pool warnings stand at 52; 635 total
+green.
+
 ### #9 Shipyard license blocking — measured 2026-12-06
 
 **Reference (v0.11.4).** A license is a name in PlayerInfo's set
@@ -939,9 +981,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3 and #4
-closed (see their reports); the queue serializes by file conflict — #6 job
-mechanics → #1 economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3, #4 and
+#6 closed (see their reports); the queue serializes by file conflict — #1
+economy → #8 coverage hub. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions
