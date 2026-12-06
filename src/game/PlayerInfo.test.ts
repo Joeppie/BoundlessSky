@@ -1177,7 +1177,8 @@ describe('The reputation: condition — read and write (PlayerInfo.cpp:4724-4739
   it('the mission trigger path — the real data writes (bunrodea / avgi)', () => {
     const { player, politics } = makePlayerWithPolitics();
     // "First Contact: Bunrodea (Hostile)" — the on-accept block sets the four
-    // Bunrodea reputations to 0 (bunrodea missions.txt:56-59; the seeds are 1).
+    // Bunrodea reputations to 0 (bunrodea missions.txt:56-59; the seeds are 1,
+    // except (Guard)'s −1).
     const bunrodeaRoot = parseData(readFileSync('endless-sky/data/bunrodea/bunrodea missions.txt', 'utf8'));
     const bunrodeaNode = bunrodeaRoot.children.find(
       n => n.tokenOr(0) === 'mission' && n.tokenOr(1) === 'First Contact: Bunrodea (Hostile)');

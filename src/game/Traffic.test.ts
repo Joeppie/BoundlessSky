@@ -11,7 +11,9 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 import { LoadedPhraseRegistry, parsePhraseFile } from '../data/PhraseData.ts';
-import { Ship } from './Ship.ts';
+import { Ship, parseShips } from './Ship.ts';
+import { parseOutfits, type Outfit } from './Outfit.ts';
+import type { InstalledOutfit } from './ShipInfo.ts';
 import {
   assembleTrafficShip,
   isCarriableHull,
@@ -261,5 +263,42 @@ describe('the stay gate (StayOrLinger, AI.cpp:373-377)', () => {
     stepTraffic([fleeing], ctx());
     expect(fleeing.linger).toBe(10);
     expect(fleeing.target?.name).toBe('Here');
+  });
+});
+
+// --- wave 4B follow-up: the jump capability (canJumpHull) reads the ship's
+// live attribute aggregate — the drive a default outfit carries counts
+// (the reference's JumpNavigation calibrates off the aggregate the
+// constructor builds from the model's default outfit list, Ship.cpp:1065-
+// 1074, :4163-4166). ---
+
+describe('the jump capability reads the live aggregate', () => {
+  it('a human ship whose drive comes only from its default outfits is jump-capable', () => {
+    // The Shuttle (human/ships.txt): the chassis block states no drive; its
+    // default outfit list carries the Hyperdrive outfit ("hyperdrive" 1,
+    // human/outfits.txt). Measured: 61 of 74 human ships state their drive
+    // only that way — the old chassis-only read was false for every one.
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle');
+    expect(shuttle).toBeDefined();
+    expect(shuttle!.attributes['hyperdrive']).toBeUndefined();
+    const outfitCatalog = new Map<string, Outfit>();
+    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+        if (!outfitCatalog.has(o.name)) outfitCatalog.set(o.name, o);
+    }
+    expect(outfitCatalog.get('Hyperdrive')?.attributes['hyperdrive']).toBe(1);
+    // The spawn paths resolve the model's default outfits the way
+    // instantiate does (Traffic.ts) — the factory's aggregate carries them.
+    const installed: InstalledOutfit[] = [];
+    for (const entry of shuttle!.outfits) {
+      const outfit = outfitCatalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
+    }
+    const ship = assembleTrafficShip(shuttle!, installed, 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    expect(ship.jumps).toBe(1);
+    // A hull with no drive anywhere reads 0 (the control).
+    const plain = assembleTrafficShip(hull('Plain', 'Transport'), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    expect(plain.jumps).toBe(0);
   });
 });

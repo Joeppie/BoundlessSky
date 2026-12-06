@@ -73,14 +73,13 @@ function shipModel(name: string) {
   return parseShip(node);
 }
 
-// A fresh default-start pilot. The date is ASSIGNED, never advanced:
-// PlayerInfo.new binds the scenario's own Date object (CoreStartData.
-// getDate returns it by reference) and advanceDate would move the scenario
-// date with it — the reference copies (PlayerInfo.cpp:271, `date =
-// start.GetDate()`), so "days since start" there counts real days. The
-// aliasing is reported, not fixed here (PlayerInfo.ts / StartConditions.ts
-// are outside this wave's file set); assigning a fresh Date keeps the
-// scenario date fixed and the reading faithful.
+// A fresh default-start pilot. The date is ASSIGNED, never advanced: the
+// reference copies the scenario's Date (PlayerInfo.cpp:271, `date =
+// start.GetDate()`) and this build copies the same way (PlayerInfo.new —
+// the old aliasing, where advanceDate moved the scenario's date with the
+// player's, is fixed). The test assigns a fixed Date anyway: the reading
+// wants an exact day, and an assigned Date keeps it exact without depending
+// on the scenario date's shape.
 function pilotAtDay(day: number): PlayerInfo {
   const player = new PlayerInfo();
   player.new(defaultScenario(), new PilotProfile());

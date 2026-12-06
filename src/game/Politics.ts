@@ -12,10 +12,17 @@
 //     holds a negative attitude toward the other (Politics::IsEnemy:100-102,
 //     the attitude matrix from governments.txt).
 //
-// Not modeled (docs/LIMITS.md): bribery and provocation (the two exceptions
-// IsEnemy consults before reputation), fines, and the offense machinery that
-// moves reputation during play — so reputation only ever holds its initial
-// values here.
+// Reputation does move during play: the mission actions' "reputation: "
+// writes land here through the player's condition provider (PlayerInfo.ts),
+// the cheats menu writes it directly (Cheats.ts), and the save round-trip
+// carries it (SaveLoad's "reputations" block — the reference's "reputation
+// with", PlayerInfo.cpp:5098-5104). One divergence stands: the reference
+// gates writes on the government's existence (an unknown name no-ops) —
+// Politics carries no existence accessor, so any name lands (measured
+// 2026-12-06: every reputation write in the data tree names a government
+// governments.txt defines). Still not modeled (docs/LIMITS.md): bribery and
+// provocation (the two exceptions IsEnemy consults before reputation),
+// fines, and the offense machinery that moves reputation during play.
 
 import type { GovernmentInfo } from '../data/GovernmentData';
 
@@ -43,6 +50,20 @@ export class Politics {
 
   setReputation(government: string, value: number): void {
     this.reputationWith.set(government, value);
+  }
+
+  // The reputations the save writes — every government but the player's,
+  // with its live reputation (PlayerInfo::Save's "reputation with" block,
+  // PlayerInfo.cpp:5098-5104: write each government's Reputation() except
+  // the player's). The load writes them back (SaveLoad's "reputations"
+  // block; the reference reads them into reputationChanges and ApplyChanges
+  // writes them to the governments, :385-392, :3817-3819 — Government::
+  // SetReputation delegates to the GameData politics, Government.cpp:948-980).
+  saveReputations(): [string, number][] {
+    const entries: [string, number][] = [];
+    for (const name of this.governments.keys())
+      if (name !== PLAYER_GOVERNMENT) entries.push([name, this.reputation(name)]);
+    return entries;
   }
 
   // A government's attitude toward another: the matrix entry where the file

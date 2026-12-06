@@ -229,6 +229,13 @@ export interface FlightScene {
 export interface FlightScreenOptions {
   audio: Audio;
   player: PlayerInfo;
+  // The player's live politics — the app's memoized instance (Game's
+  // ensurePolitics: the one Politics the service gate, the cheats menu and
+  // the mission reputation writes share). The traffic hostility checks read
+  // it, so a mission's reputation write is visible in the sky — the
+  // reference's politics is the GameData singleton every reader consults
+  // (GameData.cpp:193 area, Government.cpp:948-980).
+  politics: Promise<Politics>;
   // Synchronous strings for the header — the system and the planet the ship
   // is departing from.
   systemName: string;
@@ -335,6 +342,7 @@ export class FlightScreen {
   readonly pausesBackground = true;
   private audio: Audio;
   private player: PlayerInfo;
+  private politics: Promise<Politics>;
   private systemName: string;
   private planetName: string;
   private loadFlight: () => Promise<FlightScene>;
@@ -545,6 +553,7 @@ export class FlightScreen {
   constructor(options: FlightScreenOptions) {
     this.audio = options.audio;
     this.player = options.player;
+    this.politics = options.politics;
     this.systemName = options.systemName;
     this.planetName = options.planetName;
     this.loadFlight = options.loadFlight;
@@ -1545,7 +1554,11 @@ export class FlightScreen {
       // (Fleet.cpp:526-528); a failed load degrades to hull-name given
       // names rather than emptying the sky.
       loadPhrases((m) => console.warn(m)).catch(() => null),
-    ]).then(([defs, catalog, outfitCatalog, universe, governments, phrases]) => {
+      // The app's one politics instance (Game.ensurePolitics) — the traffic
+      // hostility checks and the mission reputation writes share it, so a
+      // write lands where the sky reads it.
+      this.politics,
+    ]).then(([defs, catalog, outfitCatalog, universe, governments, phrases, politics]) => {
       const links: FleetLinkDir[] = [];
       for (const name of system.links) {
         const entry = universe.get(name);
@@ -1556,7 +1569,6 @@ export class FlightScreen {
         links.push({ name, dx: dx / len, dy: dy / len, government: entry.government });
       }
       const periods = system.fleetEvents.map((e) => e.period);
-      const politics = new Politics(governments);
       this.trafficFleet = {
         events: system.fleetEvents,
         defs,

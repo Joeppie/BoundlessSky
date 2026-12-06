@@ -760,7 +760,28 @@ export function parseNPC(node: DataNode, conditions: ConditionsStore, onWarn?: (
     } else if (key === 'government' && hasValue) {
       npc.government = child.token(1);
     } else if (key === 'personality') {
-      for (let i = 1; i < child.getSize(); ++i) npc.personality.push(child.token(i));
+      // The block form: the reference's Personality::Load (Personality.cpp:
+      // 137-165) parses the block's inline tokens (:143-144) and every child
+      // that is not a "confusion" child — a confusion child is parsed
+      // separately into a Confusion object (:147-155), every other child's
+      // tokens are trait tokens (:156-161). This build carries the tokens
+      // (the Personality catalog resolves them — src/game/Personality.ts). A
+      // confusion child contributes nothing: the reference never reads it as
+      // a trait and this build models no confusion. FleetData's convention
+      // for the fleets/fighters blocks folds a named confusion line's both
+      // tokens in and the Personality constructor skips them — the same
+      // trait set; npc blocks also carry confusion SUB-blocks (measured
+      // 2026-12-06: 6, the avgi and incipias first contacts) whose parameter
+      // tokens are not traits, so the child is dropped here instead of
+      // folded. Measured: of 1211 npc personality blocks, 1171 are key-line
+      // and 40 are block-form.
+      for (const token of child.tokens) {
+        if (token !== 'personality') npc.personality.push(token);
+      }
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) === 'confusion') continue;
+        for (const token of grand.tokens) npc.personality.push(token);
+      }
     } else if (key === 'cargo settings') {
       onWarn?.('Skipping "cargo settings" — not modeled at intro scale');
     } else if (key === 'dialog') {

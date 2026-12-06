@@ -24,6 +24,7 @@ import type { DataNode } from '../data/DataNode.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { parseMission, type Mission } from './Mission.ts';
 import { NPC, NpcShip, SHIP_EVENT, parseNPC } from './NPC.ts';
+import { Personality } from './Personality.ts';
 import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 import { REGISTRY_FILES } from '../data/MissionRegistry.ts';
 import { PlayerInfo } from './PlayerInfo.ts';
@@ -482,6 +483,58 @@ describe('NPC semantics (synthetic)', () => {
     expect(oddWarnings.some(w => w.includes('uuid'))).toBe(true);
     expect(oddWarnings.some(w => w.includes('cargo settings'))).toBe(true);
     expect(oddWarnings.some(w => w.includes('unrecognized'))).toBe(true);
+  });
+
+  it('carries the block-form personality (Personality.cpp:137-165)', () => {
+    // The reference's Load parses the block's inline tokens (:143-144) and
+    // every child that is not a "confusion" child — a confusion child is
+    // parsed separately into a Confusion object (:147-155), every other
+    // child's tokens are trait tokens (:156-161). This build carries the
+    // tokens (the Personality catalog resolves them); a confusion child
+    // contributes nothing (this build models no confusion — Personality.ts
+    // header).
+    const root = parseData([
+      'npc',
+      '\tpersonality plunders entering',
+      '\t\tconfusion "militia"',
+      '\t\tcoward secretive',
+    ].join('\n'));
+    const parsed = parseNPC(root.children[0], new ConditionsStore());
+    expect(parsed.personality).toEqual(['plunders', 'entering', 'coward', 'secretive']);
+
+    // The real block-form data with a confusion SUB-block — the avgi first
+    // contact's npc (avgi 0 first contact.txt:168): the confusion's
+    // parameter tokens are not traits and must not reach the list.
+    const findNpcWithPersonalityChildren = (file: string): DataNode => {
+      const nodeRoot = parseData(readFileSync(file, 'utf8'));
+      const found: DataNode[] = [];
+      const visit = (n: DataNode): void => {
+        if (n.tokenOr(0) === 'npc' && (n.children ?? []).some(
+          c => c.tokenOr(0) === 'personality' && c.children.length > 0)) found.push(n);
+        for (const c of n.children ?? []) visit(c);
+      };
+      for (const c of nodeRoot.children) visit(c);
+      expect(found.length).toBeGreaterThan(0);
+      return found[0];
+    };
+    const avgiNpc = parseNPC(
+      findNpcWithPersonalityChildren('endless-sky/data/avgi/avgi 0 first contact.txt'),
+      new ConditionsStore());
+    expect(avgiNpc.personality).toEqual(['coward', 'secretive', 'uninterested', 'vindictive']);
+    // The catalog resolves the carried tokens with no unknown-token warnings.
+    const avgiWarnings: string[] = [];
+    const persona = new Personality(avgiNpc.personality, m => avgiWarnings.push(m));
+    expect(avgiWarnings).toEqual([]);
+    expect(persona.isCoward()).toBe(true);
+    expect(persona.isVindictive()).toBe(true);
+
+    // The named-confusion form (gegno I corroboration.txt:151 — `personality
+    // heroic vindictive staying uninterested` with a `confusion "militia"`
+    // child): the traits carry, the confusion child drops.
+    const gegnoNpc = parseNPC(
+      findNpcWithPersonalityChildren('endless-sky/data/gegno/gegno I corroboration.txt'),
+      new ConditionsStore());
+    expect(gegnoNpc.personality).toEqual(['heroic', 'vindictive', 'staying', 'uninterested']);
   });
 
   it('the to spawn / to despawn conditions parse (NPC.cpp:161-170)', () => {

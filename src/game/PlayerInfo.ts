@@ -534,9 +534,8 @@ export class PlayerInfo {
     //     clamp never fires at this pin.
     // The save round-trip ("reputation with" block, PlayerInfo.cpp:5098-5104,
     // loaded into reputationChanges and applied by ApplyChanges, :385-392,
-    // :3817-3819) has no counterpart yet — the save blob does not carry the
-    // reputations (SaveLoad.ts header); a follow-up outside this wave's file
-    // set.
+    // :3817-3819) rides in the save blob — SaveLoad's "reputations" field;
+    // applySaveBlob writes them back into this politics.
     this.conditions.providePrefixed('reputation: ',
       (name) => (this.politics ? Math.trunc(this.politics.reputation(name)) : 0),
       (name, value) => this.politics?.setReputation(name, value));

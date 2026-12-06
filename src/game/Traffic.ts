@@ -550,7 +550,12 @@ export function assembleTrafficShip(
   state.vx = vx;
   state.vy = vy;
   state.speed = Math.hypot(vx, vy);
-  const cargoSpace = aggregateShipAttributes(model, installed).get('cargo space') ?? model.cargoSpace;
+  // The ship's live attribute aggregate — the chassis plus the resolved
+  // outfit list (the spawn paths resolve the model's default outfits, so
+  // this is the model-default aggregate the reference's constructor builds,
+  // Ship.cpp:1065-1074). The hold and the jump capability read it.
+  const aggregated = aggregateShipAttributes(model, installed);
+  const cargoSpace = aggregated.get('cargo space') ?? model.cargoSpace;
   return {
     name: model.name,
     // The spawn intents overwrite this with the fleet's phrase draw
@@ -560,7 +565,7 @@ export function assembleTrafficShip(
     sprite: model.sprite || model.name,
     government,
     personality: [...personality],
-    jumps: canJumpHull(model) ? 1 : 0,
+    jumps: canJumpHull(aggregated) ? 1 : 0,
     state,
     physics,
     target: null,
@@ -628,8 +633,15 @@ export function makeSwarmShip(
   );
 }
 
-function canJumpHull(model: Ship): boolean {
-  return (model.attributes['hyperdrive'] ?? 0) > 0 || (model.attributes['jump drive'] ?? 0) > 0;
+// Whether the ship can jump at all — the drive read through the ship's LIVE
+// attribute aggregate, not the parsed chassis block (the reference's
+// JumpNavigation calibrates off the aggregate, and the constructor aggregates
+// the model's default outfit list into it, Ship.cpp:1065-1074, :4163-4166):
+// 61 of 74 human ships state their hyperdrive/scram drive only in a default
+// outfit (measured at this pin), so a chassis-only read is false for every
+// one of them.
+function canJumpHull(aggregated: Map<string, number>): boolean {
+  return (aggregated.get('hyperdrive') ?? 0) > 0 || (aggregated.get('jump drive') ?? 0) > 0;
 }
 
 // One step of traffic: the fleet rolls, the spawn intents become ships, and
@@ -691,7 +703,7 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     tick.elapsed += STEP_SECONDS;
     while (tick.elapsed >= 1) {
       tick.elapsed -= 1;
-      for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, world, rand)) {
+      for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, tick.outfitCatalog, world, rand)) {
         for (const hull of intent.hulls) {
           for (let c = 0; c < hull.count; c += 1) {
             const ship = instantiate(intent, ctx, hull.name);

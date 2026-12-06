@@ -46,6 +46,22 @@ export function aggregateShipAttributes(ship: Ship, installed: InstalledOutfit[]
   return aggregated;
 }
 
+// The model's default-outfit aggregate — the chassis plus the model's default
+// outfits' attributes × count: what a ship built from the model carries. The
+// reference aggregates the model's outfit list into the ship's live attributes
+// at construction (Ship.cpp:1065-1074 — `attributes = baseAttributes` then
+// `attributes.Add(*outfit, count)` per outfit), so a reader that consults a
+// MODEL for a value its default outfits can state — the drive behind the jump
+// navigation (Fleet.cpp:220-233's hasJump/hasHyper read each instantiated
+// ship's aggregate) — must read this, not the parsed attributes block (the
+// chassis alone, Ship.ts). Measured at this pin: 61 of 74 human ships state
+// their hyperdrive/scram drive only in a default outfit. Outfits the catalog
+// does not define are skipped silently (the traffic spawn resolves them the
+// same way — Traffic.ts instantiate).
+export function modelDefaultAttributes(ship: Ship, catalog: Map<string, Outfit>): Map<string, number> {
+  return aggregateShipAttributes(ship, resolveOwnedOutfits(ship.outfits, ship.name, catalog));
+}
+
 // The movement inputs for FlightSim's makeShipPhysics, derived from the
 // aggregated attributes the same way the reference's ShipAttributeCache
 // (ship/ShipAttributeCache.cpp Misc) derives them: the reductions and

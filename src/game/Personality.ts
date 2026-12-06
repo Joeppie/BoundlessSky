@@ -14,10 +14,15 @@
 //
 // This build stores personality as the raw token lists the parsers keep
 // (src/data/FleetData.ts:160-167 for fleets and fighters blocks, src/game/
-// NPC.ts:762-763 for npc blocks — note: NPC.ts reads the key line only, so
-// the block-form personality of an npc is not carried; measured 2026-12-06:
-// 1202 of 1249 npc personality blocks are key-line, 38 are block-form and
-// are dropped at parse — reported, NPC.ts is outside this wave's scope).
+// NPC.ts for npc blocks). The npc parse carries the block form the way the
+// reference's Load reads it — the key line's tokens plus every child that is
+// not a "confusion" child (the reference parses confusion separately into a
+// Confusion object and this build models none); the fleets' convention folds
+// a named confusion line's both tokens in and the constructor below skips
+// them — the same trait set either way. Measured 2026-12-06: of 1211 npc
+// personality blocks, 1171 are key-line and 40 are block-form (the avgi and
+// incipias first contacts carry confusion sub-blocks, gegno's corroborations
+// named confusions).
 // Personality resolves those stored token lists here: the same trait set,
 // the same composite expansion, the same unknown-token warning. Two shapes
 // the reference keeps separate arrive folded into the token list and are

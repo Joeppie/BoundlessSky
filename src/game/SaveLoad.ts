@@ -6,13 +6,19 @@
 // flagship (by fleet index), every owned ship with its outfits and the
 // purchase days the depreciation reads, the planetary storage and the
 // buy-back stock, the licenses and the primary conditions (the "combat
-// rating" the disable events write is one of them), the harvested record,
-// the missions, the logbook and the visited systems. This module mirrors
-// that substance in a versioned JSON blob under one localStorage key — no
-// file I/O, one slot (`boundless-sky:save`).
+// rating" the disable events write is one of them), the reputations with
+// every government but the player's (the reference's "reputation with"
+// block, PlayerInfo.cpp:5098-5104), the harvested record, the missions, the
+// logbook and the visited systems. This module mirrors that substance in a
+// versioned JSON blob under one localStorage key — no file I/O, one slot
+// (`boundless-sky:save`).
 //
-// What the blob does NOT carry: the reputations (nothing reads them yet —
-// Milestone 3+). The accepted missions' runtime state DOES ride along — the
+// The reputations' load path mirrors the reference's: Load reads them into
+// reputationChanges (PlayerInfo.cpp:385-392) and ApplyChanges writes them to
+// the governments' politics (:3817-3819 — Government::SetReputation
+// delegates to the GameData politics, Government.cpp:948-980); applySaveBlob
+// writes them into the politics the app injects. The accepted missions'
+// runtime state DOES ride along — the
 // waypoint/stopover/mark progress, the performed on-enter/on-land markers
 // (missionProgress) and the NPCs' spawn latches and ship scars
 // (missionNpcs) — the reference's Mission::Save + NPC::Save substance
@@ -113,6 +119,15 @@ export interface SaveBlob {
   ships: SaveShip[];
   // The primary condition entries (the reference's ConditionsStore::Save).
   conditions: [string, number][];
+  // The reputations — the reference's "reputation with" block
+  // (PlayerInfo.cpp:5098-5104: every government but the player's, with its
+  // live Reputation()). Load reads them into reputationChanges (:385-392)
+  // and ApplyChanges writes them to the governments' politics (:3817-3819);
+  // this build's politics is the instance the app injects (Game.wirePolitics,
+  // which clear() keeps) and Game.loadGame resolves before applying.
+  // Optional: a blob without it keeps the seeded reputations (as before this
+  // field).
+  reputations?: [string, number][];
   logbook: string[][];
   specialLogs: [string, [string, string[]][]][];
   // The accepted missions, by name — re-parsed against the restored
@@ -353,6 +368,11 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
       return entries.length ? entries : undefined;
     })(),
     conditions: [...conditionEntries(player.conditions)],
+    // The reputations (the reference's "reputation with" block,
+    // PlayerInfo.cpp:5098-5104 — every government but the player's). The app
+    // injects the politics (Game.wirePolitics); without one there is nothing
+    // to write — the provider reads the reference's unknown-government 0.
+    reputations: player.politics?.saveReputations(),
     logbook: player.logbook.map(e => [...e.paragraphs]),
     specialLogs: [...player.specialLogs].map(([category, entries]): [string, [string, string[]][]] => [
       category,
@@ -629,6 +649,17 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   // the derived conditions, like new().
   player.startData = resolved.start;
   player.registerDerivedConditions();
+
+  // The reputations (the reference's "reputation with" block — Load reads
+  // them into reputationChanges, PlayerInfo.cpp:385-392, and ApplyChanges
+  // writes them to the governments' politics, :3817-3819). This build's
+  // politics is the instance the app injects (wirePolitics, which clear()
+  // keeps) and resolves before applying (Game.loadGame); a blob without the
+  // field — or a player without the injected politics — keeps the seeded
+  // reputations.
+  if (blob.reputations && player.politics)
+    for (const [name, value] of blob.reputations)
+      player.politics.setReputation(name, value);
 
   // The reference's freshlyLoaded (PlayerInfo.h:607): a resumed game's first
   // landing skips the visit dialogs the save already showed (StepMissions'

@@ -29,6 +29,11 @@ import {
   type FleetLinkDir,
 } from './Fleets';
 import { Ship } from './Ship';
+import type { Outfit } from './Outfit';
+import { parseShips } from './Ship';
+import { parseOutfits } from './Outfit';
+import { parseData } from '../data/DataParser';
+import { readFileSync } from 'node:fs';
 
 function def(overrides: Partial<FleetDefinition> = {}): FleetDefinition {
   return {
@@ -202,16 +207,37 @@ describe('resolveNpcFleetHulls — the npc fleet conversion (NPC.cpp:675-676)', 
 });
 
 describe('canJump', () => {
+  const noOutfits = new Map<string, Outfit>();
+
   it('is true when a hull has a hyperdrive or jump drive', () => {
     const catalog = new Map<string, Ship>([
       ['Hyper', ship('Hyper', { hyperdrive: 1 })],
       ['Jumpy', ship('Jumpy', { 'jump drive': 2 })],
       ['Plain', ship('Plain', {})],
     ]);
-    expect(canJump([{ name: 'Hyper' }], catalog)).toBe(true);
-    expect(canJump([{ name: 'Jumpy' }], catalog)).toBe(true);
-    expect(canJump([{ name: 'Plain' }], catalog)).toBe(false);
-    expect(canJump([{ name: 'Unknown' }], catalog)).toBe(false);
+    // A chassis-stated drive still reads true (the aggregate carries it).
+    expect(canJump([{ name: 'Hyper' }], catalog, noOutfits)).toBe(true);
+    expect(canJump([{ name: 'Jumpy' }], catalog, noOutfits)).toBe(true);
+    expect(canJump([{ name: 'Plain' }], catalog, noOutfits)).toBe(false);
+    expect(canJump([{ name: 'Unknown' }], catalog, noOutfits)).toBe(false);
+  });
+
+  it('reads the drive through the default outfits (the real data)', () => {
+    // The Shuttle's chassis block states no drive; its default outfit list
+    // carries the Hyperdrive outfit ("hyperdrive" 1, human/outfits.txt) —
+    // measured: 61 of 74 human ships state their drive only that way, so a
+    // chassis-only read is false for every one of them.
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle');
+    expect(shuttle).toBeDefined();
+    expect(shuttle!.attributes['hyperdrive']).toBeUndefined();
+    const outfitCatalog = new Map<string, Outfit>();
+    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+        if (!outfitCatalog.has(o.name)) outfitCatalog.set(o.name, o);
+    }
+    expect(outfitCatalog.get('Hyperdrive')?.attributes['hyperdrive']).toBe(1);
+    expect(canJump([{ name: 'Shuttle' }], new Map([['Shuttle', shuttle!]]), outfitCatalog)).toBe(true);
   });
 });
 
@@ -222,25 +248,26 @@ describe('enterIntent', () => {
     // The default variant's hull, with a drive so jump entry is possible.
     ['Shuttle', ship('Shuttle', { hyperdrive: 1 })],
   ]);
+  const noOutfits = new Map<string, Outfit>();
   const links = [{ name: 'There', dx: 1, dy: 0, government: '' }];
 
   it('refuses fleets with no government, no variants, or derelict personalities', () => {
-    expect(enterIntent({ name: 'Missing', period: 600 }, new Map(), catalog, world(links), Math.random)).toBeNull();
+    expect(enterIntent({ name: 'Missing', period: 600 }, new Map(), catalog, noOutfits, world(links), Math.random)).toBeNull();
     const noGov = new Map([['x', def({ government: '' })]]);
-    expect(enterIntent({ name: 'x', period: 600 }, noGov, catalog, world(links), Math.random)).toBeNull();
+    expect(enterIntent({ name: 'x', period: 600 }, noGov, catalog, noOutfits, world(links), Math.random)).toBeNull();
     const derelict = new Map([['x', def({ personality: ['derelict'] })]]);
-    expect(enterIntent({ name: 'x', period: 600 }, derelict, catalog, world(links), Math.random)).toBeNull();
+    expect(enterIntent({ name: 'x', period: 600 }, derelict, catalog, noOutfits, world(links), Math.random)).toBeNull();
   });
 
   it('spawns nothing when no hull resolves against the catalog', () => {
     const unknown = new Map([['x', def({ variants: [{ weight: 1, ships: [{ name: 'Ghost', count: 1 }] }] })]]);
-    expect(enterIntent({ name: 'x', period: 600 }, unknown, catalog, world(links), Math.random)).toBeNull();
+    expect(enterIntent({ name: 'x', period: 600 }, unknown, catalog, noOutfits, world(links), Math.random)).toBeNull();
   });
 
   it('a surveillance fleet never takes off from a planet', () => {
     const d = new Map([['x', def({ personality: ['surveillance'] })]]);
     for (let i = 0; i < 50; i += 1) {
-      const intent = enterIntent({ name: 'x', period: 1 }, d, catalog, world(links), Math.random);
+      const intent = enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, world(links), Math.random);
       expect(intent?.mode).toBe('jump');
     }
   });
@@ -248,7 +275,7 @@ describe('enterIntent', () => {
   it('a fleet with no drive cannot enter from another system', () => {
     const plain = new Map([['x', def({ variants: [{ weight: 1, ships: [{ name: 'Plain', count: 1 }] }] })]]);
     for (let i = 0; i < 50; i += 1) {
-      const intent = enterIntent({ name: 'x', period: 1 }, plain, catalog, world(links, [planet('Here')]), Math.random);
+      const intent = enterIntent({ name: 'x', period: 1 }, plain, catalog, noOutfits, world(links, [planet('Here')]), Math.random);
       expect(intent?.mode).toBe('takeoff');
     }
   });
@@ -269,10 +296,11 @@ describe('rollArrivalFleets', () => {
   it('rolls each event once per second by its period', () => {
     const defs = new Map([['x', def()]]);
     const catalog = new Map([['Shuttle', ship('Shuttle')]]);
+    const noOutfits = new Map<string, Outfit>();
     // floor(rand * period) === 0 fires: period 1 always, period 1000 almost never.
-    const always = rollArrivalFleets([{ name: 'x', period: 1 }], defs, catalog, world(), () => 0.0);
+    const always = rollArrivalFleets([{ name: 'x', period: 1 }], defs, catalog, noOutfits, world(), () => 0.0);
     expect(always).toHaveLength(1);
-    const rarely = rollArrivalFleets([{ name: 'x', period: 1000 }], defs, catalog, world(), () => 0.99);
+    const rarely = rollArrivalFleets([{ name: 'x', period: 1000 }], defs, catalog, noOutfits, world(), () => 0.99);
     expect(rarely).toHaveLength(0);
   });
 });

@@ -39,10 +39,12 @@
 
 import type { FleetDefinition } from '../data/FleetData';
 import type { GovernmentInfo } from '../data/GovernmentData';
+import type { Outfit } from './Outfit';
 import type { Ship } from './Ship';
 import type { FleetEvent, SystemRaidFleet } from './System';
 import { PLAYER_GOVERNMENT, Politics } from './Politics';
 import { Personality } from './Personality';
+import { modelDefaultAttributes } from './ShipInfo';
 
 // A linked system as a direction from the system center (unit vector in the
 // clock-orientation plane: 0 degrees = up = -y), for the facing-weighted roam
@@ -146,12 +148,24 @@ export function npcLaunchesWithPlayer(
 }
 
 // Whether a set of hulls can reach another system at all (the reference's
-// hasJump/hasHyper in Fleet::Enter:220-233).
-export function canJump(hulls: { name: string }[], catalog: Map<string, Ship>): boolean {
+// hasJump/hasHyper in Fleet::Enter:220-233). The reference reads each
+// instantiated ship's jump navigation — calibrated off the ship's LIVE
+// aggregate attributes (Ship.cpp:4163-4166: a hyperdrive/jump-drive outfit
+// recalibrates on install; the constructor aggregates the model's default
+// outfit list, Ship.cpp:1065-1074) — so the drive is read through the
+// model's default-outfit aggregate (modelDefaultAttributes), not the parsed
+// chassis block alone: 61 of 74 human ships state their drive only in a
+// default outfit (measured at this pin).
+export function canJump(
+  hulls: { name: string }[],
+  catalog: Map<string, Ship>,
+  outfitCatalog: Map<string, Outfit>,
+): boolean {
   for (const hull of hulls) {
     const ship = catalog.get(hull.name);
     if (!ship) continue;
-    if ((ship.attributes['hyperdrive'] ?? 0) > 0 || (ship.attributes['jump drive'] ?? 0) > 0) return true;
+    const aggregated = modelDefaultAttributes(ship, outfitCatalog);
+    if ((aggregated.get('hyperdrive') ?? 0) > 0 || (aggregated.get('jump drive') ?? 0) > 0) return true;
   }
   return false;
 }
@@ -270,6 +284,7 @@ export function enterIntent(
   event: FleetEvent,
   defs: Map<string, FleetDefinition>,
   catalog: Map<string, Ship>,
+  outfitCatalog: Map<string, Outfit>,
   world: FleetWorld,
   rand: () => number,
 ): FleetSpawnIntent | null {
@@ -288,7 +303,7 @@ export function enterIntent(
   if (!entry) return null;
   if (entry.kind === 'jump') {
     // A fleet that can only enter from a system must be able to reach one.
-    if (!canJump(resolved, catalog)) {
+    if (!canJump(resolved, catalog, outfitCatalog)) {
       const planets = world.planets.filter(
         (p) => p.inhabited && (!world.politics || !p.government || !world.politics.isEnemy(p.government, def.government)),
       );
@@ -385,13 +400,14 @@ export function rollArrivalFleets(
   events: FleetEvent[],
   defs: Map<string, FleetDefinition>,
   catalog: Map<string, Ship>,
+  outfitCatalog: Map<string, Outfit>,
   world: FleetWorld,
   rand: () => number,
 ): FleetSpawnIntent[] {
   const intents: FleetSpawnIntent[] = [];
   for (const event of events) {
     if (Math.floor(rand() * event.period) !== 0) continue;
-    const intent = enterIntent(event, defs, catalog, world, rand);
+    const intent = enterIntent(event, defs, catalog, outfitCatalog, world, rand);
     if (intent) intents.push(intent);
   }
   return intents;

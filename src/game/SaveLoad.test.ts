@@ -10,6 +10,8 @@ import { parseShip, type Ship } from './Ship.ts';
 import { parseMission } from './Mission.ts';
 import { Date as GameDate } from '../util/Date.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
+import { Politics, PLAYER_GOVERNMENT } from './Politics.ts';
+import { parseGovernmentNode, type GovernmentInfo } from '../data/GovernmentData.ts';
 import { Mortgage } from './Account.ts';
 import { Economy } from './Economy.ts';
 import { tradePrice } from './Erf.ts';
@@ -285,6 +287,58 @@ describe('SaveLoad', () => {
     expect(restored.canView('Rutilicus')).toBe(true);
     expect(restored.travelPlan).toEqual(['New Greenland', 'Genserra']);
     expect(restored.travelPlanNext()).toBe('Genserra');
+  });
+
+  it('round-trips the reputations (the "reputation with" block)', () => {
+    // The reference's "reputation with" block (PlayerInfo.cpp:5098-5104:
+    // every government but the player's with its live Reputation()), read
+    // into reputationChanges at load (:385-392) and applied by ApplyChanges
+    // (:3817-3819 — Government::SetReputation delegates to the GameData
+    // politics, Government.cpp:948-980).
+    const governments = new Map<string, GovernmentInfo>();
+    {
+      const root = parseData(readFileSync('endless-sky/data/governments.txt', 'utf8'));
+      for (const node of root.children) {
+        if (node.tokenOr(0) !== 'government') continue;
+        const info = parseGovernmentNode(node);
+        if (info.name) governments.set(info.name, info);
+      }
+    }
+
+    const player = buildPlayer();
+    // The app's contract: the politics is injected before the save (Game.
+    // wirePolitics; clear() keeps the field).
+    player.politics = new Politics(governments);
+    // Mission-style writes through the "reputation: " provider: the bunrodea
+    // accept block writes = 0 (bunrodea missions.txt:56-59) and the cheats
+    // write arbitrary values. A fractional write rides raw — the condition
+    // READ truncates (the reference's int64 conversion, PlayerInfo.cpp:4726).
+    player.conditions.set('reputation: Bunrodea', 0);
+    player.conditions.set('reputation: Pirate', -20);
+    player.conditions.set('reputation: Republic', 2.7);
+
+    const blob = serializePlayer(player, 'space');
+    // Every government but the player's (the reference's IsPlayer() filter).
+    expect(blob.reputations).toBeDefined();
+    expect(blob.reputations!.length).toBe(governments.size - 1);
+    expect(blob.reputations!.every(([name]) => name !== PLAYER_GOVERNMENT)).toBe(true);
+    expect(blob.reputations!.find(([n]) => n === 'Bunrodea')![1]).toBe(0);
+    expect(blob.reputations!.find(([n]) => n === 'Pirate')![1]).toBe(-20);
+    expect(blob.reputations!.find(([n]) => n === 'Republic')![1]).toBe(2.7);
+    // Untouched governments keep their seeds (measured: Avgi 1).
+    expect(blob.reputations!.find(([n]) => n === 'Avgi')![1]).toBe(1);
+
+    // The round-trip: a fresh player with the app's injected politics
+    // (resolved before the apply, Game.loadGame) reads them back.
+    const decoded = decodeSave(encodeSave(blob))!;
+    const restored = new PlayerInfo();
+    restored.politics = new Politics(governments);
+    restore(restored, decoded);
+    expect(restored.politics!.reputation('Bunrodea')).toBe(0);
+    expect(restored.politics!.reputation('Pirate')).toBe(-20);
+    // The provider's read side truncates the raw value (PlayerInfo.cpp:4726).
+    expect(restored.conditions.get('reputation: Republic')).toBe(2);
+    expect(restored.conditions.get('reputation: Avgi')).toBe(1);
   });
 
   it('round-trips the commodities, the fleet hold, the basis and the economy', () => {

@@ -576,6 +576,11 @@ export class Game {
     const screen = new FlightScreen({
       audio: this.audio,
       player: this.player,
+      // The one politics instance — the flight view's traffic hostility
+      // checks read the same Politics the mission reputation writes land in
+      // (wirePolitics hands it to the player; the reference's politics is
+      // the GameData singleton every reader consults, Government.cpp:948-980).
+      politics: this.ensurePolitics(),
       systemName: this.player.systemName || 'Rutilicus',
       planetName: this.player.planetName || 'New Boston',
       launchedFromPlanet,
@@ -2101,11 +2106,20 @@ export class Game {
     }
 
     const start = data.starts.find(s => s.getIdentifier() === blob.startIdentifier) ?? null;
-    applySaveBlob(this.player, blob, { ships, start });
-    // The restored player's "reputation: " provider reads the live politics
+    // The blob's reputations apply into the live politics (applySaveBlob —
+    // the reference's ApplyChanges writes the saved reputations to the
+    // governments after Load, PlayerInfo.cpp:3817-3819): resolve the
+    // memoized politics first so the write has its model in hand. The
+    // restored player's "reputation: " provider reads the same instance
     // (the reference's Load re-registers the derived conditions against the
-    // same GameData politics — PlayerInfo.cpp:330).
-    this.wirePolitics();
+    // same GameData politics — PlayerInfo.cpp:330); the field survives the
+    // apply's clear() the way wirePolitics leaves it.
+    try {
+      this.player.politics = await this.ensurePolitics();
+    } catch (err) {
+      console.warn('save load: the politics failed to load', err);
+    }
+    applySaveBlob(this.player, blob, { ships, start });
 
     // The accepted missions re-parse against the restored conditions (the
     // reference's Load reads mission nodes the same way): the pool resolves
