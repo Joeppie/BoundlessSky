@@ -301,10 +301,12 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   actions, non-optional timers gating IsSatisfied (Mission.cpp:1126-1129),
   elapsed persisted and completed timers not serialized. The 60 Hz flight
   loop steps them (frame order per MainPanel.cpp:127-130). The universe's
-  only two timer missions live in files the pool never loads, so the
-  mechanics are proven by synthetic tests until coverage
-  (docs/PARITY-INVENTORY.md #8) lands; a timer action's conversation/dialog
-  content is not yet displayable.
+  only two timer missions ("Sad Archie", "Wanderers: Mereti Observation")
+  are resident now that the whole tree loads (coverage #8) — both are
+  `landing`-located and gated by their own condition chains, so they surface
+  only where those pass; the mechanics are proven by synthetic tests with
+  real-file parse oracles; a timer action's conversation/dialog content is
+  not yet displayable.
 - **The quest line is walked end to end** — Intro [0] → the tier the fleet
   opens (Transport / Freighter / Interceptor) → [1] → [2] → [3] → the finale
   conversation. Verified headless against the real data file
@@ -319,16 +321,13 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   off-world legs, CargoHold.cpp:565-584); hired crew and parked ships (the
   capacity sum counts every owned ship; the reference sums the ships at the
   player's planet, non-parked, with hired crew subtracted — PlayerInfo.cpp:
-  1696-1712); outfit `require` gates (a commodity inventory would be needed);
-  the in-flight offer locations
-  (boarding/assisting/entering/transition — the offer step routes
-  spaceport/landing only, so the invalid-start guards at the shipyard never
-  fire); the daily toast messages (a passed deadline is warned and surfaced at
-  the next landing, not toasted mid-flight); job-board mission data (the
-  mechanics are modeled — the availableJobs lifecycle, per-visit rolls, the
-  payment formula, the Job Board UI — but the 748 job files are not loaded:
-  their LocationFilter gates and derived conditions are not faithful here,
-  docs/PARITY-INVENTORY.md #6 — the load rides on coverage #8); the mission
+  1696-1712); the in-flight offer locations
+  (boarding/assisting/entering/transition — entering/transition parse into
+  the default location, and the offer step routes spaceport/landing only, so
+  the invalid-start guards at the shipyard never fire) and the
+  shipyard/outfitter offer surfaces; the daily toast messages (a passed
+  deadline is warned and surfaced at the next landing, not toasted
+  mid-flight); the mission
   panel's list-over-star-map integration (the list is its own screen; the map
   carries the destination pointers).
 - **One offer at a time, from the planet menu** — the reference offers from
@@ -381,9 +380,10 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   the reference's lowercase `a` accepts an available job (MissionPanel.cpp:
   335-338; the capacity shortfall rides the blocked/capacity text — the
   reference's sell-cargo/fire-crew dialog has no counterpart in our hold
-  machinery). The list is empty until the job files load (coverage #8 — see
-  the absent bullet above); the mechanics are proven headless
-  (src/game/JobBoard.test.ts). Abort is the reference's: `A` behind the
+  machinery). The list draws the tree's offerable jobs at the planet (closed
+  2026-12-06 — the LocationFilter gates and derived conditions landed with
+  coverage #8; the canonical Coalition job offers end-to-end, pinned by
+  src/game/JobBoard.test.ts). Abort is the reference's: `A` behind the
   confirm dialog, `--active ++aborted ++failed`, the on-abort action with the
   on-fail fallback (Mission.cpp:1284-1310).
 - **Save/load** — accepted missions are stored by name and re-resolved from
@@ -488,7 +488,8 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   reference's bare-name fallback, weighted choices, the on-visit dialog
   path). The Dictionary, the personality text pipeline and the global
   `substitutions.txt` are still absent, and the phrase registry is a
-  subset — whole-tree loading is coverage (#8) work.
+  subset — whole-tree phrase loading is future work (#8 covered missions and
+  conversations tree-wide, not phrases).
 - **Ship stats are base-ship stats** — `variants.txt` is never loaded; a ship the
   reference would show with a government variant shows base stats here. Ship
   naming loads from the 17 government name files: a blank shipyard name draws
@@ -509,8 +510,12 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   knowledge gate (`DistanceMap::CheckLink` reduced to hyperdrives: fewest hops), the travel
   plan chains through arrivals, and the four route-error strings are the reference's
   verbatim. Not modeled: planet cards / orbit radar / trade prices, the star-icon mode,
-  Find, shift+click plan appending, fuel-weighted routing (fuel is not modeled), fog of
-  war, and the reference's zoom-scaled rings (ours draw at a fixed screen size). The
+  Find, shift+click plan appending, fuel-weighted routing (fuel is not modeled),
+  and the reference's zoom-scaled rings (ours draw at a fixed screen size).
+  The knowledge gating is modeled (closed 2026-12-06): Visit's
+  hidden-neighbor rule, HasSeen's shrouded rules, CanView and KnowsName
+  (PlayerInfo.cpp:3051-3156) — the map's existing seen/known consumption now
+  rides those rules. The
   beyond-patir systems (`data/map beyond patir.txt`, 9 systems with unquoted names) are
   not in the universe index.
 - **No sound engine for the reference's full sound set** — the milestone uses the

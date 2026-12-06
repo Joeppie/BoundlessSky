@@ -901,6 +901,55 @@ waypoints/stopovers (#4), timers (#5), phrases (#7), commodities (#1),
 clearance/licenses (#9). Loading the tree alone would yield 2347 unofferable,
 uncompletable missions.
 
+**Closed 2026-12-06 (the mechanics; the partials are listed precisely).**
+The dependency warning stopped holding once #1-#7/#9 landed. New:
+`src/data/MissionRegistry.ts` — the whole-tree loader (UniverseObjects.cpp:
+37-77, 364-530): every data/**/*.txt mission file (the 86-file manifest),
+`mission` nodes into the registry (2347), `conversation` nodes tree-wide (54
+named stock defs across 18 files + the inline nodes), `overwrite` clears a
+prior definition (:394-401), `disable mission` → NeverOffer (:116-127) —
+zero parse warnings across the manifest. `src/game/LocationFilter.ts` — #6's
+deferred filter language (government/attributes/not/near/neighbor/distance +
+planet matching), which unlocks the 748 jobs and the starter-planet
+attribute tails. `src/game/DialogSettings.ts` — the dialog/phrase settings
+surface. The offer step rebuilt on the reference's two halves (follow-up
+session): `buildOfferList` = CreateMissions' offer half (PlayerInfo.cpp:
+4839-4876 — canOfferAt incl. the `random` gates + instantiateLocation ONCE
+per candidate per landing, then sort), `pickMissionOffer` = MissionToOffer
+(:2554-2568 — scans the fixed list, canAccept per pick); Game.ts carries the
+offerCache at the visit boundary (built at the landing, lazily for the start
+flow) with liftFromOfferCache mirroring MissionCallback's splice (:2803-
+2839) — this closed the per-step re-roll fidelity bug (a `random < 10`
+mission was ~10% per STEP; the reference rolls once per landing — the e2e
+caught it via Exotic Life: New Greenland). The fail grammar (fail
+"<mission>" + bare fail — GameAction.cpp:238-239, 482-490, 503-504) with
+applyFails; the ships-empty offer gate (:2556-2557, :2720-2721 — the start
+flow rides it); the planet-panel step loop (silent auto-accept → next offer,
+PlanetPanel.cpp:96, :190-198 — Archon/Resetter ride the silent self-fail
+path, measured tree-wide: 126 silent + 162 no-action offers, 116 self-fails);
+the invalidity validation (undefined stock conversation → invalid mission,
+MissionAction.cpp:192-199 → Mission.cpp:714-734 — replacing the silent
+auto-accept on dangling refs); 11 derived-condition providers (date/Zeller/
+days-since-epoch over the scenario's 16 11 3013, credits, salary:, fleet
+space, outfit holdings, ship attribute, landing access:, visited sets,
+hyperjumps, entry/previous records, name readers); the knowledge gating
+(Visit's hidden-neighbor rule :3149-3156, HasSeen's shrouded rules
+:3051-3096 incl. the mission-chart half, CanView :3101-3106, KnowsName
+:3128-3143 — MapScreen's existing hasSeen/knowsName consumption now rides
+faithful rules). The Coalition: Ringworld Workers 1 oracle now offers
+end-to-end (#6's deferral warnings resolved). Documented partials (cited in
+code): in-flight locations not routed (entering/transition parse into the
+default location); shipyard/outfitter offer surfaces; ship-attribute
+live-outfit recompute; view-range reduced to direct links; entry jump-vs-
+hyperdrive; combat-rating/event:/language:/reputation: conditions;
+visit-dialog text only; failMission applies at once vs the reference's
+deferred "when safe" removal (same end state); action conditions apply
+before the fails. 70+ tests across the registry/filters/conditions/knowledge/
+fail/offer-cache surface; the drift detectors rebuilt around the new
+registries (the manifest loads warning-free); 765 total green; the e2e walk
+made deterministic (player.rand pin-window + the Pookie decline at Hestia)
+and 3× reliable.
+
 ### #10 Flight physics numerics — measured 2026-12-06
 
 **Method.** Headless A/B in a scratch Vitest file (deleted). Ours =
@@ -1015,9 +1064,9 @@ reports; this file is committed only when the owner says so.
 
 **Run status: measurement complete, 2026-12-06** — all ten entries measured,
 reports below the table. **Closure run started 2026-12-06** (owner: "all of
-em, 2 at a time if they don't clash or 1 by 1"): #10, #2, #5, #7, #3, #4, #6
-and #1 closed (see their reports); only #8 (the coverage hub, riding on all
-of them) remains. Two LIMITS.md claims were corrected en route: #9's
+em, 2 at a time if they don't clash or 1 by 1"): **all ten closed** — #10,
+#2, #5, #7, #3, #4, #6, #1 and #8 (see their reports); the closure run is
+complete, deployed 2026-12-06. Two LIMITS.md claims were corrected en route: #9's
 "mission-granted" license wording (four licenses have no grant path in
 active data) and #8's moon-landability claim (named nested objects are
 landable in the reference). #8 also surfaced a live-pool defect: missions
