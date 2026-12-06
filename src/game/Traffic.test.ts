@@ -13,11 +13,13 @@ import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 import { LoadedPhraseRegistry, parsePhraseFile } from '../data/PhraseData.ts';
 import { Ship } from './Ship.ts';
 import {
+  assembleTrafficShip,
   isCarriableHull,
   stepTraffic,
   trafficGivenName,
   type TrafficFleetTick,
   type TrafficShip,
+  type TrafficStepContext,
 } from './Traffic.ts';
 import type { FleetEvent } from './System.ts';
 
@@ -198,5 +200,66 @@ phrase "test names"
       expect(ship.name).toBe('Shuttle');
       expect(['Alpha', 'Beta']).toContain(ship.givenName);
     }
+  });
+});
+// --- wave 4A: the personality movement gates (src/game/Personality.ts's
+// catalog reads them here): the stay gate (StayOrLinger, AI.cpp:373-377 +
+// :2100-2104) and the fleeing no-linger rule (AI.cpp:384). ---
+
+describe('the stay gate (StayOrLinger, AI.cpp:373-377)', () => {
+  const planet = { name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' };
+
+  function roamShip(personality: string[], vx = 0): TrafficShip {
+    return assembleTrafficShip(
+      hull('Shuttle', 'Transport'), [], 'Republic', personality,
+      0, 0, vx, 0, 0, 0, null,
+    );
+  }
+  const ctx = (rand = () => 0.5): TrafficStepContext => ({
+    planets: [planet],
+    minables: [],
+    center: { x: 0, y: 0 },
+    exitRadius: 3000,
+    tick: null,
+    visuals: [],
+    rand,
+  });
+
+  it('a staying ship holds station — it never picks a destination', () => {
+    const ship = roamShip(['staying'], 50);
+    for (let i = 0; i < 10; i++) stepTraffic([ship], ctx());
+    // No roam choice: no planet, no system, no hover (AI.cpp:2100-2104).
+    expect(ship.target).toBeNull();
+    expect(ship.targetSystem).toBeNull();
+    expect(ship.hover).toBe(false);
+    // It drifts to a stop under the hold's decay (0.9 per step).
+    expect(ship.state.vx).toBeLessThan(50);
+  });
+
+  it('the control: an ordinary ship roams (picks the planet)', () => {
+    const ship = roamShip([]);
+    stepTraffic([ship], ctx());
+    expect(ship.target?.name).toBe('Here');
+  });
+
+  it('a lingering ship holds while it lingers; a fleeing one does not (AI.cpp:384)', () => {
+    // A ship that arrived with a lingering budget: the hold runs.
+    const lingering = assembleTrafficShip(
+      hull('Shuttle', 'Transport'), [], 'Republic', ['lingering'],
+      0, 0, 0, 0, 0, 10, null,
+    );
+    stepTraffic([lingering], ctx());
+    expect(lingering.linger).toBeLessThan(10);
+    expect(lingering.target).toBeNull();
+    // The fleeing flag skips the hold — the ship roams instead (the combat
+    // AI set the flag; stepTraffic reads it).
+    const fleeing = assembleTrafficShip(
+      hull('Shuttle', 'Transport'), [], 'Republic', ['lingering'],
+      0, 0, 0, 0, 0, 10, null,
+    );
+    fleeing.fleeing = true;
+    stepTraffic([fleeing], ctx());
+    expect(fleeing.linger).toBe(10);
+    expect(fleeing.target?.name).toBe('Here');
   });
 });

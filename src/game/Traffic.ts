@@ -19,6 +19,13 @@
 // sight of reappears in a linked system), or hold station. "Lingering"
 // personalities stay put for a while first.
 //
+// Personality wiring beyond the intro scale (wave 4A — src/game/
+// Personality.ts is the catalog): a "staying" ship never roams — it holds
+// station (StayOrLinger, AI.cpp:373-377, :2100-2104); a fleeing ship (the
+// combat AI's retreat decision, AI.cpp:918-957) does not hold station to
+// linger (AI.cpp:384); and a mining ship that should flee stops mining
+// (AI.cpp:1066's !shouldFlee gate, through miningView.shouldFlee).
+//
 // Traffic harvesting (wave 2, item 3 — src/game/Harvest.ts header): a ship
 // whose fleet personality carries "mining" mines minables the reference's way
 // (AI.cpp:1067-1098's gates + AI::DoMining, AI.cpp:3316-3362 — acquire a
@@ -68,6 +75,7 @@ import {
   raidAttraction,
   rollArrivalFleets,
   rollSeededFleets,
+  shouldStay,
   type FleetLinkDir,
   type FleetPlanetInfo,
   type FleetSpawnIntent,
@@ -163,6 +171,12 @@ export interface TrafficShip {
   //     (PlayerInfo.cpp:2894-2901).
   minimumHull: number;
   disabled: boolean;
+  // The reference's fleeing flag (Ship::IsFleeing, Ship.cpp:2939-2942),
+  // wave 4A: the step the combat AI dropped an enemy target to head for the
+  // system exit (AI.cpp:918-957) sets it; the flight view mirrors the AI
+  // state's flag here. A fleeing ship does not hold station to linger
+  // (StayOrLinger, AI.cpp:384).
+  fleeing: boolean;
   cost: number;
   age: number;
   dead: boolean;
@@ -254,6 +268,11 @@ export interface TrafficStepContext {
   miningView?: {
     armed: (ship: TrafficShip) => boolean;
     engaged: (ship: TrafficShip) => boolean;
+    // The retreat gate (AI.cpp:1066's !shouldFlee, wave 4A): the ship's raw
+    // ShouldFlee reads (AI.cpp:350-370) — a badly damaged mining ship stops
+    // to run even before it holds a target. Absent headless — then only the
+    // engaged gate reads.
+    shouldFlee?: (ship: TrafficShip) => boolean;
   };
 }
 
@@ -557,6 +576,7 @@ export function assembleTrafficShip(
     hold: createTrafficHold(Math.max(0, cargoSpace)),
     minimumHull: minimumHullFor(model, installed),
     disabled: false,
+    fleeing: false,
     cost: totalCostFor(model, installed),
     age: 0,
     dead: false,
@@ -746,9 +766,10 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     if (ctx.miningView && ship.personality.includes('mining')
       && stepMining(ship, ctx, miningCounter)) continue;
 
-    if (ship.linger > 0) {
+    if (ship.linger > 0 && !ship.fleeing) {
       // Holding station — a lingering ship after entry, or one that has just
-      // reached its hover point (AI.cpp:389-406).
+      // reached its hover point (AI.cpp:389-406). A fleeing ship does not
+      // linger (StayOrLinger, AI.cpp:384): it heads for the exit instead.
       ship.linger -= STEP_SECONDS;
       ship.state.vx *= 0.9;
       ship.state.vy *= 0.9;
@@ -773,10 +794,13 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
-    if (ship.follow && ctx.player) {
+    if (ship.follow && ctx.player && !shouldStay(ship.personality)) {
       // The formation slot behind the player — the test swarm's, and the
       // mission escort NPCs' (the reference's escorts keep station with
-      // their parent, AI.cpp:2267 area; the slot geometry is ours).
+      // their parent, AI.cpp:2267 area; the slot geometry is ours). A
+      // "staying" ship does not follow: the reference routes staying
+      // escorts independent of their parent (AI.cpp:1244-1245), and the
+      // stay gate below holds them where they are.
       const facingRad = (ctx.player.facing * Math.PI) / 180;
       const backX = -Math.sin(facingRad);
       const backY = Math.cos(facingRad);
@@ -792,6 +816,21 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     // Cruise: choose a destination if it has none — a planet to land on, a
     // linked system to jump to, or hover (AI.cpp:2102).
     if (!ship.target && !ship.targetSystem && !ship.hover) {
+      // The stay gate (StayOrLinger, AI.cpp:373-377, gating the destination
+      // choice at :2100-2104): a "staying" ship never roams — it holds
+      // station. It still fights (the combat branch above runs first). A
+      // ship carrying both fleeing and staying flees the fight (ShouldFlee
+      // reads the fleeing token first, AI.cpp:354-356) and then holds here
+      // (StayOrLinger reads staying first, AI.cpp:376-377) — both gates
+      // above mirror that pair.
+      if (shouldStay(ship.personality)) {
+        ship.state.vx *= 0.9;
+        ship.state.vy *= 0.9;
+        ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
+        ship.state.x += ship.state.vx;
+        ship.state.y += ship.state.vy;
+        continue;
+      }
       const choice = chooseRoam(
         {
           x: ship.state.x,
@@ -1019,18 +1058,20 @@ function pickFlotsamTarget(
 //     belt radius is not in the traffic step's world, and a miner with no
 //     target simply roams (the cone gate catches minables as it flies).
 //   - IsSpecial bypasses the budget (AI.cpp:1071): no traffic hull is
-//     special. shouldFlee/strandedWithHelper (AI.cpp:1067): no flight-from-
-//     danger or helper model exists here.
+//     special. strandedWithHelper (AI.cpp:1067): no stranding or helper
+//     model exists here. The !shouldFlee gate (AI.cpp:1066) is wired (wave
+//     4A) through miningView.shouldFlee — the view's ShouldFlee reads.
 function stepMining(
   ship: TrafficShip,
   ctx: TrafficStepContext,
   counter: { count: number },
 ): boolean {
   // The outer gate (AI.cpp:1067): an engaged ship (holding a combat target)
-  // does not mine — and does not spend its budget either (the gate fails
-  // before the counters run). maxMinerCount is 0 when the system holds no
-  // minables (AI.cpp:778).
+  // or a ship that should flee does not mine — and does not spend its budget
+  // either (the gate fails before the counters run). maxMinerCount is 0 when
+  // the system holds no minables (AI.cpp:778).
   if (ctx.miningView!.engaged(ship)) return false;
+  if (ctx.miningView!.shouldFlee?.(ship)) return false;
   if (ctx.minables.length === 0) {
     ship.mineId = -1;
     return false;

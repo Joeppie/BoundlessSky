@@ -11,10 +11,12 @@ import {
   isLingering,
   isSurveillance,
   lingerSeconds,
+  npcLaunchesWithPlayer,
   pickVariant,
   resolveNpcFleetHulls,
   rollArrivalFleets,
   rollSeededFleets,
+  shouldStay,
   type FleetWorld,
   type NpcFleetSpec,
 } from './Fleets';
@@ -73,6 +75,37 @@ describe('personality traits', () => {
     expect(isSurveillance(['surveillance', 'lingering'])).toBe(true);
     expect(isLingering(['lingering'])).toBe(true);
     expect(isDerelict(['heroic'])).toBe(false);
+  });
+
+  it('the helpers read through the catalog (src/game/Personality.ts)', () => {
+    // The stored token lists carry the folded-in confusion line (FleetData
+    // keeps both tokens; the reference parses them into a Confusion this
+    // build does not model) — they read as no trait.
+    expect(isDerelict(['confusion', 'miner', 'derelict'])).toBe(true);
+    expect(isLingering(['confusion', 'miner'])).toBe(false);
+    // The composite token resolves (Personality.cpp:112-115).
+    expect(isDerelict(['heroic'])).toBe(false);
+    expect(isSurveillance(['heroic', 'surveillance'])).toBe(true);
+  });
+
+  it('the stay gate reads the staying trait (StayOrLinger, AI.cpp:373-377)', () => {
+    expect(shouldStay(['staying'])).toBe(true);
+    expect(shouldStay(['staying', 'waiting'])).toBe(true);
+    expect(shouldStay(['heroic'])).toBe(false);
+    expect(shouldStay([])).toBe(false);
+  });
+
+  it('the NPC launch gate (Engine.cpp:308-320)', () => {
+    // A launching block launches regardless of the player's planet.
+    expect(npcLaunchesWithPlayer(['launching'], false)).toBe(true);
+    // An ordinary block launches with the player's planet, unless it is
+    // staying or waiting (those are placed already in action).
+    expect(npcLaunchesWithPlayer([], true)).toBe(true);
+    expect(npcLaunchesWithPlayer(['staying'], true)).toBe(false);
+    expect(npcLaunchesWithPlayer(['waiting'], true)).toBe(false);
+    // No player planet: nothing to launch from.
+    expect(npcLaunchesWithPlayer([], false)).toBe(false);
+    expect(npcLaunchesWithPlayer(['timid', 'escort'], true)).toBe(true);
   });
 
   it('a lingering ship stays for a quarter of the minimum period', () => {

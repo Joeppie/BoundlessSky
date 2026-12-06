@@ -71,7 +71,13 @@
 // — the reference's AI::AimTurrets, reduced as its header records).
 // Traffic return fire is implemented (src/game/TrafficCombat.ts — the
 // reference's attack AI): hostile traffic turns, approaches and shoots, so
-// the player's damage pipeline is live.
+// the player's damage pipeline is live. The personality catalog is wired
+// beyond the intro scale (wave 4A — src/game/Personality.ts): the combat
+// AI's target choice runs the reference's FindTarget modifiers (nemesis,
+// merciful, disables, plunders, hunting, vindictive — AI.cpp:1554-1727),
+// the retreat decision runs ShouldFlee (AI.cpp:350-370, :918-957), and the
+// stay / launch / mining gates read the catalog (AI.cpp:373-377,
+// Engine.cpp:308-320, AI.cpp:1066).
 
 import { createScreen, playEnter, type Panel } from './Panel';
 import { MapScreen } from './MapScreen';
@@ -111,6 +117,7 @@ import {
   assembleTrafficShip,
   trafficGivenName,
   crossesDisabledBoundary,
+  isCarriableHull,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
   type TrafficMinable,
@@ -126,16 +133,19 @@ import {
   AIM_TOLERANCE_DEG,
   angleDelta,
   facingToward,
+  healthFraction,
   noCombatState,
+  shouldFlee,
   stepTrafficCombatAI,
   type CombatantView,
   type TrafficCombatState,
 } from '../game/TrafficCombat';
+import { Personality } from '../game/Personality';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadPhrases } from '../data/PhraseData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
 import { loadGovernments } from '../data/GovernmentData';
-import { raidFleetsFor, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
+import { raidFleetsFor, npcLaunchesWithPlayer, type FleetLinkDir, type FleetPlanetInfo } from '../game/Fleets';
 import { Politics } from '../game/Politics';
 import { hail, playerHailSubstitutions } from '../game/Hails';
 import type { ShipInfo } from '../game/ShipInfo';
@@ -174,6 +184,7 @@ import {
   canPickUp,
   transferFlotsam,
   flotsamPickupRadius,
+  trafficHoldFree,
   type MinableInstance,
   type FlotsamItem,
 } from '../game/Harvest';
@@ -481,6 +492,14 @@ export class FlightScreen {
   // Per-ship combat AI and weapon systems for traffic (stepTrafficCombat).
   private trafficAI = new Map<TrafficShip, TrafficCombatState>();
   private trafficSystems = new Map<TrafficShip, WeaponSystem>();
+  // The resolved personalities of the traffic ships (src/game/Personality.ts
+  // — the reference's Personality class over the stored token lists), built
+  // lazily once per ship (wave 4A: the combat AI's target choice and retreat
+  // decision read them).
+  private trafficPersona = new Map<TrafficShip, Personality>();
+  // The armed flag per traffic ship (IsArmed — the mount resolution the
+  // combat views read), cached once per ship.
+  private trafficArmed = new Map<TrafficShip, boolean>();
   // Opt-in frame timing for the performance harness (scripts/perf-swarm.mjs):
   // engine steps split into traffic+sim and weapons, plus the render pass.
   private perfTiming = false;
@@ -1594,16 +1613,22 @@ export class FlightScreen {
   //   - Escorts ("timid escort" — IsEscort): keep a formation slot behind
   //     the player (the reference's escorts follow their parent, AI.cpp:
   //     2264-2268, and route to the parent's system, AI.cpp:2277-2298).
-  //     "Timid" flight-from-danger is not modeled. Fleet-converted ships
-  //     follow like the block's own — the reference chains them to the
-  //     NPC flagship (Engine.cpp:426-437), whose flagship follows the
-  //     player; this build has them follow the player directly.
+  //     The timid flight-from-danger is the combat AI's retreat decision
+  //     (wave 4A — AI.cpp:350-370, :918-957, via TrafficCombat.shouldFlee);
+  //     the timid stay-near-parent arm (AI.cpp:1282-1284) is covered by the
+  //     formation slot itself. Fleet-converted ships follow like the block's
+  //     own — the reference chains them to the NPC flagship (Engine.cpp:
+  //     426-437), whose flagship follows the player; this build has them
+  //     follow the player directly.
   //   - Plunderers ("plunders" / "entering plunders"): fight via the
   //     traffic combat AI — the politics hostility test (Pirate and
-  //     "Merchant (Hostile)" are the player's enemies; the reference's
-  //     plunders targeting, AI.cpp:4152, also takes non-enemy cargo ships,
-  //     which this build does not). "Entering" places them at the
-  //     hyperspace entry ring (Fleet::Enter via NPC.cpp:686-687).
+  //     "Merchant (Hostile)" are the player's enemies), plus the reference's
+  //     plunders target preferences and disabled-target fire gate (wave 4A —
+  //     AI.cpp:1682-1694, :4151-4152, :4281-4283). The boarding itself —
+  //     flying to a disabled target, taking its cargo (Ship::Board's
+  //     autoPlunder, Ship.cpp:2395, :2494-2507) — has no model here (no
+  //     Command::BOARD, no ship-to-ship cargo transfer). "Entering" places
+  //     them at the hyperspace entry ring (Fleet::Enter via NPC.cpp:686-687).
   // Further reductions (the NPC.ts header plus these):
   //   - Home system: a block's ships live in the block's `system`, or in the
   //     mission's origin system when the block states none (the instantiate
@@ -1662,12 +1687,13 @@ export class FlightScreen {
   // One NPC ship into the traffic list. The entry mode follows the block's
   // personality and the view: "entering" ships arrive from hyperspace at the
   // entry ring (Fleet::Enter via NPC.cpp:686-687, the ring at Fleet.cpp:459-462);
-  // a takeoff from a planet launches them at the planet's surface (the escort
-  // conversation's "they'll take off behind us"); anything else is placed
-  // around the player (the reference places around the system center / an
-  // inhabited planet, Fleet::Place). Escorts keep a formation slot behind
-  // the player (the reference's escorts follow their parent, AI.cpp:2267
-  // area; the slot geometry is ours, as in the test swarm).
+  // a takeoff from a planet launches them at the planet's surface — gated on
+  // the launch traits (Engine.cpp:308-320: staying and waiting blocks are
+  // placed instead, launching blocks always launch; wave 4A); anything else
+  // is placed around the player (the reference places around the system
+  // center / an inhabited planet, Fleet::Place). Escorts keep a formation
+  // slot behind the player (the reference's escorts follow their parent,
+  // AI.cpp:2267 area; the slot geometry is ours, as in the test swarm).
   private spawnNpcShip(
     mission: Mission,
     npc: NPC,
@@ -1714,7 +1740,13 @@ export class FlightScreen {
       y = Math.sin(angle) * r;
       facing = Math.random() * 360;
       visual = 'warp-in';
-    } else if (this.launchedFromPlanet && this.spawnPlanet) {
+    } else if (this.launchedFromPlanet && this.spawnPlanet
+      // The launch gate (Engine.cpp:308-320, wave 4A): the ship launches
+      // with the player from the planet they left unless the block is
+      // staying or waiting; a "launching" block launches regardless
+      // (Fleets.npcLaunchesWithPlayer — the reference's CanLand and
+      // hasOwnPlanet arms have no model here).
+      && npcLaunchesWithPlayer(npc.personality, true)) {
       // Take off from the planet the player left, on its surface (the fleet
       // takeoff placement, Traffic.ts instantiate).
       const planet = this.spawnPlanet;
@@ -2106,6 +2138,17 @@ export class FlightScreen {
 
   // --- traffic combat (src/game/TrafficCombat.ts) -----------------------------
 
+  // The resolved personality of one traffic ship (src/game/Personality.ts),
+  // built once per ship from the stored token lists.
+  private shipPersonality(ship: TrafficShip): Personality {
+    let persona = this.trafficPersona.get(ship);
+    if (!persona) {
+      persona = new Personality(ship.personality);
+      this.trafficPersona.set(ship, persona);
+    }
+    return persona;
+  }
+
   // The combat state and weapon system for one traffic ship, built lazily
   // from the hull's default outfits once the weapon specs are loaded. A hull
   // with no weapon outfits gets nothing: unarmed ships never fight.
@@ -2122,13 +2165,18 @@ export class FlightScreen {
     const mounts = createWeaponMounts(this.weaponInfos, installed);
     if (mounts.length === 0) return null;
     let range = 0;
+    let minRange = Infinity;
     let speed = 0;
     for (const mount of mounts) {
       range = Math.max(range, mount.spec.range);
+      minRange = Math.min(minRange, mount.spec.range);
       speed = Math.max(speed, mount.spec.velocity + mount.spec.randomVelocity / 2);
     }
     const state = noCombatState();
     state.maxRange = range;
+    // The engagement band's long-weapon arm reads the shortest weapon range
+    // (AI.cpp:1616-1618 — every weapon out-ranging 1000 engages 1.5× max).
+    state.minRange = Number.isFinite(minRange) ? minRange : 0;
     state.projectileSpeed = speed;
     const system = new WeaponSystem(mounts);
     this.trafficAI.set(ship, state);
@@ -2142,14 +2190,53 @@ export class FlightScreen {
   // next stepTraffic) and fires when a mount is ready inside the aim gate.
   // Events ride the same handler as the player's — with distant fire sounds
   // muted (TRAFFIC_FIRE_SOUND_RADIUS).
+  //
+  // Wave 4A — the personality wiring (src/game/Personality.ts catalog):
+  //   - the views carry the FindTarget modifiers' reads (disabled / fleeing /
+  //     armed / health / player / escort — AI.cpp:1554-1727);
+  //   - the AI runs with the ship's resolved personality: the engagement
+  //     band, the nemesis / merciful / disables / plunders / unarmed /
+  //     nearly-dead modifiers, the old-target rules and the vindictive keep;
+  //   - the flee context runs AI::ShouldFlee (AI.cpp:350-370) + the flee
+  //     action (AI.cpp:918-957) — a ship that should flee drops its enemy
+  //     target and heads for the exit; the flag mirrors onto the ship (a
+  //     fleeing ship does not linger, AI.cpp:384);
+  //   - the disabled-target fire gate (AI.cpp:4151-4152, :4249-4251,
+  //     :4281-4283): disables and plunders ships hold fire on disabled
+  //     targets — the plunders rationale is boarding them for their cargo
+  //     (no boarding model here, documented); the reference's homing-weapon
+  //     arm (:4249-4251) has no counterpart (no served homing weapons).
   private stepTrafficCombat(): void {
     const politics = this.trafficFleet?.politics ?? null;
-    if (!politics || !this.weaponInfos) return;
+    const weaponInfos = this.weaponInfos;
+    if (!politics || !weaponInfos) return;
     // The combatants take damage (shields/hull); the AI sees the same bodies
-    // as views carrying the government the hostility test reads.
+    // as views carrying the government the hostility test reads, plus the
+    // FindTarget modifiers' reads.
     const combatants: Combatant[] = [];
     const views: CombatantView[] = [];
-    const observe = (c: Combatant, government: string): void => {
+    // The armed flag (IsArmed — the mount resolution miningView.armed runs),
+    // cached per ship for the views (a hull's outfits never change during a
+    // view's lifetime).
+    const isArmed = (ship: TrafficShip): boolean => {
+      let armed = this.trafficArmed.get(ship);
+      if (armed === undefined) {
+        const model = this.trafficFleet?.catalog.get(ship.name);
+        armed = !!model
+          && createWeaponMounts(
+            weaponInfos,
+            model.outfits.map((o) => ({ name: o.name, count: o.count })),
+          ).length > 0;
+        this.trafficArmed.set(ship, armed);
+      }
+      return armed;
+    };
+    // ShieldFraction + HullFraction (Entity.cpp:47-60, each clamped): the
+    // "focus on nearly dead ships" read (AI.cpp:1698).
+    const healthOf = (c: Combatant): number =>
+      (c.maxShields ? Math.min(1, Math.max(0, c.shields) / c.maxShields) : 0)
+      + (c.maxHull ? Math.min(1, Math.max(0, c.hull) / c.maxHull) : 1);
+    const observe = (c: Combatant, government: string, flags: Partial<CombatantView>): void => {
       combatants.push(c);
       views.push({
         id: c.id,
@@ -2160,17 +2247,40 @@ export class FlightScreen {
         radius: c.radius,
         government,
         dead: c.dead,
+        ...flags,
       });
     };
     const pc = this.playerCombat;
-    if (pc) observe(pc, PLAYER_GOVERNMENT);
+    if (pc) {
+      // The nemesis filter's player arm (AI.cpp:1634-1637): the player's
+      // owned ships. The player is never disabled or fleeing in this build
+      // (no player disable model — checkDisabledTransition routes traffic).
+      observe(pc, PLAYER_GOVERNMENT, {
+        player: true,
+        armed: (this.weaponSystem?.mounts.length ?? 0) > 0,
+        health: healthOf(pc),
+      });
+    }
     for (const ship of this.traffic) {
       if (ship.dead) continue;
       const entry = this.trafficCombatant(ship);
       if (!entry) continue;
-      observe(entry.combat, ship.government);
+      observe(entry.combat, ship.government, {
+        disabled: ship.disabled,
+        fleeing: ship.fleeing,
+        armed: isArmed(ship),
+        health: healthOf(entry.combat),
+        escort: this.shipPersonality(ship).isEscort(),
+      });
     }
     const governmentOf = new Map(views.map((c) => [c.id, c.government]));
+    const viewOf = new Map(views.map((c) => [c.id, c]));
+    // The flee check's "somewhere to flee to" reads (AI.cpp:926-938): the
+    // system's links (the traffic tick) and any inhabited planet. The
+    // reference's CanLand travel-restriction arm (Ship.cpp:3057-3069) has
+    // no model here — any inhabited planet counts (documented).
+    const linksAvailable = (this.trafficFleet?.links.length ?? 0) > 0;
+    const inhabitedPlanet = this.landable.some((l) => l.spec?.inhabited ?? false);
     for (const ship of this.traffic) {
       if (ship.dead) continue;
       // A disabled ship cannot fight (CannotAct, Ship.cpp:2973-2981): no
@@ -2181,19 +2291,63 @@ export class FlightScreen {
       if (!pair) continue;
       const selfEntry = this.trafficCombat.get(ship);
       if (!selfEntry) continue;
+      const persona = this.shipPersonality(ship);
+      const model = this.trafficFleet?.catalog.get(ship.name);
       const target = stepTrafficCombatAI(
-        { id: selfEntry.combat.id, government: ship.government, state: ship.state, physics: ship.physics },
+        {
+          id: selfEntry.combat.id,
+          government: ship.government,
+          state: ship.state,
+          physics: ship.physics,
+          personality: persona,
+          // Cargo().Free() — the getaway retreat arm (AI.cpp:367) and the
+          // plunder capacity (AI.cpp:1620).
+          holdFree: trafficHoldFree(ship.hold),
+          // CanBeCarried (AI.cpp:1620): a carriable hull cannot plunder.
+          carriable: model ? isCarriableHull(model) : false,
+        },
         pair.state,
-        { candidates: views, isEnemy: (a, b) => politics.isEnemy(a, b) },
+        {
+          candidates: views,
+          isEnemy: (a, b) => politics.isEnemy(a, b),
+          // The parent gate (AI.cpp:930): an escort's parent is the player
+          // (the follow slot), never its enemy — parentIsEnemy reads false.
+          flee: {
+            healthFraction: healthFraction(
+              selfEntry.combat.hull,
+              selfEntry.combat.maxHull,
+              selfEntry.combat.shields,
+              selfEntry.combat.maxShields,
+              ship.minimumHull,
+            ),
+            holdFree: trafficHoldFree(ship.hold),
+            hasParent: ship.follow != null,
+            parentIsEnemy: false,
+            jumps: ship.jumps,
+            linksAvailable,
+            hasJumpDrive: ship.jumps > 0,
+            inhabitedPlanet,
+          },
+        },
       );
+      // The fleeing flag mirrors onto the ship (the stepTraffic lingering
+      // gate reads it — AI.cpp:384).
+      ship.fleeing = pair.state.fleeing;
       // The fire gate: the combat aim, or — a ship mining with no combat
       // target (AI.cpp:1067's !target gate) — the aim at its asteroid (the
       // reference's AutoFire on the asteroid target, AI.cpp:3355-3356).
       const mining = !target && ship.mineId >= 0;
       if (!target && !mining) continue;
-      const firing = (target
-        ? pair.state.aimOk
-        : this.miningAimOk(ship, pair.state.maxRange))
+      // The disabled-target fire gate (AI.cpp:4249-4251/:4281-4283): the
+      // ship holds fire on a disabled target when its personality disables
+      // (keep the wreck disabled) or plunders (board it for the cargo — no
+      // boarding model here, so the hold-fire stands; documented).
+      const targetDisabled = target ? viewOf.get(target.id)?.disabled === true : false;
+      const holdFireOnDisabled = targetDisabled && (persona.disables() || persona.plunders());
+      const firing = !holdFireOnDisabled
+        && (target
+          ? pair.state.aimOk
+          : this.miningAimOk(ship, pair.state.maxRange))
         && pair.system.mounts.some((m) => m.cooldown <= 0);
       // The turret aim target: the combat target, or — a ship mining with no
       // combat target — its asteroid (the reference's AimTurrets aims at the
@@ -2852,6 +3006,29 @@ export class FlightScreen {
           return createWeaponMounts(this.weaponInfos, installed).length > 0;
         },
         engaged: (ship) => this.trafficAI.get(ship)?.targetId != null,
+        // The !shouldFlee gate (AI.cpp:1066, wave 4A): the ship's raw
+        // ShouldFlee reads (AI.cpp:350-370) — the health from its combat
+        // adapter, the getaway hold arm, the parent gate. An unarmed ship
+        // carries no combat adapter: its health reads full (it never holds a
+        // combat target, and the flee block needs one anyway).
+        shouldFlee: (ship) => {
+          const entry = this.trafficCombat.get(ship);
+          const health = entry
+            ? healthFraction(
+              entry.combat.hull,
+              entry.combat.maxHull,
+              entry.combat.shields,
+              entry.combat.maxShields,
+              ship.minimumHull,
+            )
+            : 1;
+          return shouldFlee({
+            personality: this.shipPersonality(ship),
+            healthFraction: health,
+            holdFree: trafficHoldFree(ship.hold),
+            hasParent: ship.follow != null,
+          });
+        },
       },
     };
     const t0 = this.perfTiming ? performance.now() : 0;

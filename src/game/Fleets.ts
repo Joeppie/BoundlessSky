@@ -42,6 +42,7 @@ import type { GovernmentInfo } from '../data/GovernmentData';
 import type { Ship } from './Ship';
 import type { FleetEvent, SystemRaidFleet } from './System';
 import { PLAYER_GOVERNMENT, Politics } from './Politics';
+import { Personality } from './Personality';
 
 // A linked system as a direction from the system center (unit vector in the
 // clock-orientation plane: 0 degrees = up = -y), for the facing-weighted roam
@@ -105,17 +106,43 @@ export type RoamChoice =
   | { kind: 'system'; name: string }
   | { kind: 'hover' };
 
-// The personality traits that move ships (Personality.h). The rest (heroic,
-// confidential, uninterested, ...) steer combat, which this milestone has
-// none of.
-export function isDerelict(personality: string[]): boolean {
-  return personality.includes('derelict');
+// The personality traits that move ships (Personality.h) — read through the
+// catalog (src/game/Personality.ts) so the stored token lists (composite
+// tokens, the folded-in confusion names) resolve the reference's way. The
+// combat traits (nemesis, plunders, ...) are read by the combat AI
+// (src/game/TrafficCombat.ts, wave 4A).
+export function isDerelict(personality: readonly string[]): boolean {
+  return new Personality(personality).isDerelict();
 }
-export function isSurveillance(personality: string[]): boolean {
-  return personality.includes('surveillance');
+export function isSurveillance(personality: readonly string[]): boolean {
+  return new Personality(personality).isSurveillance();
 }
-export function isLingering(personality: string[]): boolean {
-  return personality.includes('lingering');
+export function isLingering(personality: readonly string[]): boolean {
+  return new Personality(personality).isLingering();
+}
+// The stay gate (AI::StayOrLinger, AI.cpp:373-377): a "staying" ship never
+// roams — it holds station (the roam gate at AI.cpp:2100-2104). The two
+// StayOrLinger arms that follow have no model here (documented): a ship
+// hostile to its parent stays (AI.cpp:379-383 — our escorts' parent is the
+// player, never hostile), and a fleeing ship does not linger (AI.cpp:384 —
+// the fleeing flag is read in src/game/Traffic.ts stepTraffic).
+export function shouldStay(personality: readonly string[]): boolean {
+  return new Personality(personality).isStaying();
+}
+// The mission-NPC launch gate (Engine.cpp:308-320): whether a block's ship
+// launches with the player from the planet they left, or is placed already
+// in action. The reference's launchesWithPlayer requires the player's planet
+// to be landable for the ship (CanLand — no travel-restriction model here,
+// so any planet counts) and the block not staying or waiting; a "launching"
+// block launches regardless. The third arm (hasOwnPlanet && !object) has no
+// model: NPC ships carry no planet of their own.
+export function npcLaunchesWithPlayer(
+  personality: readonly string[],
+  hasPlayerPlanet: boolean,
+): boolean {
+  const p = new Personality(personality);
+  return p.isLaunching()
+    || (hasPlayerPlanet && !p.isStaying() && !p.isWaiting());
 }
 
 // Whether a set of hulls can reach another system at all (the reference's

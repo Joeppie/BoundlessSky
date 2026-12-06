@@ -192,6 +192,22 @@ describe('the mining gates (AI.cpp:1067-1098)', () => {
     expect(fresh.mineId).toBe(3);
   });
 
+  it('a ship that should flee stops mining — the !shouldFlee gate, AI.cpp:1066', () => {
+    // Wave 4A: the view's ShouldFlee reads (AI.cpp:350-370) gate mining the
+    // way the engaged gate does — a badly damaged miner runs instead.
+    const fleeing = { armed: () => true, engaged: () => false, shouldFlee: () => true };
+    const miner = sparrowMiner();
+    stepTraffic([miner], harvestCtx([], { minables, miningView: fleeing }));
+    expect(miner.mineId).toBe(-1);
+    // The budget does not spend either — the gate fails before the counters
+    // run (the engaged gate's note).
+    expect(miner.miningFrames).toBe(0);
+    // The control: the same ship without the flee gate mines.
+    const fresh = sparrowMiner();
+    stepTraffic([fresh], harvestCtx([], { minables, miningView }));
+    expect(fresh.mineId).toBe(3);
+  });
+
   it('an engaged ship neither mines nor spends its budget (AI.cpp:1067)', () => {
     // The outer gate fails before the counters run: the combat-target gate
     // is checked first, so miningFrames stays at 0.
