@@ -49,6 +49,26 @@ describe('parseSystem (the real Rutilicus system)', () => {
     ]);
   });
 
+  it('warns and skips a raid line with no fleet name', () => {
+    const warnings: string[] = [];
+    const root = parseData('system "Test"\n\traid\n\traid "pirate raid"\n');
+    const parsed = parseSystem(root.children[0]!, { onWarn: (m) => warnings.push(m) });
+    expect(parsed.raidFleets).toEqual([{ name: 'pirate raid', minAttraction: 2, maxAttraction: 0 }]);
+    expect(warnings.some(w => w.includes('raid line with no fleet'))).toBe(true);
+    // No collector wired: the malformed line is still skipped, not thrown —
+    // the loaders parse without onWarn on paths the app does not warn on.
+    expect(() => parseSystem(root.children[0]!)).not.toThrow();
+  });
+
+  it('reads a non-numeric attraction as 0 and warns (DataNode.cpp:121-131)', () => {
+    const warnings: string[] = [];
+    const root = parseData('system "Test"\n\traid "Broken" abc 5\n');
+    const parsed = parseSystem(root.children[0]!, { onWarn: (m) => warnings.push(m) });
+    expect(parsed.raidFleets).toEqual([{ name: 'Broken', minAttraction: 0, maxAttraction: 5 }]);
+    expect(warnings.some(w => w.includes('is not a number'))).toBe(true);
+    expect(() => parseSystem(root.children[0]!)).not.toThrow();
+  });
+
   it('lists the planets — named New Boston, with scenery', () => {
     expect(system.planets.length).toBe(5);
     const newBoston = system.planets.find(p => p.name === 'New Boston')!;

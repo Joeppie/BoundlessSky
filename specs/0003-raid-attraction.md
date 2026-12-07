@@ -40,7 +40,9 @@ Unfettered" 8` at :850). Port: `src/game/System.ts` (system raid lines),
   including 0 — THE SYSTEM SHALL use the stated value rather than the
   default: the reference's defaults apply only to an absent token
   (RaidFleet.cpp:46-47). WHEN the stated token is not a number, THE
-  SYSTEM SHALL warn and read 0 (DataNode.cpp:126-131).
+  SYSTEM SHALL warn and read 0 (DataNode.cpp:126-131). WHEN a raid line
+  carries no fleet name, THE SYSTEM SHALL warn and skip the line (the
+  parsers' shared malformed-line discipline).
 - REQ-0003.4 WHEN computing a raid's per-roll probability, THE SYSTEM
   SHALL block above a positive maximum, then scale the attraction below
   the minimum: 0.005 × (fleet attraction − minimum attraction)
@@ -76,25 +78,44 @@ Unfettered" 8` at :850). Port: `src/game/System.ts` (system raid lines),
   THEN the result is 0 at and below the floor, 0.005 × (a − 2) above it;
   a raid with a positive maximum blocks any attraction above it and scales
   below it.
+- Scenario: one-number raid line in the real data (REQ-0003.1,
+  REQ-0003.2; test src/data/GovernmentData.test.ts)
+  GIVEN the real governments.txt line `raid "Large Plundering
+  Unfettered" 8` (government "Hai (Unfettered)", :850)
+  WHEN parsed
+  THEN minAttraction is 8 and maxAttraction is 0 (absent-token default).
+- Scenario: malformed raid lines (REQ-0003.3; tests
+  src/data/SystemData.test.ts, src/data/GovernmentData.test.ts)
+  GIVEN a `raid` line with no fleet name, and one whose attraction token
+  is not a number
+  WHEN parsed
+  THEN the no-fleet line is skipped with a warning, and the non-numeric
+  attraction reads as 0 with a warning (DataNode.cpp:121-131).
 
 ## Tasks
 
-- [ ] Swap the parse order in System.ts and GovernmentData.ts; drop the
+- [x] Swap the parse order in System.ts and GovernmentData.ts; drop the
   `|| default` coercions; reorder the two interfaces min-first
   (REQ-0003.1, REQ-0003.2, REQ-0003.3)
-- [ ] Correct the band descriptions in the System.ts, GovernmentData.ts
+- [x] Correct the band descriptions in the System.ts, GovernmentData.ts
   and Fleets.ts comments (REQ-0003.1, REQ-0003.4)
-- [ ] Re-anchor the parser tests to the reference's order, defaults and
+- [x] Re-anchor the parser tests to the reference's order, defaults and
   the stated-zero case (REQ-0003.1-3)
-- [ ] Re-anchor the raidAttraction band test to reference-shaped values
+- [x] Re-anchor the raidAttraction band test to reference-shaped values
   (REQ-0003.4)
+- [x] mutation survivors triaged (2026-12-07): the changed-hunk survivors
+  closed with four fix seeds — the no-fleet warning and the non-numeric
+  token path in both parsers, and the real-data one-number oracle
+  (REQ-0003.3); the pre-existing survivors in unchanged code are recorded
+  in docs/feedback-log.md, out of this change set's scope
 
 ## Tests
 
 - src/data/SystemData.test.ts — raid line parsing: bare, two-number,
-  stated zero (REQ-0003.1-3)
-- src/data/GovernmentData.test.ts — the real governments.txt `pirate raid`
-  line (REQ-0003.2)
+  stated zero, no-fleet warning, non-numeric token (REQ-0003.1-3)
+- src/data/GovernmentData.test.ts — the real governments.txt raid lines:
+  the bare pirate line (REQ-0003.2), the one-number Hai (Unfettered) line
+  (REQ-0003.1-2), and the malformed-line warnings (REQ-0003.3)
 - src/game/Fleets.test.ts — raidAttraction floor and ceiling gates
   (REQ-0003.4)
 
