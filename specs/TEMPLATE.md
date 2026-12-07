@@ -1,10 +1,11 @@
 # SPEC-NNNN — <title>
 
-Status: proposed | accepted | superseded by SPEC-MMMM
+Status: proposed | accepted | superseded by SPEC-MMMM (the owner moves
+proposed → accepted at review; a superseded spec is marked, never deleted)
 Pin: <agentic-stack commit this spec template was taken from>
 
-Parity row: <the docs/PARITY.md row this implements, or "new behavior —
-deviation entry required">
+Parity rows: <the docs/PARITY.md rows this spec covers; each REQ traces to
+one of them, or to a deviation entry for new behavior>
 
 Reference: <endless-sky source files, functions and line numbers the
 behavior is taken from; data files where the content is data>
@@ -12,7 +13,9 @@ behavior is taken from; data files where the content is data>
 ## Requirements
 
 Each requirement is one sentence, EARS-style (WHEN ... THE SYSTEM SHALL ...),
-with its own ID. Tasks, scenarios, tests and commits cite these IDs.
+with its own ID. Tasks, scenarios, tests and commits cite these IDs. IDs
+are never reused; a withdrawn requirement keeps its ID with a withdrawn
+note; it is never deleted.
 
 - REQ-NNNN.1 WHEN ... THE SYSTEM SHALL ...
 - REQ-NNNN.2 ...

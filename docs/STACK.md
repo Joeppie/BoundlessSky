@@ -1,7 +1,7 @@
 # Agentic stack — what governs changes here
 
 The way of working lives in the agentic-stack repo:
-/home/joep/Source/agentic-stack (pin: e1c073c, recorded at apply time).
+/home/joep/Source/agentic-stack (pin: c1672be, recorded 2026-12-07).
 Update path: re-copy the files below from the pin and diff.
 
 Copies in this repo (the stack repo is the single source of truth):
