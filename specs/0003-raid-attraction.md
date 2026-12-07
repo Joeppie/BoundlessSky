@@ -1,6 +1,7 @@
 # SPEC-0003 — Raid attraction band parsing
 
-Status: proposed
+Status: accepted — owner decision 2026-12-07 (the hold pending the debt
+cleanup was revisited; merge instruction given the same day).
 Pin: agentic-stack@15b6920 (template unchanged since its re-copy at
 c1672be).
 
