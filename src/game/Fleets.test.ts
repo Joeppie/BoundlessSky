@@ -551,7 +551,10 @@ describe('raid fleets', () => {
     // max 0, no ceiling (RaidFleet.cpp:46-47; PlayerInfo.cpp:1569).
     const raid = { name: 'pirate raid', minAttraction: 2, maxAttraction: 0 };
     // Pirate reputation -10: the player is its enemy.
-    // At and below the floor the scaled attraction is zero or less — no raid.
+    // Below the floor the port returns the negative scaled value (no
+    // clamp — REQ-0003.4's clamp equivalence); at the floor it is 0. The
+    // callers skip non-positive results (Traffic.ts:734-735).
+    expect(raidAttraction(p, raid, defs, 1)).toBeCloseTo(-0.005, 6);
     expect(raidAttraction(p, raid, defs, 2)).toBe(0);
     expect(raidAttraction(p, raid, defs, 5)).toBeCloseTo(0.015, 6);
     // Above a positive maximum: no raid (PlayerInfo.cpp:1569-1570).

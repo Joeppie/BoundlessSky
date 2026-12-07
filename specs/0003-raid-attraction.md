@@ -75,9 +75,11 @@ Unfettered" 8` at :850). Port: `src/game/System.ts` (system raid lines),
 - Scenario: the band gates (REQ-0003.4; test src/game/Fleets.test.ts)
   GIVEN a raid with min 2, max 0 and a player with fleet attraction a
   WHEN raidAttraction runs
-  THEN the result is 0 at and below the floor, 0.005 × (a − 2) above it;
-  a raid with a positive maximum blocks any attraction above it and scales
-  below it.
+  THEN the result is ≤ 0 at and below the floor — below it the port
+  returns the negative scaled value, no clamp; the callers skip
+  non-positive results (Traffic.ts:734-735, Cheats.ts:135-136) — and
+  0.005 × (a − 2) above it; a raid with a positive maximum blocks any
+  attraction above it and scales below it.
 - Scenario: one-number raid line in the real data (REQ-0003.1,
   REQ-0003.2; test src/data/GovernmentData.test.ts)
   GIVEN the real governments.txt line `raid "Large Plundering
@@ -108,6 +110,11 @@ Unfettered" 8` at :850). Port: `src/game/System.ts` (system raid lines),
   token path in both parsers, and the real-data one-number oracle
   (REQ-0003.3); the pre-existing survivors in unchanged code are recorded
   in docs/feedback-log.md, out of this change set's scope
+- [x] review round 1 findings addressed (2026-12-07): the feedback-log
+  mutation entry corrected to Stryker's raw score (308/433 = 71.13%,
+  timeouts counted as detected per mutation-testing-metrics); the
+  band-gates scenario reworded to the ≤ 0 boundary the port actually
+  returns, with the below-floor assertion added (REQ-0003.4)
 
 ## Tests
 
