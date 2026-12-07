@@ -27,8 +27,8 @@ export const DEPRECIATION_MAX_AGE = 1000;
 
 // The reference's Depreciation::Depreciate(age) — the value fraction for an
 // item of the given age in days: full value through the grace period, then a
-// daily decay times a linear taper, down to the minimum at max age
-// (Depreciation.cpp:365-378).
+// daily decay times a linear taper, down to the minimum at MaxAge (max age +
+// grace period) (Depreciation.cpp:363-375).
 export function depreciateFraction(age: number): number {
   if (age <= DEPRECIATION_GRACE_PERIOD) return 1.;
 
@@ -37,7 +37,7 @@ export function depreciateFraction(age: number): number {
 
   const effectiveAge = age - DEPRECIATION_GRACE_PERIOD;
   const daily = Math.pow(DEPRECIATION_DAILY, effectiveAge);
-  const linear = (DEPRECIATION_MAX_AGE - effectiveAge) / DEPRECIATION_MAX_AGE;
+  const linear = (maxAge - effectiveAge) / maxAge;
   return DEPRECIATION_MIN + (1. - DEPRECIATION_MIN) * daily * linear;
 }
 
