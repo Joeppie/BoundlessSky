@@ -17,6 +17,7 @@
     "perf:swarm": "node scripts/perf-swarm.mjs",
     "conformance": "bash scripts/conformance.sh . fast",
     "conformance:full": "bash scripts/conformance.sh . full",
+    "coverage": "vitest run --coverage",
     "mutation": "npx stryker run"
   },
   "devDependencies": {
@@ -28,6 +29,7 @@
     "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
+    "@vitest/coverage-v8": "^5.1.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",
     "vitest": "^5.1.1"

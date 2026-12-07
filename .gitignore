@@ -36,3 +36,6 @@ playwright-report/
 
 # Mutation-gate reports
 reports/
+
+# Coverage artifacts (informational number, never a gate)
+coverage/
