@@ -19,7 +19,17 @@ describe('parseGovernmentNode (the real governments.txt)', () => {
     // A fresh pilot is the pirate government's enemy from day one.
     expect(pirate.initialPlayerReputation).toBe(-10);
     expect(pirate.attitudeToward.get('Merchant')).toBe(-0.1);
-    expect(pirate.raidFleets).toEqual([{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }]);
+    expect(pirate.raidFleets).toEqual([{ name: 'pirate raid', minAttraction: 2, maxAttraction: 0 }]);
+  });
+
+  it('reads the one-number raid line: the number is the minimum (Hai Unfettered)', () => {
+    const unfettered = parseGovernmentNode(find('Hai (Unfettered)'));
+    // `raid "Large Plundering Unfettered" 8` (governments.txt:850): the
+    // first number is the minimum attraction; the maximum keeps its
+    // absent-token default 0 — no ceiling (RaidFleet.cpp:45-47).
+    expect(unfettered.raidFleets).toContainEqual(
+      { name: 'Large Plundering Unfettered', minAttraction: 8, maxAttraction: 0 },
+    );
   });
 
   it('reads the player government with its defaults', () => {
@@ -87,5 +97,30 @@ describe('parseGovernmentNode (the real governments.txt)', () => {
     expect(withLanguage).toBe(56);
     expect(languages.size).toBe(12);
     expect(untranslated).toBe(4);
+  });
+});
+
+describe('parseGovernmentNode (malformed raid lines)', () => {
+  const parse = (text: string, onWarn?: (m: string) => void) =>
+    parseGovernmentNode(
+      parseData(text).children.find(n => n.tokenOr(0) === 'government')!,
+      onWarn,
+    );
+
+  it('warns and skips a raid line with no fleet name', () => {
+    const warnings: string[] = [];
+    const gov = parse('government "Test"\n\traid\n', (m) => warnings.push(m));
+    expect(gov.raidFleets).toHaveLength(0);
+    expect(warnings.some(w => w.includes('raid line with no fleet'))).toBe(true);
+    // No collector wired: the malformed line is still skipped, not thrown.
+    expect(() => parse('government "Test"\n\traid\n')).not.toThrow();
+  });
+
+  it('reads a non-numeric attraction as 0 and warns (DataNode.cpp:121-131)', () => {
+    const warnings: string[] = [];
+    const gov = parse('government "Test"\n\traid "Broken" abc\n', (m) => warnings.push(m));
+    expect(gov.raidFleets).toEqual([{ name: 'Broken', minAttraction: 0, maxAttraction: 0 }]);
+    expect(warnings.some(w => w.includes('is not a number'))).toBe(true);
+    expect(() => parse('government "Test"\n\traid "Broken" abc\n')).not.toThrow();
   });
 });

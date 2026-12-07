@@ -35,12 +35,38 @@ describe('parseSystem (the real Rutilicus system)', () => {
   });
 
   it('reads raid fleets with their attraction band', () => {
-    const root = parseData('system "Test"\n\traid "pirate raid"\n\traid "Heavy Raiders" 8 2\n');
+    const root = parseData('system "Test"\n\traid "pirate raid"\n\traid "Heavy Raiders" 8 2\n\traid "Zero Floor" 0 5\n');
     const parsed = parseSystem(root.children[0]!);
     expect(parsed.raidFleets).toEqual([
-      { name: 'pirate raid', maxAttraction: 2, minAttraction: 0 },
-      { name: 'Heavy Raiders', maxAttraction: 8, minAttraction: 2 },
+      // No numbers: the reference's defaults — min 2, max 0, no ceiling
+      // (RaidFleet.cpp:46-47; PlayerInfo.cpp:1569).
+      { name: 'pirate raid', minAttraction: 2, maxAttraction: 0 },
+      // The first number is the floor, the second the ceiling
+      // (RaidFleet.cpp:45-47).
+      { name: 'Heavy Raiders', minAttraction: 8, maxAttraction: 2 },
+      // A stated 0 is used, not defaulted (RaidFleet.cpp:46-47).
+      { name: 'Zero Floor', minAttraction: 0, maxAttraction: 5 },
     ]);
+  });
+
+  it('warns and skips a raid line with no fleet name', () => {
+    const warnings: string[] = [];
+    const root = parseData('system "Test"\n\traid\n\traid "pirate raid"\n');
+    const parsed = parseSystem(root.children[0]!, { onWarn: (m) => warnings.push(m) });
+    expect(parsed.raidFleets).toEqual([{ name: 'pirate raid', minAttraction: 2, maxAttraction: 0 }]);
+    expect(warnings.some(w => w.includes('raid line with no fleet'))).toBe(true);
+    // No collector wired: the malformed line is still skipped, not thrown —
+    // the loaders parse without onWarn on paths the app does not warn on.
+    expect(() => parseSystem(root.children[0]!)).not.toThrow();
+  });
+
+  it('reads a non-numeric attraction as 0 and warns (DataNode.cpp:121-131)', () => {
+    const warnings: string[] = [];
+    const root = parseData('system "Test"\n\traid "Broken" abc 5\n');
+    const parsed = parseSystem(root.children[0]!, { onWarn: (m) => warnings.push(m) });
+    expect(parsed.raidFleets).toEqual([{ name: 'Broken', minAttraction: 0, maxAttraction: 5 }]);
+    expect(warnings.some(w => w.includes('is not a number'))).toBe(true);
+    expect(() => parseSystem(root.children[0]!)).not.toThrow();
   });
 
   it('lists the planets — named New Boston, with scenery', () => {
