@@ -1,0 +1,9 @@
+{
+  "packageManager": "npm",
+  "testRunner": "vitest",
+  "mutate": [
+    "src/**/*.ts",
+    "!src/**/*.test.ts"
+  ],
+  "tempDirName": ".stryker-tmp"
+}

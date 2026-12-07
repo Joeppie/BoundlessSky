@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Conformance gate for the agentic stack — rules.md R1..R8.
+# Read-only against the target repo: it runs checks and writes nothing
+# tracked. (Playwright writes test-results/, which the target repo ignores.)
+# Usage: conformance.sh [repo-path] [fast|full]   (defaults: . fast)
+# Exit: 0 when no rule failed (warnings do not block during ramp), 1 otherwise.
+set -uo pipefail
+
+REPO="${1:-.}"
+MODE="${2:-fast}"
+cd "$REPO" || { echo "conformance: cannot enter $REPO"; exit 2; }
+
+FAIL=0
+WARN=0
+report() { printf '%-34s %s\n' "$1" "$2"; }
+fail() { report "$1" "FAIL  $2"; FAIL=$((FAIL+1)); }
+warn() { report "$1" "WARN  $2"; WARN=$((WARN+1)); }
+pass() { report "$1" "PASS"; }
+
+# --- R1 typecheck -----------------------------------------------------------
+if npm run typecheck --silent >/dev/null 2>&1; then
+  pass "R1 typecheck"
+else
+  fail "R1 typecheck" "$(npm run typecheck --silent 2>&1 | grep -E 'error TS' | head -3 | tr '\n' ' ')"
+fi
+
+# --- R2 unit suite (full) ----------------------------------------------------
+if [ "$MODE" = "full" ]; then
+  if npx vitest run --reporter=basic >/dev/null 2>&1; then
+    pass "R2 unit suite"
+  else
+    fail "R2 unit suite" "$(npx vitest run --reporter=basic 2>&1 | grep -E 'Tests  .*Failed|FAIL' | head -3 | tr '\n' ' ')"
+  fi
+fi
+
+# --- R3 e2e suite (full) -----------------------------------------------------
+if [ "$MODE" = "full" ]; then
+  if npx playwright test >/dev/null 2>&1; then
+    pass "R3 e2e suite"
+  else
+    fail "R3 e2e suite" "$(npx playwright test 2>&1 | grep -E '[0-9]+ failed' | head -1)"
+  fi
+fi
+
+# --- R4 submodule integrity --------------------------------------------------
+sub_issues=""
+if [ -d endless-sky ]; then
+  sub_dirty=$(git -C endless-sky status --porcelain 2>/dev/null | wc -l)
+  [ "$sub_dirty" -ne 0 ] && sub_issues="endless-sky tree dirty ($sub_dirty files)"
+  drift=$(git submodule status 2>/dev/null | grep -c '^+' || true)
+  [ "$drift" -ne 0 ] && sub_issues="${sub_issues:+$sub_issues; }pin drifted ($drift)"
+else
+  sub_issues="no endless-sky submodule"
+fi
+if [ -z "$sub_issues" ]; then pass "R4 submodule integrity"; else fail "R4 submodule integrity" "$sub_issues"; fi
+
+# --- R5 credential sweep (change set) ----------------------------------------
+# Scans added lines of tracked changes plus full content of untracked files.
+# Reports file and pattern only, never matched text.
+secret_patterns=(
+  "private-key-block|BEGIN [A-Z ]*PRIVATE KEY"
+  "token-prefix|(sk|ghp|gho|github_pat|xox[baprs]|AKIA)[A-Za-z0-9_-]{12,}"
+  "secret-assignment|(api[_-]?key|password|passwd|secret|token)[[:space:]]*[:=][[:space:]]*[\"'][A-Za-z0-9+/_-]{8,}[\"']"
+)
+secret_files=""
+changed=$(git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //')
+r5_hits=""
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    *.env|*.pem|*.key|*id_rsa*) r5_hits="${r5_hits:+$r5_hits; }$f: secret file name" ;;
+  esac
+  [ -f "$f" ] || continue
+  size=$(stat -c %s -- "$f" 2>/dev/null || echo 0)
+  [ "$size" -gt 1000000 ] && continue
+  if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+    content=$(git diff HEAD -U0 -- "$f" 2>/dev/null | grep '^+' | grep -v '^+++' | sed 's/^+//')
+  else
+    content=$(cat -- "$f" 2>/dev/null)
+  fi
+  [ -z "$content" ] && continue
+  for entry in "${secret_patterns[@]}"; do
+    name="${entry%%|*}"; pat="${entry#*|}"
+    if printf '%s\n' "$content" | grep -qEI -- "$pat"; then
+      r5_hits="${r5_hits:+$r5_hits; }$f: $name"
+    fi
+  done
+done <<< "$changed"
+if [ -z "$r5_hits" ]; then pass "R5 credential sweep"; else fail "R5 credential sweep" "$r5_hits"; fi
+
+# --- R6 no new untested public export (warning while tuning) -----------------
+# Added exports from tracked changes AND untracked new files (git diff alone
+# never sees untracked files). Test files are excluded from the scan.
+added_exports=$(
+  {
+    git diff HEAD -U0 -- src ':!src/**/*.test.ts' 2>/dev/null \
+      | grep '^+' | grep -v '^+++'
+    git ls-files --others --exclude-standard -- src 2>/dev/null \
+      | grep -v '\.test\.ts$' \
+      | while IFS= read -r uf; do
+          [ -f "$uf" ] && sed 's/^/+/' -- "$uf"
+        done
+  } | grep -E '^\+[[:space:]]*export (default )?(async )?(function|class|const|let|var|abstract|type|interface|enum) ' \
+    | sed -E 's/^\+[[:space:]]*export (default )?(async )?(function|class|const|let|var|abstract|type|interface|enum) //; s/[<(=:].*//' \
+    | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u || true)
+r6_misses=""
+if [ -n "$added_exports" ]; then
+  while IFS= read -r name; do
+    [ -z "$name" ] && continue
+    found=0
+    grep -rqE "\\b${name}\\b" --include='*.test.ts' src 2>/dev/null && found=1
+    [ "$found" -eq 0 ] && grep -rqE "\\b${name}\\b" e2e 2>/dev/null && found=1
+    [ "$found" -eq 0 ] && [ -d specs ] && grep -rqE "\\b${name}\\b" specs 2>/dev/null && found=1
+    [ "$found" -eq 0 ] && r6_misses="${r6_misses:+$r6_misses; }$name"
+  done <<< "$added_exports"
+fi
+if [ -z "$r6_misses" ]; then pass "R6 new exports tested"; else warn "R6 new exports tested" "uncited: $r6_misses (heuristic; tune against real diffs)"; fi
+
+# --- R7 commit cites a requirement (warning while tuning) --------------------
+if git log -1 --format=%B 2>/dev/null | grep -qE '^Spec:'; then
+  pass "R7 commit cites requirement"
+else
+  warn "R7 commit cites requirement" "tip commit has no Spec: trailer; behavior-change commits must add it"
+fi
+
+# --- R8 triage hint ----------------------------------------------------------
+lane="B"
+hits=""
+match_area() { # $1 = regex, $2 = area name
+  if printf '%s\n' "$changed" | grep -qiE -- "$1"; then hits="${hits:+$hits; }$2"; lane="C"; fi
+}
+match_area '(account|save)' "save schema"
+match_area '(flight|physics)' "movement/physics"
+match_area '(src/data|parser|datafile)' "content parsing"
+match_area '(vite\.config|src/util/(content|net)|scripts/|package\.json)' "pin/delivery"
+match_area '(shop|license|reputation|politics)' "gating"
+if [ "$lane" = "B" ] && [ -n "$changed" ]; then
+  nondocs=$(printf '%s\n' "$changed" | grep -vE '\.(md|txt)$|\.test\.ts$|^e2e/' || true)
+  [ -z "$nondocs" ] && lane="A candidate"
+fi
+report "R8 triage hint" "lane $lane${hits:+; critical: $hits}"
+
+# --- summary -----------------------------------------------------------------
+echo "---"
+echo "mode=$MODE fails=$FAIL warnings=$WARN"
+[ "$FAIL" -eq 0 ] && exit 0 || exit 1

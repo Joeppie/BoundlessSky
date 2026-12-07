@@ -50,3 +50,22 @@ Behavior is verified against the reference implementation, not by feel:
   behavior level: state, fields, conditions — not trivial internals.
 - The reference data file (`endless-sky/data/starts.txt`) is the expected-output
   oracle for the start flow tests. Load it, don't invent scenarios.
+
+## Agentic stack
+
+Way of working: /home/joep/Source/agentic-stack/WAY-OF-WORKING.md
+(pin recorded in docs/STACK.md).
+
+Before any behavior change:
+
+- the spec is edited first (`specs/`, template at `specs/TEMPLATE.md`);
+  the commit cites the requirement (`Spec:` trailer);
+- run `npm run conformance` before review, `npm run conformance:full`
+  before merging to main; mutation score per the stack's gates/mutation.md;
+- the reviewer is a separate session that did not write the diff; a
+  degraded review is recorded as such;
+- critical paths (the stack's critical-path.md) route to lane C: no
+  auto-merge, owner reads the spec diff and the escalations.
+
+Logs: `docs/review-log.md` (reviewer findings and dispositions),
+`docs/feedback-log.md` (failure evidence).

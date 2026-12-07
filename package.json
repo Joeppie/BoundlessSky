@@ -14,13 +14,18 @@
     "e2e": "playwright test",
     "verify": "npm run typecheck && npm run test && npm run e2e",
     "deploy:pages": "node scripts/deploy-pages.mjs",
-    "perf:swarm": "node scripts/perf-swarm.mjs"
+    "perf:swarm": "node scripts/perf-swarm.mjs",
+    "conformance": "bash scripts/conformance.sh . fast",
+    "conformance:full": "bash scripts/conformance.sh . full",
+    "mutation": "npx stryker run"
   },
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/press-start-2p": "^5.3.0",
     "@fontsource/vt323": "^5.3.0",
     "@playwright/test": "^1.65.1",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
     "typescript": "^5.9.3",
