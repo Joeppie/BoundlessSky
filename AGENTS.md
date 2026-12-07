@@ -62,6 +62,9 @@ Before any behavior change:
   the commit cites the requirement (`Spec:` trailer);
 - run `npm run conformance` before review, `npm run conformance:full`
   before merging to main; mutation score per the stack's gates/mutation.md;
+- every change is a reviewed branch (`change/<slug>`), one active
+  change branch at a time; there is no direct-to-main path for any
+  author;
 - the reviewer is a separate session that did not write the diff; a
   degraded review is recorded as such;
 - critical paths (the stack's critical-path.md) route to lane C: no

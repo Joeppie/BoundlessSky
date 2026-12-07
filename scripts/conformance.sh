@@ -26,6 +26,16 @@ else
   changed=$(git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //')
 fi
 
+# Stack-repo mode: the standards repo has no npm project or reference
+# submodule; the rules that need them report n/a, the rest run. The
+# identity is the target repo's own layout (convention: the stack keeps
+# gates/, consumers keep scripts/conformance.sh), checked after the cd.
+# The script's own path is NOT the identity: the stack script is
+# legitimately run against consumer targets (baseline repeats), and it
+# must be target mode there.
+stack_mode=0
+[ -f gates/conformance.sh ] && stack_mode=1
+
 FAIL=0
 WARN=0
 report() { printf '%-34s %s\n' "$1" "$2"; }
@@ -34,14 +44,18 @@ warn() { report "$1" "WARN  $2"; WARN=$((WARN+1)); }
 pass() { report "$1" "PASS"; }
 
 # --- R1 typecheck -----------------------------------------------------------
-if npm run typecheck --silent >/dev/null 2>&1; then
+if [ "$stack_mode" -eq 1 ]; then
+  report "R1 typecheck" "n/a (stack repo)"
+elif npm run typecheck --silent >/dev/null 2>&1; then
   pass "R1 typecheck"
 else
   fail "R1 typecheck" "$(npm run typecheck --silent 2>&1 | grep -E 'error TS' | head -3 | tr '\n' ' ')"
 fi
 
 # --- R2 unit suite (full) ----------------------------------------------------
-if [ "$MODE" = "full" ]; then
+if [ "$stack_mode" -eq 1 ]; then
+  report "R2 unit suite" "n/a (stack repo)"
+elif [ "$MODE" = "full" ]; then
   if npx vitest run --reporter=basic >/dev/null 2>&1; then
     pass "R2 unit suite"
   else
@@ -50,7 +64,9 @@ if [ "$MODE" = "full" ]; then
 fi
 
 # --- R3 e2e suite (full) -----------------------------------------------------
-if [ "$MODE" = "full" ]; then
+if [ "$stack_mode" -eq 1 ]; then
+  report "R3 e2e suite" "n/a (stack repo)"
+elif [ "$MODE" = "full" ]; then
   if npx playwright test >/dev/null 2>&1; then
     pass "R3 e2e suite"
   else
@@ -59,16 +75,20 @@ if [ "$MODE" = "full" ]; then
 fi
 
 # --- R4 submodule integrity --------------------------------------------------
-sub_issues=""
-if [ -d endless-sky ]; then
-  sub_dirty=$(git -C endless-sky status --porcelain 2>/dev/null | wc -l)
-  [ "$sub_dirty" -ne 0 ] && sub_issues="endless-sky tree dirty ($sub_dirty files)"
-  drift=$(git submodule status 2>/dev/null | grep -c '^+' || true)
-  [ "$drift" -ne 0 ] && sub_issues="${sub_issues:+$sub_issues; }pin drifted ($drift)"
+if [ "$stack_mode" -eq 1 ]; then
+  report "R4 submodule integrity" "n/a (stack repo)"
 else
-  sub_issues="no endless-sky submodule"
+  sub_issues=""
+  if [ -d endless-sky ]; then
+    sub_dirty=$(git -C endless-sky status --porcelain 2>/dev/null | wc -l)
+    [ "$sub_dirty" -ne 0 ] && sub_issues="endless-sky tree dirty ($sub_dirty files)"
+    drift=$(git submodule status 2>/dev/null | grep -c '^+' || true)
+    [ "$drift" -ne 0 ] && sub_issues="${sub_issues:+$sub_issues; }pin drifted ($drift)"
+  else
+    sub_issues="no endless-sky submodule"
+  fi
+  if [ -z "$sub_issues" ]; then pass "R4 submodule integrity"; else fail "R4 submodule integrity" "$sub_issues"; fi
 fi
-if [ -z "$sub_issues" ]; then pass "R4 submodule integrity"; else fail "R4 submodule integrity" "$sub_issues"; fi
 
 # --- R5 credential sweep (change set) ----------------------------------------
 # Scans added lines of tracked changes plus full content of untracked files.
@@ -149,7 +169,7 @@ match_area '(flight|physics)' "movement/physics"
 match_area '(src/data|parser|datafile)' "content parsing"
 match_area '(vite\.config|src/util/(content|net)|scripts/|package\.json)' "pin/delivery"
 match_area '(shop|license|reputation|politics)' "gating"
-match_area '(gates/|rules\.md|constitution\.md|critical-path\.md|reviewer-brief|review\.md|triage\.md|WAY-OF-WORKING|stryker\.conf|STACK\.md)' "standards/gates"
+match_area '(gates/|rules\.md|constitution\.md|critical-path\.md|reviewer-brief|review\.md|triage\.md|WAY-OF-WORKING|gating\.md|feedback-log\.md|shaping-log\.md|stryker\.conf|STACK\.md)' "standards/gates"
 if [ "$lane" = "B" ] && [ -n "$changed" ]; then
   nondocs=$(printf '%s\n' "$changed" | grep -vE '\.(md|txt)$|\.test\.ts$|^e2e/' || true)
   [ -z "$nondocs" ] && lane="A candidate"
@@ -163,10 +183,11 @@ report "R8 triage hint" "lane $lane${hits:+; critical: $hits}"
 # themselves against HEAD.
 STACK="${STACK_REPO:-/home/joep/Source/agentic-stack}"
 r9_issues=""
-if [ -f gates/conformance.sh ]; then
+if [ "$stack_mode" -eq 1 ]; then
   for gf in gates/conformance.sh rules.md constitution.md critical-path.md \
             templates/reviewer-brief.md templates/standards-reviewer-brief.md \
-            review.md triage.md WAY-OF-WORKING.md; do
+            review.md triage.md WAY-OF-WORKING.md gating.md \
+            feedback-log.md shaping-log.md; do
     [ -n "$(git status --porcelain -- "$gf" 2>/dev/null)" ] && r9_issues="${r9_issues:+$r9_issues; }$gf modified"
   done
 else
@@ -193,6 +214,16 @@ if [ -n "$base" ] && [ -n "$changed" ]; then
   [ ! -f "reviews/$slug.md" ] && r10="no reviews/$slug.md on branch $branch (the reviewer's summary artifact)"
 fi
 if [ -z "$r10" ]; then pass "R10 review artifact"; else warn "R10 review artifact" "$r10"; fi
+
+# --- R11 single-track (warning while tuning) ----------------------------------
+# One person, one active change branch at a time (review.md): parallel
+# branches are a multi-contributor pattern. R11 counts unmerged change/*
+# branches; a recorded deliberate choice lives in the shaping log and
+# the warning persists until the branch is merged, archived, or deleted.
+r11=""
+nbranches=$(git branch --list 'change/*' --no-merged main 2>/dev/null | wc -l)
+[ "$nbranches" -gt 1 ] && r11="$nbranches unmerged change/* branches (single-track: one at a time; merge, archive, or delete; a recorded choice lives in the shaping log and the warning persists)"
+if [ -z "$r11" ]; then pass "R11 single-track"; else warn "R11 single-track" "$r11"; fi
 
 # --- summary -----------------------------------------------------------------
 echo "---"
