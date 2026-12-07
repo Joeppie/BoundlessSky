@@ -185,12 +185,11 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
       ['"jump range"', '3'],
       ['shrouded', '1'],
       ['hidden', '1'],
-      // The 'starfield' entry matches no shipped line: the data writes the
-      // quoted two-word key "starfield density" (23 systems), which does not
-      // match this one-word literal and falls to the unrecognized-key
-      // warning — recorded as drift in docs/feedback-log.md, pending the
-      // owner's decision. The test pins the chain as written.
-      ['starfield', 'density .2'],
+      // The data writes the quoted two-word key "starfield density" (23
+      // systems); the chain skips it as intended. The literal was fixed
+      // per SPEC-0004 (REQ-0004.1 — the owner's decision 2026-12-07);
+      // the drift record in docs/feedback-log.md is resolved.
+      ['"starfield density"', '.2'],
       ['arrival', '1313.28'],
       ['music', 'domestic'],
       ['speed', '120'],
@@ -200,6 +199,14 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
       parseOne(`${key} ${value}`, (m) => warnings.push(m));
       expect(warnings, `the "${key}" key must skip silently`).toHaveLength(0);
     }
+  });
+
+  it('the one-word starfield form warns — it matches no shipped line (SPEC-0004, REQ-0004.2)', () => {
+    // The chain skips only the quoted form the data actually uses; a bare
+    // `starfield` key is unrecognized (the form carries no shipped line).
+    const warnings: string[] = [];
+    parseOne('starfield 1', (m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('unrecognized key'))).toBe(true);
   });
 
   it('reads the departure distances and the per-type child overrides (System.cpp:442-460)', () => {
