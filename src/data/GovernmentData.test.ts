@@ -19,7 +19,7 @@ describe('parseGovernmentNode (the real governments.txt)', () => {
     // A fresh pilot is the pirate government's enemy from day one.
     expect(pirate.initialPlayerReputation).toBe(-10);
     expect(pirate.attitudeToward.get('Merchant')).toBe(-0.1);
-    expect(pirate.raidFleets).toEqual([{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }]);
+    expect(pirate.raidFleets).toEqual([{ name: 'pirate raid', minAttraction: 2, maxAttraction: 0 }]);
   });
 
   it('reads the player government with its defaults', () => {

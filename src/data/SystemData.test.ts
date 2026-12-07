@@ -35,11 +35,17 @@ describe('parseSystem (the real Rutilicus system)', () => {
   });
 
   it('reads raid fleets with their attraction band', () => {
-    const root = parseData('system "Test"\n\traid "pirate raid"\n\traid "Heavy Raiders" 8 2\n');
+    const root = parseData('system "Test"\n\traid "pirate raid"\n\traid "Heavy Raiders" 8 2\n\traid "Zero Floor" 0 5\n');
     const parsed = parseSystem(root.children[0]!);
     expect(parsed.raidFleets).toEqual([
-      { name: 'pirate raid', maxAttraction: 2, minAttraction: 0 },
-      { name: 'Heavy Raiders', maxAttraction: 8, minAttraction: 2 },
+      // No numbers: the reference's defaults — min 2, max 0, no ceiling
+      // (RaidFleet.cpp:46-47; PlayerInfo.cpp:1569).
+      { name: 'pirate raid', minAttraction: 2, maxAttraction: 0 },
+      // The first number is the floor, the second the ceiling
+      // (RaidFleet.cpp:45-47).
+      { name: 'Heavy Raiders', minAttraction: 8, maxAttraction: 2 },
+      // A stated 0 is used, not defaulted (RaidFleet.cpp:46-47).
+      { name: 'Zero Floor', minAttraction: 0, maxAttraction: 5 },
     ]);
   });
 

@@ -92,8 +92,8 @@ export interface FleetEvent {
 // the government's own raid fleets, System.cpp:1181-1186).
 export interface SystemRaidFleet {
   name: string;
-  maxAttraction: number;
   minAttraction: number;
+  maxAttraction: number;
 }
 
 // One `trade "<commodity>" <base>` line (System.cpp:421-422: the line sets the
@@ -210,16 +210,32 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
         system.fleetEvents.push({ name, period: Math.round(period) });
       }
     } else if (key === 'raid') {
-      // `raid "pirate raid" 8 2` — fleet, max attraction, min attraction
-      // (RaidFleet.cpp:34-48; the defaults are 2 and 0).
+      // `raid "pirate raid" 8 2` — fleet, min attraction, max attraction
+      // (RaidFleet.cpp:45-47: the first number is the minimum, the second
+      // the maximum; the defaults — min 2, max 0 — apply only to an absent
+      // token. A maximum of 0 means no ceiling (PlayerInfo.cpp:1569); a
+      // stated value is used as-is, and a non-numeric token reads as 0
+      // (DataNode.cpp:121-131).
       const name = child.tokenOr(1);
       if (!name) {
         onWarn?.(`system "${system.name}": raid line with no fleet (line ${child.lineNumber})`);
         continue;
       }
-      const maxAttraction = child.getSize() >= 3 ? Number(child.tokenOr(2)) || 2 : 2;
-      const minAttraction = child.getSize() >= 4 ? Number(child.tokenOr(3)) || 0 : 0;
-      system.raidFleets.push({ name, maxAttraction, minAttraction });
+      const attraction = (index: number, fallback: number): number => {
+        if (child.getSize() <= index) return fallback;
+        const token = child.tokenOr(index);
+        const value = Number(token);
+        if (!Number.isFinite(value)) {
+          onWarn?.(`system "${system.name}": raid "${name}" attraction "${token}" is not a number (line ${child.lineNumber}); reading 0`);
+          return 0;
+        }
+        return value;
+      };
+      system.raidFleets.push({
+        name,
+        minAttraction: attraction(2, 2),
+        maxAttraction: attraction(3, 0),
+      });
     } else if (key === 'pos' && child.getSize() >= 3) {
       const x = Number(child.tokenOr(1));
       const y = Number(child.tokenOr(2));

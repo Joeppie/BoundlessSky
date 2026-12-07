@@ -385,10 +385,14 @@ export function raidFleetsFor(
 }
 
 // The chance a raiding party enters per roll (PlayerInfo::
-// RaidFleetAttraction, PlayerInfo.cpp:1558-1580, minus deterrence: the
+// RaidFleetAttraction, PlayerInfo.cpp:1558-1592, minus deterrence: the
 // weapon-strength half of the factors is not modeled, docs/LIMITS.md). Only
-// a government the player is an enemy of raids at all — and only while the
-// player's fleet attraction stays under the raid fleet's maximum.
+// a government the player is an enemy of raids at all — and only inside the
+// raid fleet's attraction band: below the minimum the scaled attraction is
+// zero or less, and above a positive maximum the raid is blocked
+// (PlayerInfo.cpp:1569-1572). The reference clamps the result to [0, 1]
+// (:1592); the callers reach the same behavior without the clamp — a
+// non-positive result is skipped and one above 1 always fires.
 export function raidAttraction(
   politics: Politics,
   raid: SystemRaidFleet,
