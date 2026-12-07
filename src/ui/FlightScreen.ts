@@ -572,6 +572,23 @@ export const RADAR_POINTER_RADIUS = 130;
 // sprite "ui/radar" aligns top-left at 0 0; the point centres at 128 128).
 export const RADAR_CENTER = 128;
 
+// The radar's scale on small viewports. The reference draws the radar at
+// fixed pixels (interfaces.txt:1284-1288: the 256 px sprite centred at
+// 128,128, radius 110) — desktop windows are always large enough for that
+// to read as a corner instrument, and the reference has no phone layout.
+// A phone viewport is not: 256 px is two thirds of a 390 px-wide screen
+// (the owner's "the radar covers more than half the screen"). So below a
+// 720 px smallest dimension the whole radar group scales down about its
+// corner anchor — the sprite still touches the top-left corner and every
+// ring, contact and pointer shrinks with it. A documented deviation
+// (docs/LIMITS.md); at 720 px and above the factor is 1 and the radar is
+// pixel-identical to the reference.
+export function radarScaleFactor(width: number, height: number): number {
+  const smallest = Math.min(width, height);
+  if (!Number.isFinite(smallest) || smallest <= 0) return 1;
+  return Math.min(1, Math.max(0.45, smallest / 720));
+}
+
 // The radar status colours' kinds (Radar.h:28-37). This build draws the
 // ones its data can reach: player/friendly/unfriendly/hostile for ships,
 // star/friendly/inactive for stellar objects, special/inactive for the
@@ -3980,7 +3997,7 @@ export class FlightScreen {
     if (!this.mapSvg) return;
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', 'flight-radar');
-    group.setAttribute('transform', `translate(${RADAR_CENTER}, ${RADAR_CENTER})`);
+    this.applyRadarTransform(group);
     const sprite = document.createElementNS(SVG_NS, 'image');
     sprite.setAttribute('href', contentUrl('images/ui/radar@1x.png'));
     sprite.setAttribute('x', '-128');
@@ -4179,6 +4196,19 @@ export class FlightScreen {
     const rect = this.mapSvg.getBoundingClientRect();
     this.mapRect = { width: rect.width, height: rect.height };
     this.lastCameraTransform = '';
+    // The radar's small-viewport scale follows the rect (radarScaleFactor).
+    if (this.radarGroup) this.applyRadarTransform(this.radarGroup);
+  }
+
+  // The radar group's transform: anchored at the corner the reference's
+  // 128,128 centre puts the sprite against, scaled about that anchor on
+  // small viewports (radarScaleFactor — the reference has no phone layout).
+  private applyRadarTransform(group: SVGGElement): void {
+    const s = radarScaleFactor(this.mapRect.width, this.mapRect.height);
+    group.setAttribute(
+      'transform',
+      `translate(${(RADAR_CENTER * s).toFixed(2)}, ${(RADAR_CENTER * s).toFixed(2)}) scale(${s.toFixed(4)})`,
+    );
   }
 
   // The frame-0 candidate chain for a star sprite ("star/g5" families); a

@@ -14,6 +14,7 @@ import {
   RADAR_POINTER_RADIUS,
   RADAR_RADIUS,
   RADAR_SCALE,
+  radarScaleFactor,
   miniMapDisplayTick,
   miniMapNextTarget,
   miniMapPointerHidden,
@@ -280,5 +281,35 @@ describe('the planet label geometry (PlanetLabel.cpp)', () => {
     const deadline: MiniMapPointerSlot = { angleIndex: 1, color: 'active', blinkDaysLeft: 2 };
     const ref = blinkMissionIndicator(2, 13);
     expect(miniMapPointerHidden(deadline, 13)).toBe(ref.blink);
+  });
+});
+
+describe('the radar\'s small-viewport scale (the phone layout deviation)', () => {
+  // The reference draws the radar at fixed pixels (interfaces.txt:1284-1288);
+  // desktop windows read that as a corner instrument, phone viewports do not
+  // (the owner: "the radar covers more than half the screen"). The factor is
+  // 1 at and above a 720 px smallest dimension — pixel-identical to the
+  // reference — and scales down toward a 0.45 floor below it.
+  it('desktop viewports keep the reference layout exactly', () => {
+    expect(radarScaleFactor(1280, 720)).toBe(1);
+    expect(radarScaleFactor(1920, 1080)).toBe(1);
+    expect(radarScaleFactor(1366, 768)).toBe(1);
+  });
+
+  it('a phone viewport scales the radar down to a corner instrument', () => {
+    // A 390 px-wide phone: the 256 px sprite would be two thirds of the
+    // width; at 390/720 it is about a third.
+    const s = radarScaleFactor(390, 844);
+    expect(s).toBeCloseTo(390 / 720, 6);
+    expect(256 * s).toBeLessThan(390 / 2);
+  });
+
+  it('the floor keeps the radar readable on the smallest screens', () => {
+    expect(radarScaleFactor(320, 480)).toBe(0.45);
+  });
+
+  it('a degenerate rect does not scale', () => {
+    expect(radarScaleFactor(0, 0)).toBe(1);
+    expect(radarScaleFactor(Number.NaN, 500)).toBe(1);
   });
 });

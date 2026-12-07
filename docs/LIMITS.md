@@ -166,7 +166,13 @@ orbital positions, animated asteroids.
   'always' here since this build has no preferences screen) and a ship
   **radar** (Radar.cpp — the camera-relative north-up proximity plot, the
   RadarType ladder and the data's radar colors, interfaces.txt:1281-1288/
-  :139-149). The reference's remaining map surfaces — routes beyond the jump
+  :139-149). One deviation for phones (owner-reported 2026-12-06, "the
+  radar covers more than half the screen"): the reference's radar is fixed
+  pixels (the 256 px sprite at 128,128) and desktop windows always read that
+  as a corner instrument; below a 720 px smallest dimension the whole radar
+  group scales about its corner anchor (floor 0.45 — `radarScaleFactor`),
+  pixel-identical to the reference at and above it. The reference's remaining
+  map surfaces — routes beyond the jump
   target and the side panel — are still not modeled.
 - **The system's traffic is the fleet port's ships** — fleet events and raiding
   parties (see "In-system fleets"), plus the performance harness's test swarms
@@ -597,11 +603,24 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   rides those rules. The
   beyond-patir systems (`data/map beyond patir.txt`, 9 systems with unquoted names) are
   not in the universe index.
-- **No sound engine for the reference's full sound set** — the milestone uses the
-  reference's UI sounds plus the three it plays in the flows modeled here:
-  `hyperdrive.wav` on jump entry, `landing.wav` on touchdown, `takeoff.wav` on
-  Depart (Engine.cpp:1801-1820, PlayerInfo.cpp:1730/1889), not the reference's
-  full audio (weapons, engines, ambient, music).
+- **No sound engine for the reference's full sound set** — the build plays the
+  reference's UI sounds (click/soft/buzz/target/fail, UI.cpp) plus the flow
+  sounds `hyperdrive.wav` on jump entry, `landing.wav` on touchdown and
+  `takeoff.wav` on Depart (Engine.cpp:1801-1820, PlayerInfo.cpp:1730/1889),
+  the six weapon sounds the served weapons use (weapons.txt `sound` lines —
+  blaster, laser~, heavy laser~, meteor, javelin, rocket), the missile-hit
+  sound (effects.txt) and the explosion tiers (a mass-band heuristic for the
+  hull's weighted `explode` lines). The reference's looping sounds are
+  looping here too (closed 2026-12-06, owner-reported "the sound of the
+  weapon lasts way too long"): a "~" file (Sound.cpp:43) is one reusable
+  looping source per sound, re-triggers keep it alive and the keep-alive
+  expiring starts the reference's fast fade (Audio.cpp:366-412) — playing
+  `laser~.wav` (2.84 s) whole per shot was the bug. Reductions: no positional
+  audio (the reference's Move() pans/volumes by distance — Audio.cpp:55-62),
+  gain ramps stand in for the Fade cross-fade machinery, and the reference's
+  rest is not modeled: engine/ambient loops, music, the @3x fast-forward
+  variants, and the weapon sounds beyond the six (the rest of the ~76 "~"
+  files and one-shots fire silently until their weapons are served).
 
 ## Not a bug — deliberate view choices
 
