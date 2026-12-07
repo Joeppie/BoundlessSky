@@ -6,12 +6,15 @@ template.
 Pin: agentic-stack@15b6920 (template unchanged since its re-copy at
 c1672be; verified unchanged on the stack's change/github-pr-flow).
 
-Parity rows: `docs/PARITY.md` — the Renderer row (the port's starfield
-background is a deviation recorded in DESIGN.md: the port's Phase-1
-Three.js backdrop does not implement the reference's per-system starfield
-density modulation, so the port skips the key — the reduction is
-intended). This spec fixes the literal that made the intended reduction
-not fire.
+Parity: the reduction is intended and recorded — the flight view draws a
+static decorative starfield (docs/LIMITS.md, "Flight-view map overlays"),
+and docs/feedback-log.md's 2026-12-07 drift entry names the reduction
+("the flight view draws no starfield density — the reduction itself is
+intended"). This spec fixes the literal that made the intended reduction
+not fire. Note: `docs/PARITY.md`'s Renderer row points at "DESIGN.md
+§10", but §10's deviation table carries no starfield row — a broken
+pointer since b7eccc0, flagged for owner routing (add the §10 row or
+re-point PARITY.md's row); this spec does not rely on it.
 
 Reference: `source/System.cpp` — the remove branch resets the density to
 the default (:158-159, `starfieldDensity = 1.`); `System::Load` reads the

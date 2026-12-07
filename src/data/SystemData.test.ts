@@ -170,14 +170,18 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
 
   it('skips the system-level facts the flight view does not show, silently', () => {
     // The skip chain (System.ts): hazard, haze, ramscop, jump range, shrouded,
-    // hidden, starfield, arrival, music, speed — "system-level facts the
-    // flight view does not show — skipped deliberately". The reference reads
-    // most of them (System.cpp: hazard :313, haze :417, jump range :415,
-    // shrouded :212, hidden :210, arrival :423, music :408); ramscop,
-    // starfield and speed carry no lines in the shipped data (defensive
-    // entries). A broken chain operand would drop its key to the
-    // unrecognized-key warning, so asserting silence on every key pins every
-    // operand and string literal in the chain.
+    // hidden, starfield density, arrival, music, speed — "system-level facts
+    // the flight view does not show — skipped deliberately". The reference
+    // reads most of them (System.cpp: hazard :313, haze :417, jump range
+    // :415, shrouded :212, hidden :210, starfield density :419-420, arrival
+    // :423, music :408); speed carries no line in the shipped data (defensive
+    // entry). One mismatch remains, recorded and routed to the owner (PR #4
+    // review round 1, sibling drift): the chain's 'ramscop' literal matches
+    // nothing — the data writes 'ramscoop' (System.cpp:218; 93 lines, map
+    // systems.txt), which falls through to the unrecognized-key warning. A
+    // broken chain operand would drop its key to the unrecognized-key
+    // warning, so asserting silence on every key pins every operand and
+    // string literal in the chain.
     const keys: [string, string][] = [
       ['hazard', 'pirates'],
       ['haze', '_menu/haze-67'],
