@@ -55,11 +55,6 @@ export const FIELD_HALF = WRAP / 2;
 const CALM_DRIFT = 0.35;
 const CALM_SPIN = 0.3;
 
-// How many in-system days pass per simulation step. The reference re-places
-// every body from the advancing date (System::SetDate); we advance a slow
-// day-rate per step so a planet's orbit reads as a stately turn, not a spin.
-const ORBIT_DAYS_PER_STEP = 1 / 1200;
-
 // Good enough for a static milestone render.
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
@@ -330,29 +325,15 @@ export function buildScene(
   };
 }
 
-// Advance every asteroid one engine step — the reference's
-// AsteroidField::Step (Asteroid::Step for the regular field, Minable::Move
-// for the minables). Regular asteroids drift on their velocity and wrap at
-// the field's periodicity; minables advance along their ellipses.
+// Advance one engine step of the scene — the reference's AsteroidField::Step
+// (Asteroid::Step for the regular field, Minable::Move for the minables).
+// The planets and moons do NOT move in flight: the reference re-places them
+// from the date only when a system is entered (Engine::EnterSystem →
+// GameData::SetDate; the date advances one day per jump), so mid-flight they
+// stand at their entry-date positions (System.cpp:914-936). The buildScene
+// placement is the whole of it; the date advance on system entry re-places
+// them there.
 export function stepScene(scene: ScenePlacement): void {
-  // Planets and moons orbit slowly as time passes (the reference's SetDate
-  // re-placement, at a slow day-rate per step so the system visibly turns).
-  for (const planet of scene.planets) {
-    planet.angle += planet.speed * ORBIT_DAYS_PER_STEP;
-    const a = (planet.angle * Math.PI) / 180;
-    planet.x = Math.sin(a) * planet.distance;
-    planet.y = -Math.cos(a) * planet.distance;
-  }
-  const planetById = new Map<SystemPlanet, PlanetPlacement>();
-  for (const planet of scene.planets) planetById.set(planet.planet, planet);
-  for (const moon of scene.moons) {
-    moon.angle += moon.speed * ORBIT_DAYS_PER_STEP;
-    const parent = planetById.get(moon.planet);
-    const a = (moon.angle * Math.PI) / 180;
-    moon.x = (parent ? parent.x : 0) + Math.sin(a) * moon.distance;
-    moon.y = (parent ? parent.y : 0) - Math.cos(a) * moon.distance;
-  }
-
   for (const asteroid of scene.asteroids) {
     // Spin the object.
     asteroid.angle += asteroid.spin;

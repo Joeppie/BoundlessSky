@@ -377,10 +377,12 @@ const ASTEROID_RADIUS = 17.5;
 // itself is Harvest's flotsamPickupRadius (the circular stand-in for the
 // reference's sprite-mask sweep).
 const FLOTSAM_BOX_RADIUS = 7.5;
-// Distant traffic fire is silent: a swarm would otherwise be a wall of noise
-// and audio buffers. The reference attenuates by distance; this gate is the
-// labeled stand-in (docs/LIMITS.md).
-const TRAFFIC_FIRE_SOUND_RADIUS = 900;
+// Distant traffic fire fades with distance — the reference's positional
+// audio (Audio.ts playAt: inverse-distance gain + pan). This far cap only
+// bounds the node count of a swarm; beyond it the gain is under 0.09 —
+// inaudible in practice (docs/LIMITS.md). The reference attenuates by
+// distance and plays everything.
+const TRAFFIC_FIRE_SOUND_CAP = 6000;
 // The radius of the ring "entering" NPC ships appear in (the reference's
 // Fleet::Enter entry point, Fleet.cpp:459-462: a random point within 1000
 // of the system center).
@@ -1579,21 +1581,23 @@ export class FlightScreen {
       asteroids.appendChild(img.el);
       this.asteroidEls.push({ el: img.el, instance, last: '' });
     });
-    this.worldGroup.appendChild(asteroids);
+    // The append rides below, after the planets: the reference draws the
+    // stellar objects first, then the asteroids and minables, then the
+    // flotsam, then every ship (Engine.cpp:1680-1726) — ships fly IN FRONT
+    // of the planets, the flagship on top of all.
 
     // The flotsam layer — the drifting harvest boxes (src/game/Harvest.ts),
     // over the rocks and under the ships.
     const flotsam = document.createElementNS(SVG_NS, 'g');
     flotsam.setAttribute('class', 'flight-flotsam');
-    this.worldGroup.appendChild(flotsam);
     this.flotsamGroup = flotsam;
 
-    // Friendly in-system traffic — ships flying the system on the player's
-    // physics (the reference's fleets, AI::MoveIndependent).
-    this.buildTraffic();
-
-    // Planets — named and scenery — at their SetDate positions, orbiting from
-    // here on (stepScene advances them; updatePlanetTransforms follows).
+    // Planets — named and scenery — at their SetDate positions. They stand
+    // there for the whole flight: the reference re-places them from the date
+    // only when a system is entered (Engine::EnterSystem → GameData::SetDate;
+    // the date advances one day per jump), so mid-flight they are static
+    // (System.cpp:914-936). updatePlanetTransforms still follows the
+    // placements (the entry date's re-placement moves them between visits).
     this.planetEls = [];
     this.moonEls = [];
     // The planet labels ride a screen-space group over the map (the
@@ -1671,7 +1675,17 @@ export class FlightScreen {
       this.worldGroup.appendChild(moon);
     }
 
-    // The ship.
+    // Over the planets, in the reference's draw order (Engine.cpp:1690-1694):
+    // the asteroids and minables, then the flotsam.
+    this.worldGroup.appendChild(asteroids);
+    this.worldGroup.appendChild(flotsam);
+
+    // Friendly in-system traffic — ships flying the system on the player's
+    // physics (the reference's fleets, AI::MoveIndependent), drawn over the
+    // planets and the rocks and under the flagship (Engine.cpp:1695-1726).
+    this.buildTraffic();
+
+    // The ship — the flagship, on top of all (Engine.cpp:1726).
     this.shipsGroup = document.createElementNS(SVG_NS, 'g');
     this.shipsGroup.setAttribute('class', 'flight-ship');
     const shipImg = document.createElementNS(SVG_NS, 'image');
@@ -2367,8 +2381,8 @@ export class FlightScreen {
     // The entry flash / takeoff puff — a placed ship arrives without one
     // (the fleet spawns' place mode, Traffic.ts instantiate).
     let visual: TrafficVisual['kind'] | null = null;
-    // The takeoff branch flies the hull outward once its physics is known.
-    let takeoffFrom: { x: number; y: number } | null = null;
+    // The takeoff branch eases the hull out of the planet on the ramp.
+    let takeoff = false;
     if (npc.hasPersonality('entering')) {
       // Hyperspace entry: a random point within the entry ring around the
       // system center (Fleet.cpp:459-462), marked with the entry flash.
@@ -2385,17 +2399,26 @@ export class FlightScreen {
       // (Fleets.npcLaunchesWithPlayer — the reference's CanLand and
       // hasOwnPlanet arms have no model here).
       && npcLaunchesWithPlayer(npc.personality, true)) {
-      // Take off from the planet the player left, on its surface (the fleet
-      // takeoff placement, Traffic.ts instantiate).
+      // Take off from the planet the player left (Engine.cpp:320-323 +
+      // :345-347): a random point inside the planet's disc, the velocity
+      // 1 unit/step along the same random heading (Place(pos,
+      // angle.Unit(), angle)), and the takeoff ramp (zoom 0→1) eases it
+      // out. The old burst off the surface at a fraction of max speed was
+      // ours.
       const planet = this.spawnPlanet;
       const pos = this.planetSystemPosition(planet.planet);
-      const angle = Math.random() * Math.PI * 2;
-      const radius = this.planetRadius(planet.planet);
-      x = pos.x + Math.cos(angle) * (radius + 20);
-      y = pos.y + Math.sin(angle) * (radius + 20);
-      facing = (180 / Math.PI) * Math.atan2(Math.cos(angle), Math.sin(angle));
+      const angleDeg = Math.random() * 360;
+      const a = (angleDeg * Math.PI) / 180;
+      const ux = Math.sin(a);
+      const uy = -Math.cos(a);
+      const r = Math.random() * this.planetRadius(planet.planet);
+      x = pos.x + ux * r;
+      y = pos.y + uy * r;
+      vx = ux;
+      vy = uy;
+      facing = angleDeg;
       visual = 'takeoff';
-      takeoffFrom = pos;
+      takeoff = true;
     } else {
       // Placed already in action around the player (the roam-offset style of
       // Fleet::Place, at the player rather than the system center — ours).
@@ -2419,15 +2442,10 @@ export class FlightScreen {
       0,
       escort ? { radius: 140 + Math.floor(index / 3) * 90, lateral: ((index % 3) - 1) * 90 } : null,
     );
-    if (takeoffFrom) {
-      // The fleet takeoff's outward speed: a fraction of the hull's max
-      // (Traffic.ts instantiate).
-      const outward = Math.atan2(y - takeoffFrom.y, x - takeoffFrom.x);
-      const speed = ship.physics.maxVelocity * (0.5 + Math.random() * 0.5);
-      ship.state.vx = Math.cos(outward) * speed;
-      ship.state.vy = Math.sin(outward) * speed;
-      ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
-      ship.state.facing = (180 / Math.PI) * Math.atan2(ship.state.vx, -ship.state.vy);
+    if (takeoff) {
+      // The takeoff ramp (the reference's Place sets zoom 0 for a ship
+      // leaving a planet): the ship rises into view over the ramp's steps.
+      ship.takeoffZoom = 0;
     }
     ship.npc = true;
     // The given name the block states; the model name when it states none
@@ -2735,13 +2753,20 @@ export class FlightScreen {
   }
 
   // The flashes the traffic step produced: a hyperspace entry or exit, a
-  // takeoff, or a landing — each with the reference's sound.
+  // takeoff, or a landing. The jump sounds are the reference's per-event
+  // ones (Engine.cpp:1962-1996): "hyperdrive out" where a ship begins
+  // entering hyperspace, "hyperdrive in" where one arrives — each played at
+  // the ship's position (positional gain + pan, Audio.ts playAt). The
+  // flagship's own departure cue is "hyperdrive" at the listener (beginJump).
   private drainTrafficVisuals(): void {
     for (const v of this.trafficVisuals) {
       this.addWarpFlash(v.x, v.y);
-      if (v.kind === 'warp-in' || v.kind === 'warp-out') this.audio.play('hyperdrive');
-      else if (v.kind === 'takeoff') this.audio.play('takeoff');
-      else if (v.kind === 'land') this.audio.play('landing');
+      const dx = v.x - this.state.x;
+      const dy = v.y - this.state.y;
+      if (v.kind === 'warp-in') this.audio.playAt('hyperdriveIn', dx, dy);
+      else if (v.kind === 'warp-out') this.audio.playAt('hyperdriveOut', dx, dy);
+      else if (v.kind === 'takeoff') this.audio.playAt('takeoff', dx, dy);
+      else if (v.kind === 'land') this.audio.playAt('landing', dx, dy);
     }
     this.trafficVisuals = [];
   }
@@ -2830,8 +2855,9 @@ export class FlightScreen {
   // fires every ship's weapons in the same pass): every armed ship re-picks
   // its target when due, steers by the AI's attack command (consumed by the
   // next stepTraffic) and fires when a mount is ready inside the aim gate.
-  // Events ride the same handler as the player's — with distant fire sounds
-  // muted (TRAFFIC_FIRE_SOUND_RADIUS).
+  // Events ride the same handler as the player's — the fire sounds play at
+  // each ship's position (positional gain + pan; the far cap
+  // TRAFFIC_FIRE_SOUND_CAP only bounds a swarm's node count).
   //
   // Wave 4A — the personality wiring (src/game/Personality.ts catalog):
   //   - the views carry the FindTarget modifiers' reads (disabled / fleeing /
@@ -3033,8 +3059,10 @@ export class FlightScreen {
           || politics.isEnemy(ship.government, governmentOf.get(c.id) ?? ''),
         rand: Math.random,
       });
+      // The far cap only bounds a swarm's node count — the loudness rides
+      // the positional gain handleWeaponEvents applies per event.
       const audible =
-        Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y) < TRAFFIC_FIRE_SOUND_RADIUS;
+        Math.hypot(ship.state.x - this.state.x, ship.state.y - this.state.y) < TRAFFIC_FIRE_SOUND_CAP;
       this.handleWeaponEvents(result.events.map((e) => (e.kind === 'fire' ? { ...e, audible } : e)), false);
     }
   }
@@ -3288,13 +3316,19 @@ export class FlightScreen {
   // the beam quad, the impact flash, the destruction explosion + removal.
   // actorIsPlayer says whether the player's weapons fired the events — the
   // NPC gates count only player-originated scan/assist/board/capture/provoke
-  // events (NPC.cpp:481-484); destroy counts either way.
+  // events (NPC.cpp:481-484); destroy counts either way. The sounds play at
+  // their world position (playAt — the reference's positional audio: the
+  // listener is the camera center, the flagship's position); the player's
+  // own guns sit on the listener, so they read at full volume.
   private handleWeaponEvents(events: WeaponEvent[], actorIsPlayer: boolean): void {
+    const listenerX = this.state.x;
+    const listenerY = this.state.y;
     for (const event of events) {
       switch (event.kind) {
         case 'fire': {
           const soundKey = weaponSoundKey(event.spec.sound);
-          if (soundKey && event.audible !== false) this.audio.play(soundKey);
+          if (soundKey && event.audible !== false)
+            this.audio.playAt(soundKey, event.x - listenerX, event.y - listenerY);
           if (event.beamLength > 0) {
             // The pinned reference's "beam" weapons (velocity 300-400,
             // lifetime 1 — weapons.txt:254/:318): the reference draws the
@@ -3311,7 +3345,8 @@ export class FlightScreen {
           // The reference's missile hit plays its sound through the "missile
           // hit" effect (effects.txt:246-252); the blaster/laser impact
           // effects are sprite-only (weapons.txt:131, :308).
-          if (event.spec.hitEffect === 'missile hit') this.audio.play('missileHit');
+          if (event.spec.hitEffect === 'missile hit')
+            this.audio.playAt('missileHit', event.x - listenerX, event.y - listenerY);
           // A minable struck: the mining damage and the prospecting land on
           // it (the reference's DamageProfile minable path, DamageProfile.cpp:
           // 117-121 + Minable.cpp:322-326); a destroyed one drops its
@@ -3350,7 +3385,7 @@ export class FlightScreen {
           const mass = entry?.ship.physics.mass ?? 200;
           const strength = Math.max(0.6, Math.min(2, mass / 200));
           this.effects?.addExplosion(event.x, event.y, strength);
-          this.audio.play(explosionSoundKey(mass, false));
+          this.audio.playAt(explosionSoundKey(mass, false), event.x - listenerX, event.y - listenerY);
           break;
         }
         case 'expire':
@@ -3502,6 +3537,11 @@ export class FlightScreen {
         continue;
       }
       let transform = `translate(${entry.ship.state.x.toFixed(1)}, ${entry.ship.state.y.toFixed(1)}) rotate(${stepsToDegrees(entry.ship.state.facing).toFixed(1)})`;
+      if (entry.ship.takeoffZoom < 1) {
+        // Rising from a planet on the takeoff ramp (the reference's zoom
+        // 0→1 — DoLandingLogic's takeoff arm): the sprite scales in.
+        transform += ` scale(${entry.ship.takeoffZoom.toFixed(3)})`;
+      }
       if (entry.ship.phase === 'landing') {
         // Shrink into the planet as the ship settles (the landing ease).
         const p = Math.min(1, entry.ship.phaseCount / Math.max(entry.ship.phaseTotal, 0.001));
@@ -4310,6 +4350,9 @@ export class FlightScreen {
       minables: this.trafficMinables(),
       center: { x: 0, y: 0 },
       exitRadius: TRAFFIC_EXIT_RADIUS,
+      // The system's departure ring — the distance a ship must clear before
+      // it may jump out (the "departure" line, System.cpp:442-447).
+      departureDistance: this.system?.hyperDepartureDistance ?? 0,
       tick: this.trafficFleet,
       visuals: this.trafficVisuals,
       rand: Math.random,

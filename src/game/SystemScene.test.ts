@@ -69,6 +69,31 @@ describe('SystemScene (the real Rutilicus system)', () => {
     expect(again.asteroids.map(a => [a.x, a.y])).toEqual(scene.asteroids.map(a => [a.x, a.y]));
   });
 
+  it('holds the planets and moons static in flight — the reference re-places them only on system entry', () => {
+    // Engine::EnterSystem advances the date and GameData::SetDate re-places
+    // every system's objects (Engine.cpp:1478, :1510; System.cpp:914-936);
+    // nothing re-places them mid-flight — the bodies stand at their
+    // entry-date positions while the ship flies. The asteroids keep moving
+    // (AsteroidField::Step runs every frame).
+    const planetsBefore = scene.planets.map(p => ({ x: p.x, y: p.y, angle: p.angle }));
+    const moonsBefore = scene.moons.map(m => ({ x: m.x, y: m.y, angle: m.angle }));
+    const regular = scene.asteroids.filter(a => !a.minable);
+    const asteroidBefore = { x: regular[0].x, y: regular[0].y };
+    for (let i = 0; i < 600; i++) stepScene(scene);
+    scene.planets.forEach((p, i) => {
+      expect(p.x, `planet ${i} x`).toBeCloseTo(planetsBefore[i].x, 9);
+      expect(p.y, `planet ${i} y`).toBeCloseTo(planetsBefore[i].y, 9);
+      expect(p.angle, `planet ${i} angle`).toBe(planetsBefore[i].angle);
+    });
+    scene.moons.forEach((m, i) => {
+      expect(m.x, `moon ${i} x`).toBeCloseTo(moonsBefore[i].x, 9);
+      expect(m.y, `moon ${i} y`).toBeCloseTo(moonsBefore[i].y, 9);
+      expect(m.angle, `moon ${i} angle`).toBe(moonsBefore[i].angle);
+    });
+    // The field still steps.
+    expect(regular[0].x === asteroidBefore.x && regular[0].y === asteroidBefore.y).toBe(false);
+  });
+
   it('places regular asteroids in a square centered on the origin', () => {
     const regular = scene.asteroids.filter(a => !a.minable);
     for (const a of regular) {

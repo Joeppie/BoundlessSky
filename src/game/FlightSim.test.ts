@@ -342,6 +342,31 @@ describe('isReadyToJump (the reference Ship::IsReadyToJump)', () => {
     expect(result.reason).toBe('No hyperdrive installed');
   });
 
+  it('a scram-drive ship gates on the deviation, not a jump speed it never states', () => {
+    // The Scram Drive states no "jump speed" (human/outfits.txt:209-220 —
+    // "scram drive" .2, "hyperdrive" 1): the reference gates it on the
+    // deviation from the jump direction (Ship.cpp:3118-3122), and the old
+    // jumpSpeed <= 0 guard locked every scram hull out of jumping.
+    const dir = { x: targetPosition.x - systemPosition.x, y: targetPosition.y - systemPosition.y };
+    const dirLen = Math.hypot(dir.x, dir.y);
+    // Aligned with the jump direction (any speed — the deviation gate, not
+    // a speed gate): ready.
+    const aligned = createFlightState(2000, 0, angleOf(dir));
+    aligned.vx = (dir.x / dirLen) * 10;
+    aligned.vy = (dir.y / dirLen) * 10;
+    aligned.speed = 10;
+    const ready = isReadyToJump(context({ state: aligned, jumpSpeed: 0, scramThreshold: 0.2 }));
+    expect(ready.ready).toBe(true);
+    // Across the jump direction beyond the threshold: not ready.
+    const across = createFlightState(2000, 0, 0);
+    across.vx = (-dir.y / dirLen) * 10;
+    across.vy = (dir.x / dirLen) * 10;
+    across.speed = 10;
+    const off = isReadyToJump(context({ state: across, jumpSpeed: 0, scramThreshold: 0.2 }));
+    expect(off.ready).toBe(false);
+    expect(off.reason).toBe('Off course for the jump — align with the target system');
+  });
+
   it('requires a jump target', () => {
     const result = isReadyToJump(context({ targetPosition: null }));
     expect(result.ready).toBe(false);
@@ -427,12 +452,20 @@ describe('prepareForHyperspace (the reference AI::PrepareForHyperspace)', () => 
 
   it('moves to the departure point when inside the departure distance', () => {
     // Inside the departure distance: the autopilot heads for the closest
-    // point outside it (along the jump direction).
-    const ctx = context({ state: createFlightState(0, 0, 0), departureDistance: 1000 });
+    // point outside it — radially outward from the ship's own position
+    // (AI.cpp:2759: ship.Position().Unit()), not toward the target system.
+    // The ship at (500, 0) facing up (0°), the target above: the radial
+    // point (1001, 0) lies to the right — the ship must turn, not thrust
+    // toward the target direction it already faces.
+    const ctx = context({ state: createFlightState(500, 0, 0), departureDistance: 1000 });
     const input = prepareForHyperspace(ctx);
-    // The ship at the center, target above: it must turn toward the target
-    // direction (0° = up) — already facing it, so it thrusts.
-    expect(input.thrust || input.turn !== 0).toBe(true);
+    expect(input.turn).not.toBe(0);
+    // At the center the position's Unit() is (1, 0) (Point.cpp:324-345) —
+    // the point lies to the right of an up-facing ship: it turns there too.
+    const centered = prepareForHyperspace(
+      context({ state: createFlightState(0, 0, 0), departureDistance: 1000 }),
+    );
+    expect(centered.turn).not.toBe(0);
   });
 
   it('stops at the jump speed when outside it and too fast', () => {

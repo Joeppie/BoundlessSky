@@ -693,7 +693,13 @@ export interface JumpReadiness {
 // model — docs/LIMITS.md).
 export function isReadyToJump(ctx: JumpContext): JumpReadiness {
   const { state, physics } = ctx;
-  if (!ctx.hasHyperdrive || ctx.jumpSpeed <= 0) {
+  // The reference gates on the drive's presence (HasHyperdrive / HasJumpDrive),
+  // not on a stated jump speed: the Scram Drive states no "jump speed" (it
+  // gates on the deviation instead, Ship.cpp:3118-3127), so a jumpSpeed <= 0
+  // guard would lock every scram-drive hull out of jumping. A drive that
+  // states neither a jump speed nor a scram threshold is malformed data — the
+  // speed gate below reads as open for it (no real drive does).
+  if (!ctx.hasHyperdrive) {
     return { ready: false, reason: 'No hyperdrive installed' };
   }
   if (!ctx.targetPosition) {
@@ -727,7 +733,7 @@ export function isReadyToJump(ctx: JumpContext): JumpReadiness {
     if (deviation > ctx.scramThreshold) {
       return { ready: false, reason: 'Off course for the jump — align with the target system' };
     }
-  } else if (speed > ctx.jumpSpeed) {
+  } else if (ctx.jumpSpeed > 0 && speed > ctx.jumpSpeed) {
     return { ready: false, reason: 'Slow below the hyperdrive jump speed to warp' };
   }
 
@@ -757,7 +763,7 @@ export function isReadyToJump(ctx: JumpContext): JumpReadiness {
 // up facing the target system. Returns the command for one step.
 export function prepareForHyperspace(ctx: JumpContext): FlightInput {
   const { state, physics } = ctx;
-  if (!ctx.hasHyperdrive || ctx.jumpSpeed <= 0 || !ctx.targetPosition) {
+  if (!ctx.hasHyperdrive || !ctx.targetPosition) {
     return { ...NO_INPUT };
   }
 
@@ -771,12 +777,18 @@ export function prepareForHyperspace(ctx: JumpContext): FlightInput {
 
   const departure = Math.max(ctx.departureDistance, 0);
   // The reference adds a safety offset to the squared departure distance for
-  // the approach, then moves to a point just outside it.
+  // the approach, then moves to the closest point outside it — radially
+  // outward from the ship's own position (AI.cpp:2759:
+  // `ship.Position().Unit() * (departure + SAFETY_OFFSET)`), not toward the
+  // target system. A zero position's Unit() is (1, 0) (Point.cpp:324-345).
   const squaredDeparture = departure * departure + SAFETY_OFFSET;
   if (state.x * state.x + state.y * state.y < squaredDeparture) {
     // Inside the departure distance — move to the closest point outside it.
-    const pointX = dirUnitX * (departure + SAFETY_OFFSET);
-    const pointY = dirUnitY * (departure + SAFETY_OFFSET);
+    const posLen = length(state.x, state.y);
+    const radialX = posLen > 0 ? state.x / posLen : 1;
+    const radialY = posLen > 0 ? state.y / posLen : 0;
+    const pointX = radialX * (departure + SAFETY_OFFSET);
+    const pointY = radialY * (departure + SAFETY_OFFSET);
     return flyTo(state, physics, pointX, pointY, 0, 0).input;
   }
 

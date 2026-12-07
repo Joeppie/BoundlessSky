@@ -22,7 +22,15 @@
 // and the explosion tiers (effects.txt:155-224 — the "explode" effects a
 // destroyed ship rolls, each with its sound). The reference registers a
 // "name~.wav" file under the name without the "~" (audio/Audio.cpp:158-164),
-// so the laser sounds map to the "~" files.
+// so the laser sounds map to the "~" files. Every human weapons.txt `sound`
+// with a file in the pinned tree is mapped (weaponSoundKey below) — the rest
+// of the ~76 sound files belong to the other governments' weapon sets.
+//
+// World sounds are positional (playAt): the reference plays them through
+// OpenAL at their world position — the listener is the camera center — with
+// inverse-distance gain and stereo pan (audio/Audio.cpp:55-62, :260-277,
+// alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED) at :143). UI sounds and the
+// flagship's own jump cue play at the listener (full volume).
 //
 // Audio is initialized on user gesture (the browser's autoplay policy), so
 // the loading panel unlocks it on first interaction.
@@ -36,6 +44,8 @@ export type UiSound =
   | 'target'
   | 'failure'
   | 'hyperdrive'
+  | 'hyperdriveIn'
+  | 'hyperdriveOut'
   | 'landing'
   | 'takeoff'
   // Weapon fire sounds (data/human/weapons.txt `sound` lines).
@@ -45,6 +55,21 @@ export type UiSound =
   | 'meteor'
   | 'javelin'
   | 'rocket'
+  | 'modBlaster'
+  | 'heavyBlaster'
+  | 'miningLaser'
+  | 'antiMissile'
+  | 'gatling'
+  | 'proton'
+  | 'plasma'
+  | 'sidewinder'
+  | 'torpedo'
+  | 'typhoon'
+  | 'particle'
+  | 'flamethrower'
+  | 'electronBeam'
+  | 'tractorBeam'
+  | 'nuke'
   // The missile hit sound — played through the "missile hit" effect's sound
   // line (effects.txt:246-252); the laser/blaster impact effects are
   // sprite-only (weapons.txt:131, :308).
@@ -65,6 +90,8 @@ const SOUND_FILES: Record<UiSound, string> = {
   target: 'sounds/ui/target.wav',
   failure: 'sounds/ui/fail.wav',
   hyperdrive: 'sounds/hyperdrive.wav',
+  hyperdriveIn: 'sounds/hyperdrive in.wav',
+  hyperdriveOut: 'sounds/hyperdrive out.wav',
   landing: 'sounds/landing.wav',
   takeoff: 'sounds/takeoff.wav',
   blaster: 'sounds/blaster.wav',
@@ -73,6 +100,21 @@ const SOUND_FILES: Record<UiSound, string> = {
   meteor: 'sounds/meteor.wav',
   javelin: 'sounds/javelin.wav',
   rocket: 'sounds/rocket.wav',
+  modBlaster: 'sounds/mod blaster.wav',
+  heavyBlaster: 'sounds/heavy blaster.wav',
+  miningLaser: 'sounds/mining laser~.wav',
+  antiMissile: 'sounds/anti-missile.wav',
+  gatling: 'sounds/gatling.wav',
+  proton: 'sounds/proton.wav',
+  plasma: 'sounds/plasma.wav',
+  sidewinder: 'sounds/sidewinder.wav',
+  torpedo: 'sounds/torpedo.wav',
+  typhoon: 'sounds/typhoon.wav',
+  particle: 'sounds/particle.wav',
+  flamethrower: 'sounds/flamethrower~.wav',
+  electronBeam: 'sounds/electron beam~.wav',
+  tractorBeam: 'sounds/tractor beam~.wav',
+  nuke: 'sounds/nuke.wav',
   missileHit: 'sounds/missile hit.wav',
   explosionSmall: 'sounds/explosion small.wav',
   explosionMedium: 'sounds/explosion medium.wav',
@@ -121,9 +163,30 @@ export function loopFadeSeconds(sampleRate: number): number {
   return LOOP_FADE_SAMPLES / sampleRate;
 }
 
+// The reference's positional audio (audio/Audio.cpp:465-475 QueueEntry::Add +
+// :55-62 Move, alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED) at :143): a
+// sound's world offset from the listener is scaled so 500 units count as 1
+// OpenAL unit, the source sits one unit "in front" of the listener, and the
+// inverse-distance gain from one unit works out to 1 / sqrt(1 + (D/500)²) —
+// half volume at 500 units, a quarter at ~1060, a fifth at 2000. The stereo
+// pan is the x offset over the one-unit forward distance (the same
+// normalization the reference's Move() hands OpenAL).
+export function positionalGain(distance: number): number {
+  const p = Math.max(0, distance) / 500;
+  return 1 / Math.sqrt(1 + p * p);
+}
+
+export function positionalPan(offsetX: number): number {
+  const px = offsetX / 500;
+  return px / Math.sqrt(px * px + 1);
+}
+
 interface LoopEntry {
   source: AudioBufferSourceNode;
   gain: GainNode;
+  // The stereo position of the trigger that last re-positioned the loop (the
+  // reference's Move() repositions the running loop instantly).
+  panner: StereoPannerNode;
   // The pending timer: the keep-alive expiry, then the fade-out finish.
   stopTimer: ReturnType<typeof setTimeout> | null;
   fading: boolean;
@@ -168,33 +231,47 @@ export class Audio {
     onProgress?.(1, 'Sounds ready');
   }
 
-  // Play a UI sound at full volume. No-ops if not loaded. Looping ("~")
-  // sounds go through the reference's reusable-loop behavior; everything
-  // else is a one-shot.
+  // Play a sound at the listener (full volume) — the reference's Play()
+  // without a position (Audio.cpp:252-257), what the UI and the flagship's
+  // own jump cue use. No-ops if not loaded. Looping ("~") sounds go through
+  // the reference's reusable-loop behavior; everything else is a one-shot.
   play(sound: UiSound): void {
+    this.playAt(sound, 0, 0);
+  }
+
+  // Play a world sound at its offset from the listener (the camera center):
+  // the reference's positional Play (Audio.cpp:260-277) — the inverse-
+  // distance gain and the stereo pan of positionalGain/positionalPan above.
+  // An offset of zero is the listener itself (full volume, centered).
+  playAt(sound: UiSound, dx: number, dy: number): void {
     const buffer = this.buffers.get(sound);
     if (!buffer || !this.context) return;
+    const level = LOOP_GAIN * positionalGain(Math.hypot(dx, dy));
+    const pan = positionalPan(dx);
     if (isLoopSound(sound)) {
-      this.playLoop(sound, buffer);
+      this.playLoop(sound, buffer, level, pan);
       return;
     }
-    const source = this.context.createBufferSource();
+    const ctx = this.context;
+    const source = ctx.createBufferSource();
     source.buffer = buffer;
-    const gain = this.context.createGain();
-    gain.gain.value = LOOP_GAIN;
-    source.connect(gain).connect(this.context.destination);
+    const gain = ctx.createGain();
+    gain.gain.value = level;
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    source.connect(gain).connect(panner).connect(ctx.destination);
     source.start();
   }
 
   // One trigger of a looping sound: a re-trigger keeps the running loop
-  // alive (the reference's Move() only repositions it), a fresh trigger
-  // starts the sound's reusable looping source.
-  private playLoop(sound: UiSound, buffer: AudioBuffer): void {
+  // alive and re-positions it (the reference's Move() only repositions), a
+  // fresh trigger starts the sound's reusable looping source.
+  private playLoop(sound: UiSound, buffer: AudioBuffer, level: number, pan: number): void {
     const ctx = this.context;
     if (!ctx) return;
     const existing = this.loops.get(sound);
     if (existing) {
-      this.retriggerLoop(sound, existing);
+      this.retriggerLoop(sound, existing, level, pan);
       return;
     }
     const source = ctx.createBufferSource();
@@ -202,17 +279,22 @@ export class Audio {
     source.loop = true;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.linearRampToValueAtTime(LOOP_GAIN, ctx.currentTime + LOOP_START_RAMP_S);
-    source.connect(gain).connect(ctx.destination);
+    gain.gain.linearRampToValueAtTime(level, ctx.currentTime + LOOP_START_RAMP_S);
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    source.connect(gain).connect(panner).connect(ctx.destination);
     source.start();
-    const entry: LoopEntry = { source, gain, stopTimer: null, fading: false };
+    const entry: LoopEntry = { source, gain, panner, stopTimer: null, fading: false };
     this.loops.set(sound, entry);
     this.scheduleLoopStop(sound, entry);
   }
 
   // A trigger of an already-alive loop: cancel any pending stop, bring the
-  // gain back if the fade had started, and re-arm the keep-alive.
-  private retriggerLoop(sound: UiSound, loop: LoopEntry): void {
+  // gain back if the fade had started, re-position it, and re-arm the
+  // keep-alive. The reference's Move() repositions instantly (Audio.cpp:
+  // 55-62) — no ramp on the pan; the gain ramp only exists here because
+  // this port's re-trigger can catch the fade mid-ramp.
+  private retriggerLoop(sound: UiSound, loop: LoopEntry, level: number, pan: number): void {
     const ctx = this.context;
     if (!ctx) return;
     if (loop.stopTimer !== null) clearTimeout(loop.stopTimer);
@@ -220,7 +302,8 @@ export class Audio {
     const now = ctx.currentTime;
     loop.gain.gain.cancelScheduledValues(now);
     loop.gain.gain.setValueAtTime(loop.gain.gain.value, now);
-    loop.gain.gain.linearRampToValueAtTime(LOOP_GAIN, now + LOOP_REGAIN_S);
+    loop.gain.gain.linearRampToValueAtTime(level, now + LOOP_REGAIN_S);
+    loop.panner.pan.value = pan;
     loop.fading = false;
     this.scheduleLoopStop(sound, loop);
   }
@@ -264,17 +347,35 @@ export class Audio {
 }
 
 // Maps a weapon's `sound` attribute (data/human/weapons.txt) onto the loaded
-// keys. Null when the name is not in the curated set — the shot is then
-// silent, never mis-sounded (the reference has dozens of weapon sounds; the
-// served weapons' six are loaded above).
+// keys. Null when the name is not in the loaded set — the shot is then
+// silent, never mis-sounded. The reference has dozens of weapon sounds
+// across the governments' files; this is every human weapons.txt `sound`
+// with a file in the pinned sounds/ tree (the other governments' weapon
+// sets are not served yet — their ships' fire stays silent until their
+// sounds are loaded, docs/LIMITS.md).
 export function weaponSoundKey(soundName: string): UiSound | null {
   switch (soundName) {
     case 'blaster': return 'blaster';
+    case 'mod blaster': return 'modBlaster';
+    case 'heavy blaster': return 'heavyBlaster';
     case 'laser': return 'laser';
     case 'heavy laser': return 'heavyLaser';
+    case 'mining laser': return 'miningLaser';
     case 'meteor': return 'meteor';
     case 'javelin': return 'javelin';
     case 'rocket': return 'rocket';
+    case 'torpedo': return 'torpedo';
+    case 'sidewinder': return 'sidewinder';
+    case 'typhoon': return 'typhoon';
+    case 'gatling': return 'gatling';
+    case 'proton': return 'proton';
+    case 'plasma': return 'plasma';
+    case 'particle': return 'particle';
+    case 'flamethrower': return 'flamethrower';
+    case 'electron beam': return 'electronBeam';
+    case 'tractor beam': return 'tractorBeam';
+    case 'anti-missile': return 'antiMissile';
+    case 'nuke': return 'nuke';
     default: return null;
   }
 }

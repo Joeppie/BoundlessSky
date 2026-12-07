@@ -23,6 +23,7 @@ import {
   type TrafficFleetTick,
   type TrafficShip,
   type TrafficStepContext,
+  type TrafficVisual,
 } from './Traffic.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
 
@@ -263,6 +264,163 @@ describe('the stay gate (StayOrLinger, AI.cpp:373-377)', () => {
     stepTraffic([fleeing], ctx());
     expect(fleeing.linger).toBe(10);
     expect(fleeing.target?.name).toBe('Here');
+  });
+});
+
+// --- the departure rework (owner feel batch 2026-12-07): a ship leaving for
+// a linked system works the reference's departure — PrepareForHyperspace
+// (AI.cpp:2745-2797) + the JUMP command + the DoHyperspaceLogic entry
+// (Ship.cpp:5247-5400) — instead of cruising past a soft boundary at full
+// speed. The old flow vanished ships at cruise speed at a 3000 boundary; the
+// reference's ships slow to a crawl at the system's departure ring, face the
+// linked system, and then accelerate away (HYPER_A per step for
+// HYPERSPACE_ENTRY_STEPS steps) before they leave. ---
+
+describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)', () => {
+  const link = { name: 'Hereafter', dx: 0.6, dy: -0.8, government: 'Republic' };
+
+  // The real Shuttle with its default outfits resolved (the jump-capability
+  // test's pattern) — the departure needs real physics: a turn rate to face
+  // the link and a jump speed from the Hyperdrive outfit.
+  function realShuttleInstalled(): InstalledOutfit[] {
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle')!;
+    const catalog = new Map<string, Outfit>();
+    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+        if (!catalog.has(o.name)) catalog.set(o.name, o);
+    }
+    const installed: InstalledOutfit[] = [];
+    for (const entry of shuttle.outfits) {
+      const outfit = catalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
+    }
+    return installed;
+  }
+
+  function departShip(x: number, y: number, vx: number, vy: number): TrafficShip {
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle')!;
+    const ship = assembleTrafficShip(
+      shuttle, realShuttleInstalled(), 'Republic', [],
+      x, y, vx, vy, 0, 0, null,
+    );
+    // The Shuttle's default Hyperdrive: jump-capable at 0.2 u/step.
+    expect(ship.jumps).toBe(1);
+    expect(ship.jumpSpeed).toBeCloseTo(0.2, 6);
+    ship.targetSystem = link.name;
+    return ship;
+  }
+
+  function ctxOf(visuals: TrafficVisual[]): TrafficStepContext {
+    return {
+      planets: [],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      departureDistance: 1000,
+      tick: {
+        events: [],
+        defs: new Map(),
+        catalog: new Map(),
+        outfitCatalog: new Map(),
+        links: [link],
+        minFleetPeriod: 600,
+        seeded: true,
+        politics: null,
+        governments: null,
+        systemGovernment: 'Republic',
+        phrases: null,
+        raidFleets: [],
+        playerAttraction: () => 0,
+      },
+      visuals,
+      rand: () => 0.5,
+    };
+  }
+
+  it('slows to the jump speed at the departure ring, then rockets away', () => {
+    // Inside the ring, moving fast: the ship works the ring first (the
+    // reference's closest-departure-point approach), then slows, faces the
+    // link, and enters.
+    const visuals: TrafficVisual[] = [];
+    const ship = departShip(600, 0, 0, -6);
+    const ctx = ctxOf(visuals);
+    let steps = 0;
+    let entryStartSpeed = -1;
+    let entryStartRadius = 0;
+    while (!ship.dead && steps < 60 * 60) {
+      stepTraffic([ship], ctx);
+      steps += 1;
+      if (ship.hyperspaceCount === 1) {
+        entryStartSpeed = ship.state.speed;
+        entryStartRadius = Math.hypot(ship.state.x, ship.state.y);
+      }
+    }
+    expect(ship.dead).toBe(true);
+    // The entry began at the ring (the departure distance + safety), not
+    // out at a 3000 boundary.
+    expect(entryStartRadius).toBeGreaterThan(1000);
+    expect(entryStartRadius).toBeLessThan(1400);
+    // The ship enters at the crawl — the jump speed gate, not a cruise.
+    expect(entryStartSpeed).toBeLessThanOrEqual(0.2);
+    // The cue posts where the entry begins (Engine.cpp:1962-1978 — the
+    // jump-out sound plays as the ship begins entering), not at the
+    // disappearance point far outside.
+    expect(visuals.length).toBe(1);
+    expect(visuals[0].kind).toBe('warp-out');
+    expect(Math.hypot(visuals[0].x, visuals[0].y)).toBeCloseTo(entryStartRadius, 0);
+    // The entry is the reference's acceleration away: HYPER_A per step for
+    // HYPERSPACE_ENTRY_STEPS steps — the ship leaves at ~200 u/step after
+    // a ~10,000-unit departure run.
+    expect(ship.state.speed).toBeGreaterThan(100);
+  });
+
+  it('a vanished link drops the target instead of stranding the ship', () => {
+    const ship = departShip(1200, 0, 0, 0);
+    ship.targetSystem = 'Nowhere';
+    const ctx = ctxOf([]);
+    ctx.tick!.links = [];
+    stepTraffic([ship], ctx);
+    expect(ship.targetSystem).toBeNull();
+  });
+});
+
+// --- the fleet takeoff (owner feel batch 2026-12-07): Fleet.cpp:355-362
+// places a departing ship at a random point inside the planet's disc with
+// the velocity 1 unit/step along the same random heading
+// (Place(pos, angle.Unit(), angle)), and the DoLandingLogic takeoff arm
+// (Ship.cpp:5466-5472) eases it out — zoom 0→1 at the landing speed while
+// the position advances at velocity × zoom. The old burst off the surface
+// at a fraction of max speed was ours. ---
+
+describe('the fleet takeoff ramp (DoLandingLogic, Ship.cpp:5466-5472)', () => {
+  it('a takeoff ship eases out at the landing speed — zoom 0→1, position at velocity × zoom', () => {
+    const ship = assembleTrafficShip(
+      hull('Shuttle', 'Transport'), [], 'Republic', [],
+      100, 0, 1, 0, 0, 0, null,
+    );
+    // An in-flight ship carries no ramp; the spawn paths set it to 0.
+    expect(ship.takeoffZoom).toBe(1);
+    expect(ship.landingSpeed).toBeCloseTo(0.02, 6);
+    ship.takeoffZoom = 0;
+    const ctx: TrafficStepContext = {
+      planets: [],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick: null,
+      visuals: [],
+      rand: () => 0.5,
+    };
+    stepTraffic([ship], ctx);
+    // One ramp step: zoom += landingSpeed, position += velocity × zoom.
+    expect(ship.takeoffZoom).toBeCloseTo(0.02, 6);
+    expect(ship.state.x).toBeCloseTo(100 + 0.02, 6);
+    expect(ship.state.y).toBeCloseTo(0, 6);
+    // The ramp completes in 1/landingSpeed steps (50 at the default).
+    for (let i = 0; i < 60; i++) stepTraffic([ship], ctx);
+    expect(ship.takeoffZoom).toBe(1);
   });
 });
 
@@ -517,7 +675,12 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
       rand: seededRand(77),
     };
     for (let i = 0; i < 3600; i += 1) stepTraffic(merchantShips, merchantCtx);
-    expect(merchantShips.length).toBe(6); // the seeded outcome at this pin
+    // The seeded outcome at this pin — it moved with the departure rework
+    // (the reference's ring-and-entry departure keeps each leaving ship in
+    // the system a few seconds longer than the old cruise-past-the-boundary,
+    // and the spawn/roam rolls read the shared RNG stream, so the whole
+    // seeded outcome shifts). The rate sanity is the bounds below.
+    expect(merchantShips.length).toBe(10);
     expect(merchantShips.length).toBeGreaterThan(0);
     expect(merchantShips.length).toBeGreaterThanOrEqual(3);
     expect(merchantShips.length).toBeLessThanOrEqual(20);
@@ -537,7 +700,9 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
       rand: seededRand(99),
     };
     for (let i = 0; i < 3600; i += 1) stepTraffic(allShips, allCtx);
-    expect(allShips.length).toBe(23); // the seeded outcome at this pin
+    // The seeded outcome at this pin — it moved with the departure rework
+    // (the shared RNG stream shifts with the ships' step timing).
+    expect(allShips.length).toBe(24);
     expect(allShips.length).toBeGreaterThan(0);
     expect(allShips.length).toBeGreaterThanOrEqual(5);
     expect(allShips.length).toBeLessThanOrEqual(30);

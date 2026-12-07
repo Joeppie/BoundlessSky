@@ -13,11 +13,13 @@
 //
 // Once in the system a ship picks its next move the reference's way
 // (chooseRoam in src/game/Fleets.ts): fly to a planet and land (easing in and
-// settling, then removed, as the reference removes a landed ship), fly to the
-// system boundary and jump out (a flash marks the exit — this is how the
-// reference's pirates and patrols roam between systems, so a ship you lose
-// sight of reappears in a linked system), or hold station. "Lingering"
-// personalities stay put for a while first.
+// settling, then removed, as the reference removes a landed ship), work the
+// system's departure ring and jump out (the reference's PrepareForHyperspace
+// + JUMP + DoHyperspaceLogic entry — slow to the jump speed facing the
+// linked system, then the 100-frame acceleration away; a flash marks the
+// exit, and this is how the reference's pirates and patrols roam between
+// systems, so a ship you lose sight of reappears in a linked system), or
+// hold station. "Lingering" personalities stay put for a while first.
 //
 // Personality wiring beyond the intro scale (wave 4A — src/game/
 // Personality.ts is the catalog): a "staying" ship never roams — it holds
@@ -61,6 +63,11 @@ import {
   flyTo,
   stepFlight,
   stepsToDegrees,
+  prepareForHyperspace,
+  isReadyToJump,
+  HYPERSPACE_ACCEL,
+  HYPERSPACE_ENTRY_STEPS,
+  type JumpContext,
   type PhysicsInputs,
 } from './FlightSim';
 import { physicsInputs, aggregateShipAttributes, type InstalledOutfit } from './ShipInfo';
@@ -131,6 +138,12 @@ export interface TrafficShip {
   // The ship's jump budget: 0 for a hull with no drive, 1 otherwise (no jump
   // fuel is modeled — docs/LIMITS.md).
   jumps: number;
+  // The drive reads the departure logic needs (the reference's
+  // JumpNavigation, ShipJumpNavigation.cpp:37-38): jumpSpeed = the aggregated
+  // "jump speed", scramThreshold = the aggregated "scram drive" — 0 for a
+  // hull with no drive.
+  jumpSpeed: number;
+  scramThreshold: number;
   state: FlightState;
   physics: ShipPhysics;
   // Null while the ship has not chosen yet; a planet to fly to and land on.
@@ -148,6 +161,20 @@ export interface TrafficShip {
   phase: TrafficPhase;
   phaseCount: number;
   phaseTotal: number;
+  // The hyperspace-entry counter (the reference's DoHyperspaceLogic,
+  // Ship.cpp:5247-5400): 0 = not entering; > 0 counts up to
+  // HYPERSPACE_ENTRY_STEPS while the ship accelerates away along its facing
+  // (HYPER_A per step), then it leaves the system. A ship entering does
+  // nothing else (the reference's Update returns early).
+  hyperspaceCount: number;
+  // The takeoff ramp (the reference's DoLandingLogic takeoff arm,
+  // Ship.cpp:5466-5472): the ship rises from a planet at the landing speed
+  // (zoom 0→1) while its position advances at velocity × zoom; 1 = in
+  // flight. Nothing else runs while the ramp is going.
+  takeoffZoom: number;
+  // The hull's "landing speed" attribute (default 0.02 — Ship.cpp:5416):
+  // the takeoff ramp's rate (the landing ease above carries its own settle).
+  landingSpeed: number;
   // The scene asteroid index the ship is mining (-1 when it holds no
   // asteroid target — AI.cpp:3330-3351's acquire/drop gates).
   mineId: number;
@@ -249,8 +276,15 @@ export interface TrafficStepContext {
   minables: TrafficMinable[];
   center: { x: number; y: number };
   // The soft boundary beyond which a leaving ship is removed (the reference
-  // stops drawing ships once they leave the system, Engine.cpp:1698).
+  // stops drawing ships once they leave the system, Engine.cpp:1698). Kept as
+  // the fallback boundary for a ship whose target link vanished; the normal
+  // departure is the reference's departure ring + hyperspace entry (below).
   exitRadius: number;
+  // The system's hyperspace departure distance (the "departure" line of the
+  // system file, System.cpp:442-447 — most systems state 1000): a ship may
+  // only jump out from beyond it (Ship.cpp:3113-3118). Absent → 0 (the
+  // headless tests' systems state none).
+  departureDistance?: number;
   // Null until the fleet data has loaded — then no ships arrive (the sky is
   // empty, never wrong).
   tick: TrafficFleetTick | null;
@@ -329,8 +363,6 @@ export const FLOTSAM_FACING_DOT = 0.9;
 export const FLOTSAM_MAX_INTERCEPT_STEPS = 600;
 
 export const TRAFFIC_EXIT_RADIUS = 3000;
-
-const facingFrom = (vx: number, vy: number): number => (180 / Math.PI) * Math.atan2(vx, -vy);
 
 // --- the hull-derived combat values (wave 2, items 1 + 2) -------------------
 
@@ -451,17 +483,23 @@ function instantiate(
   let vy = 0;
   let facing: number;
   if (intent.mode === 'takeoff' && intent.planet) {
-    // Take off from the planet: start at its surface, fly outward.
+    // Take off from the planet (Fleet.cpp:355-362): a random point inside
+    // the planet's disc, the velocity 1 unit/step along the same random
+    // heading (Place(pos, angle.Unit(), angle)), and the takeoff ramp
+    // (zoom 0→1 at the landing speed, set below) eases the ship out. The
+    // old burst off the surface at a fraction of max speed was ours — the
+    // reference's departing ships leave at a crawl and rise into view.
     const planet = intent.planet;
-    const angle = rand() * Math.PI * 2;
-    const jitter = (rand() - 0.5) * 120;
-    x = planet.x + Math.cos(angle) * (planet.radius + 20) + Math.cos(angle + Math.PI / 2) * jitter;
-    y = planet.y + Math.sin(angle) * (planet.radius + 20) + Math.sin(angle + Math.PI / 2) * jitter;
-    const outward = Math.atan2(y - planet.y, x - planet.x);
-    const speed = physics.maxVelocity * (0.5 + rand() * 0.5);
-    vx = Math.cos(outward) * speed;
-    vy = Math.sin(outward) * speed;
-    facing = facingFrom(vx, vy);
+    const angleDeg = rand() * 360;
+    const a = (angleDeg * Math.PI) / 180;
+    const ux = Math.sin(a);
+    const uy = -Math.cos(a);
+    const r = rand() * planet.radius;
+    x = planet.x + ux * r;
+    y = planet.y + uy * r;
+    vx = ux;
+    vy = uy;
+    facing = angleDeg;
     ctx.visuals.push({ kind: 'takeoff', x, y });
   } else if (intent.mode === 'jump') {
     // Hyperspace entry: appear stationary at a random point within the
@@ -500,6 +538,9 @@ function instantiate(
     isLingering(personality) ? lingerSeconds(ctx.tick?.minFleetPeriod ?? 600) : 0,
     null,
   );
+  // The takeoff ramp (the reference's Place sets zoom 0 for a ship that was
+  // landed on the planet): the ship rises into view over the ramp's steps.
+  if (intent.mode === 'takeoff') ship.takeoffZoom = 0;
   // The given name (Fleet.cpp:526-528): the fleet's names/fighters phrase.
   ship.givenName = trafficGivenName(def, model, ctx.tick?.phrases ?? null, rand);
   return ship;
@@ -570,6 +611,10 @@ export function assembleTrafficShip(
     government,
     personality: [...personality],
     jumps: canJumpHull(aggregated) ? 1 : 0,
+    // The drive reads (ShipJumpNavigation.cpp:37-38): the aggregated "jump
+    // speed" and "scram drive" — a hull with no drive states neither.
+    jumpSpeed: aggregated.get('jump speed') ?? 0,
+    scramThreshold: aggregated.get('scram drive') ?? 0,
     state,
     physics,
     target: null,
@@ -579,6 +624,9 @@ export function assembleTrafficShip(
     phase: 'cruise',
     phaseCount: 0,
     phaseTotal: 0,
+    hyperspaceCount: 0,
+    takeoffZoom: 1,
+    landingSpeed: aggregated.get('landing speed') ?? 0.02,
     mineId: -1,
     miningFrames: 0,
     flotsamTarget: null,
@@ -737,6 +785,29 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
+    // The reference's Ship::Update order: DoHyperspaceLogic runs before
+    // everything else (a ship entering hyperspace does nothing else), then
+    // DoLandingLogic (the takeoff ramp) — both ahead of the AI's commands,
+    // and neither gated on the disabled state (only the initiation of a
+    // jump or landing is — DoInitializeMovement, Ship.cpp:5488-5491): a
+    // ship disabled mid-jump still completes its entry, and one disabled
+    // mid-takeoff still finishes rising.
+    if (ship.hyperspaceCount > 0) {
+      stepHyperspaceEntry(ship);
+      continue;
+    }
+
+    if (ship.takeoffZoom < 1) {
+      // The takeoff ramp (the reference's DoLandingLogic else arm,
+      // Ship.cpp:5466-5472): the ship rises from the planet — zoom 0→1 at
+      // the landing speed while its position advances at velocity × zoom —
+      // and does nothing else while ramping.
+      ship.takeoffZoom = Math.min(1, ship.takeoffZoom + ship.landingSpeed);
+      ship.state.x += ship.state.vx * ship.takeoffZoom;
+      ship.state.y += ship.state.vy * ship.takeoffZoom;
+      continue;
+    }
+
     if (ship.disabled) {
       // A disabled ship does nothing but drift to a stop: the reference's
       // DoMovement decays the velocity by the drag force and integrates it
@@ -833,6 +904,50 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
+    if (ship.targetSystem) {
+      // The reference's departure (AI.cpp:2190-2196: PrepareForHyperspace +
+      // the JUMP command; Ship.cpp DoHyperspaceLogic): fly out of the
+      // system's departure distance, slow to the jump speed facing the
+      // linked system, then enter hyperspace — the 100-frame acceleration
+      // away along the facing — and leave the system. The old flow cruised
+      // straight past a soft boundary at full speed; the reference's ships
+      // slow to a crawl first and then rocket away.
+      const link = tick?.links.find((l) => l.name === ship.targetSystem);
+      if (!link) {
+        // The link vanished (the views' links are fixed per system —
+        // unreachable in play): drop the target; the next step re-chooses.
+        ship.targetSystem = null;
+        continue;
+      }
+      const jumpCtx: JumpContext = {
+        state: ship.state,
+        physics: ship.physics,
+        hasHyperdrive: ship.jumps > 0,
+        jumpSpeed: ship.jumpSpeed,
+        scramThreshold: ship.scramThreshold,
+        systemPosition: ctx.center,
+        // The link direction is the unit map-plane direction from this
+        // system to the linked one (the view builds it from the two
+        // systems' map positions) — the reference's
+        // targetSystem->Position() - currentSystem->Position().
+        targetPosition: { x: ctx.center.x + link.dx, y: ctx.center.y + link.dy },
+        departureDistance: ctx.departureDistance ?? 0,
+      };
+      if (isReadyToJump(jumpCtx).ready) {
+        // The jump-out cue at the moment the ship begins entering
+        // (Engine.cpp:1962-1978 — "hyperdrive out" at the ship's position;
+        // the view turns the visual into the flash + sound there). The
+        // reference marks the jump here (DoInitializeMovement) and runs the
+        // first entry step on the next Update — the entry branch above
+        // takes over from the next step.
+        ctx.visuals.push({ kind: 'warp-out', x: ship.state.x, y: ship.state.y });
+        ship.hyperspaceCount = 1;
+        continue;
+      }
+      stepFlight(ship.state, prepareForHyperspace(jumpCtx), ship.physics);
+      continue;
+    }
+
     // Cruise: choose a destination if it has none — a planet to land on, a
     // linked system to jump to, or hover (AI.cpp:2102).
     if (!ship.target && !ship.targetSystem && !ship.hover) {
@@ -880,15 +995,6 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       destY = ship.target.y;
       radius = ship.target.radius;
       slow = 1.0;
-    } else if (ship.targetSystem) {
-      // Fly out through the boundary in the direction of the jump.
-      const ox = ship.state.x - ctx.center.x;
-      const oy = ship.state.y - ctx.center.y;
-      const len = Math.hypot(ox, oy) || 1;
-      destX = ctx.center.x + (ox / len) * (ctx.exitRadius + 400);
-      destY = ctx.center.y + (oy / len) * (ctx.exitRadius + 400);
-      radius = 0;
-      slow = 0;
     } else if (ship.hover) {
       // Hold over the star rather than drifting away (AI.cpp:2157-2165).
       destX = ctx.center.x;
@@ -909,14 +1015,6 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
         ship.phaseCount = 0;
         ship.phaseTotal = LAND_SECONDS;
       }
-    } else if (ship.targetSystem) {
-      // At the boundary with a system in mind: jump out (the reference's
-      // PrepareForHyperspace + JUMP — the ship leaves the system and will
-      // reappear in a linked one, which is how you track roaming pirates).
-      if (Math.hypot(ship.state.x - ctx.center.x, ship.state.y - ctx.center.y) > ctx.exitRadius) {
-        ship.dead = true;
-        ctx.visuals.push({ kind: 'warp-out', x: ship.state.x, y: ship.state.y });
-      }
     } else if (ship.hover) {
       if (Math.hypot(ship.state.x - ctx.center.x, ship.state.y - ctx.center.y) < 120) {
         ship.hover = false;
@@ -927,6 +1025,26 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
 }
 
 // --- the disabled drift, the harvest chase and the mining behavior ----------
+
+// One step of the hyperspace entry (the reference's DoHyperspaceLogic entry
+// arm, Ship.cpp:5255-5262 + :5355-5358): the ship accelerates along its
+// facing at HYPER_A per step — no drag, no thrust, no other action — and
+// after HYPERSPACE_ENTRY_STEPS steps it has left the system (the reference
+// switches its system at the count; the view removes it with the jump-out
+// cue already posted where the entry began).
+function stepHyperspaceEntry(ship: TrafficShip): void {
+  ship.hyperspaceCount += 1;
+  const travel = facingUnit(ship.state.facing);
+  ship.state.vx += HYPERSPACE_ACCEL * travel.x;
+  ship.state.vy += HYPERSPACE_ACCEL * travel.y;
+  ship.state.speed = Math.hypot(ship.state.vx, ship.state.vy);
+  ship.state.x += ship.state.vx;
+  ship.state.y += ship.state.vy;
+  if (ship.hyperspaceCount >= HYPERSPACE_ENTRY_STEPS) {
+    ship.dead = true;
+    ship.targetSystem = null;
+  }
+}
 
 // One step of a disabled ship's movement — Ship::DoMovement's disabled arm
 // (Ship.cpp:5547-5548: "Ships that can't move due to being disabled or a
