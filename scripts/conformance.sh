@@ -149,11 +149,50 @@ match_area '(flight|physics)' "movement/physics"
 match_area '(src/data|parser|datafile)' "content parsing"
 match_area '(vite\.config|src/util/(content|net)|scripts/|package\.json)' "pin/delivery"
 match_area '(shop|license|reputation|politics)' "gating"
+match_area '(gates/|rules\.md|constitution\.md|critical-path\.md|reviewer-brief|review\.md|triage\.md|WAY-OF-WORKING|stryker\.conf|STACK\.md)' "standards/gates"
 if [ "$lane" = "B" ] && [ -n "$changed" ]; then
   nondocs=$(printf '%s\n' "$changed" | grep -vE '\.(md|txt)$|\.test\.ts$|^e2e/' || true)
   [ -z "$nondocs" ] && lane="A candidate"
 fi
 report "R8 triage hint" "lane $lane${hits:+; critical: $hits}"
+
+# --- R9 gate integrity (hard fail) --------------------------------------------
+# The anti-lowering floor (gating.md). Gate-path files committed and
+# unmodified; in a target repo, the conformance script copy hash-matches
+# the stack's committed version. Stack-repo mode: the standards check
+# themselves against HEAD.
+STACK="${STACK_REPO:-/home/joep/Source/agentic-stack}"
+r9_issues=""
+if [ -f gates/conformance.sh ]; then
+  for gf in gates/conformance.sh rules.md constitution.md critical-path.md \
+            templates/reviewer-brief.md templates/standards-reviewer-brief.md \
+            review.md triage.md WAY-OF-WORKING.md; do
+    [ -n "$(git status --porcelain -- "$gf" 2>/dev/null)" ] && r9_issues="${r9_issues:+$r9_issues; }$gf modified"
+  done
+else
+  for gf in scripts/conformance.sh stryker.conf.json; do
+    [ -n "$(git status --porcelain -- "$gf" 2>/dev/null)" ] && r9_issues="${r9_issues:+$r9_issues; }$gf modified"
+  done
+  if [ -f scripts/conformance.sh ] && [ -d "$STACK/.git" ]; then
+    want=$(git -C "$STACK" show HEAD:gates/conformance.sh 2>/dev/null | sha256sum | cut -d' ' -f1)
+    have=$(sha256sum -- scripts/conformance.sh 2>/dev/null | cut -d' ' -f1)
+    [ -n "$want" ] && [ -n "$have" ] && [ "$want" != "$have" ] \
+      && r9_issues="${r9_issues:+$r9_issues; }script copy drifted from the stack (re-copy through the update path)"
+  fi
+fi
+if [ -z "$r9_issues" ]; then pass "R9 gate integrity"; else fail "R9 gate integrity" "$r9_issues"; fi
+
+# --- R10 review artifact (warning while tuning) --------------------------------
+# A branch change set carries the reviewer's summary (gating.md). On main
+# (dirty-tree mode) there is no branch to name an artifact after, so the
+# rule does not fire. The existence check is the point; consistency
+# checks tune in the ramp.
+r10=""
+if [ -n "$base" ] && [ -n "$changed" ]; then
+  slug=$(printf '%s' "$branch" | tr '/' '-')
+  [ ! -f "reviews/$slug.md" ] && r10="no reviews/$slug.md on branch $branch (the reviewer's summary artifact)"
+fi
+if [ -z "$r10" ]; then pass "R10 review artifact"; else warn "R10 review artifact" "$r10"; fi
 
 # --- summary -----------------------------------------------------------------
 echo "---"
