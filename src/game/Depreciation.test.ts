@@ -20,8 +20,13 @@ describe('depreciateFraction', () => {
 
   it('decays after the grace period (the reference formula)', () => {
     const age = DEPRECIATION_GRACE_PERIOD + 1;
+    // The reference's MaxAge() is the max-age gamerule plus the grace period
+    // (Depreciation.cpp:47-50), so the taper at effective age 1 is
+    // (MaxAge - 1) / MaxAge. This pins the reference's formula, not the
+    // port's: it fails if the taper divides by the wrong max age.
+    const maxAge = DEPRECIATION_MAX_AGE + DEPRECIATION_GRACE_PERIOD;
     const expected = DEPRECIATION_MIN + (1 - DEPRECIATION_MIN)
-      * Math.pow(0.997, 1) * ((DEPRECIATION_MAX_AGE - 1) / DEPRECIATION_MAX_AGE);
+      * Math.pow(0.997, 1) * ((maxAge - 1) / maxAge);
     expect(depreciateFraction(age)).toBeCloseTo(expected, 10);
   });
 

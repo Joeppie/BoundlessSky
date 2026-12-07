@@ -9,8 +9,8 @@ Parity rows: `docs/PARITY.md` — "Shipyard: buy + sell" (the depreciated
 proceeds), "Outfitter: buy/install + sell" (the depreciated refunds).
 
 Reference: `source/Depreciation.cpp` — `Depreciate(int age)` (:363-375),
-`DefaultDepreciation` (:381-384), `Value` overloads (:258-299, the int64
-return), `MaxAge`/`GracePeriod` (:37-49); the "Default" gamerules preset,
+`DefaultDepreciation` (:381-384), `Value` overloads (:232-299, the int64
+return), `MaxAge`/`GracePeriod` (:37-50); the "Default" gamerules preset,
 `data/gamerules.txt` (depreciation min 0.25, grace period 7, daily 0.997,
 max age 1000). Port: `src/game/Depreciation.ts`.
 
@@ -21,11 +21,13 @@ max age 1000). Port: `src/game/Depreciation.ts`.
   the item's age in days (today − day bought).
 - REQ-0002.2 WHEN the age is at or below the grace period (7 days), THE
   SYSTEM SHALL pay full value.
-- REQ-0002.3 WHEN the age is past the grace period and below max age, THE
+- REQ-0002.3 WHEN the age is past the grace period and below MaxAge, THE
   SYSTEM SHALL apply the reference's decay: the daily factor (0.997)
   raised to the effective age (age − grace), times the linear taper
-  (max age − effective age) / max age, scaled between the minimum
-  fraction and full value (Depreciation.cpp:371-374).
+  (MaxAge − effective age) / MaxAge, scaled between the minimum
+  fraction and full value (Depreciation.cpp:371-374). MaxAge is the
+  max-age gamerule plus the grace period, 1000 + 7 = 1007
+  (Depreciation.cpp:47-50; REQ-0002.4).
 - REQ-0002.4 WHEN the age reaches or passes max age (1007 days: the
   reference's MaxAge is max age 1000 + grace 7, Depreciation.cpp:47-49),
   THE SYSTEM SHALL pay the minimum fraction (0.25), and every older age
@@ -77,9 +79,12 @@ max age 1000). Port: `src/game/Depreciation.ts`.
 
 - [x] the model implemented and verified against the reference (code on
       main; the parity rows' verifier columns)
-- [x] mutation survivors triaged (2026-12-07, change/depreciation-survivors):
-      two equivalent mutants recorded, two test gaps closed with fix-seed
-      tests (`docs/feedback-log.md`)
+- [x] the sale taper corrected to the reference's MaxAge divisor
+      (2026-12-07; owner-directed after review escalation round 1 surfaced
+      the drift; `Depreciation.ts:40`, the formula test re-anchored)
+- [x] mutation survivors triaged (2026-12-07): the test gaps closed with
+      fix-seed tests; the taper fix turned one "equivalent" mutant into a
+      killable one, leaving one recorded equivalent (`docs/feedback-log.md`)
 
 ## Tests
 
