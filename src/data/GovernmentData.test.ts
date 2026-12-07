@@ -2,7 +2,7 @@
 // (endless-sky/data/governments.txt): the player's initial reputation, the
 // attitude matrix, the raid fleets and the hail keys.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from './DataParser.ts';
 import { parseGovernmentNode } from './GovernmentData.ts';
@@ -122,5 +122,113 @@ describe('parseGovernmentNode (malformed raid lines)', () => {
     expect(gov.raidFleets).toEqual([{ name: 'Broken', minAttraction: 0, maxAttraction: 0 }]);
     expect(warnings.some(w => w.includes('is not a number'))).toBe(true);
     expect(() => parse('government "Test"\n\traid "Broken" abc\n')).not.toThrow();
+  });
+});
+// --- wave 2: the guard paths and the loader's memoization/filters ---
+
+const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
+vi.mock('./fetchText.ts', () => ({ fetchText: fetchMock }));
+
+describe('parseGovernmentNode (guard paths — wave 2)', () => {
+  const parse = (line: string, onWarn?: (m: string) => void) => {
+    const root = parseData(`government "Test"\n\t${line}\n`);
+    return parseGovernmentNode(root.children[0]!, onWarn);
+  };
+
+  it('keeps the default reputation when `player reputation` is not a number', () => {
+    expect(parse('"player reputation" abc').initialPlayerReputation).toBe(0);
+    expect(parse('"player reputation" 5').initialPlayerReputation).toBe(5);
+  });
+
+  it('keeps the default attitude when `default attitude` is not a number', () => {
+    expect(parse('"default attitude" xyz').defaultAttitude).toBe(0);
+    expect(parse('"default attitude" -0.5').defaultAttitude).toBe(-0.5);
+  });
+
+  it('warns and skips an `attitude toward` line with a bad value', () => {
+    const root = parseData(
+      'government "Test"\n\t"attitude toward"\n\t\tPirate -0.1\n\t\tMerchant abc\n',
+    );
+    const warnings: string[] = [];
+    const gov = parseGovernmentNode(root.children[0]!, (m) => warnings.push(m));
+    expect(gov.attitudeToward.get('Pirate')).toBe(-0.1);
+    expect(gov.attitudeToward.has('Merchant')).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('bad attitude line');
+  });
+});
+
+describe('loadGovernments (the loader — memoization and filters, wave 2)', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it('fetches the reference file, skips non-government nodes and nameless governments', async () => {
+    vi.resetModules();
+    fetchMock.mockResolvedValue('# comment\nfoo "bar"\ngovernment\n');
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    const governments = await loadGovernments();
+    expect(governments.size).toBe(0);
+    expect(fetchMock).toHaveBeenCalledWith('data/governments.txt');
+  });
+
+  it('reads the governments that parse', async () => {
+    vi.resetModules();
+    fetchMock.mockResolvedValue('government "Test"\n\t"display name" "The Test"\n');
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    const governments = await loadGovernments();
+    expect(governments.get('Test')?.displayName).toBe('The Test');
+  });
+
+  it('memoizes: a second call returns the same promise', async () => {
+    vi.resetModules();
+    fetchMock.mockResolvedValue('government "Test"\n');
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    const first = loadGovernments();
+    const second = loadGovernments();
+    expect(second).toBe(first);
+    await first;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed load does not poison later ones', async () => {
+    vi.resetModules();
+    fetchMock.mockRejectedValueOnce(new Error('network'));
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    await expect(loadGovernments()).rejects.toThrow('network');
+    fetchMock.mockResolvedValueOnce('government "Test"\n');
+    const governments = await loadGovernments();
+    expect(governments.has('Test')).toBe(true);
+  });
+});
+
+describe('wave 3: warning sinks', () => {
+  it('a bad attitude line warns only when a sink is given', () => {
+    // onWarn is optional — without one the bad line skips silently, never
+    // throwing (the OptionalChaining guards, GovernmentData.ts:94).
+    const root = parseData('government "Test"\n\t"attitude toward"\n\t\tMerchant abc\n');
+    expect(() => parseGovernmentNode(root.children[0]!)).not.toThrow();
+  });
+
+  it('the loader passes its warning sink through to the parse', async () => {
+    vi.resetModules();
+    fetchMock.mockResolvedValue('government "Test"\n\traid "Broken" abc\n');
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    const warnings: string[] = [];
+    await loadGovernments((m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('is not a number'))).toBe(true);
+  });
+});
+
+describe('wave 3b: the loader sink reaches the parser itself', () => {
+  it('a parser-level warning (missing quote) is captured through loadGovernments', async () => {
+    // GovernmentData.ts:156 hands the sink to parseData as well — a
+    // parser warning (DataParser.ts:91) must reach the caller's sink.
+    vi.resetModules();
+    fetchMock.mockResolvedValue('government "Test\n');
+    const { loadGovernments } = await import('./GovernmentData.ts');
+    const warnings: string[] = [];
+    await loadGovernments((m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('closing quotation mark is missing'))).toBe(true);
   });
 });
