@@ -10,6 +10,22 @@ REPO="${1:-.}"
 MODE="${2:-fast}"
 cd "$REPO" || { echo "conformance: cannot enter $REPO"; exit 2; }
 
+# Change-set base: on a branch, everything that would land on merge (the
+# diff against the merge base with main, plus uncommitted and untracked
+# work). On main, the working tree (dirty-tree mode).
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+base=""
+if [ -n "$branch" ] && [ "$branch" != "main" ] && git rev-parse --verify -q main >/dev/null 2>&1; then
+  base=$(git merge-base main HEAD 2>/dev/null || echo "")
+fi
+if [ -n "$base" ]; then
+  diffbase="$base"
+  changed=$( { git diff --name-only "$base"; git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //'; } | sort -u )
+else
+  diffbase="HEAD"
+  changed=$(git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //')
+fi
+
 FAIL=0
 WARN=0
 report() { printf '%-34s %s\n' "$1" "$2"; }
@@ -63,7 +79,6 @@ secret_patterns=(
   "secret-assignment|(api[_-]?key|password|passwd|secret|token)[[:space:]]*[:=][[:space:]]*[\"'][A-Za-z0-9+/_-]{8,}[\"']"
 )
 secret_files=""
-changed=$(git status --porcelain 2>/dev/null | cut -c4- | sed 's/.* -> //')
 r5_hits=""
 while IFS= read -r f; do
   [ -z "$f" ] && continue
@@ -74,7 +89,7 @@ while IFS= read -r f; do
   size=$(stat -c %s -- "$f" 2>/dev/null || echo 0)
   [ "$size" -gt 1000000 ] && continue
   if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
-    content=$(git diff HEAD -U0 -- "$f" 2>/dev/null | grep '^+' | grep -v '^+++' | sed 's/^+//')
+    content=$(git diff "$diffbase" -U0 -- "$f" 2>/dev/null | grep '^+' | grep -v '^+++' | sed 's/^+//')
   else
     content=$(cat -- "$f" 2>/dev/null)
   fi
@@ -93,7 +108,7 @@ if [ -z "$r5_hits" ]; then pass "R5 credential sweep"; else fail "R5 credential 
 # never sees untracked files). Test files are excluded from the scan.
 added_exports=$(
   {
-    git diff HEAD -U0 -- src ':!src/**/*.test.ts' 2>/dev/null \
+    git diff "$diffbase" -U0 -- src ':!src/**/*.test.ts' 2>/dev/null \
       | grep '^+' | grep -v '^+++'
     git ls-files --others --exclude-standard -- src 2>/dev/null \
       | grep -v '\.test\.ts$' \
@@ -101,7 +116,7 @@ added_exports=$(
           [ -f "$uf" ] && sed 's/^/+/' -- "$uf"
         done
   } | grep -E '^\+[[:space:]]*export (default )?(async )?(function|class|const|let|var|abstract|type|interface|enum) ' \
-    | sed -E 's/^\+[[:space:]]*export (default )?(async )?(function|class|const|let|var|abstract|type|interface|enum) //; s/[<(=:].*//' \
+    | sed -E 's/^\+[[:space:]]*export (default )?(async )?(function|class|const|let|var|abstract|type|interface|enum) //; s/[[:space:]]*[<(=:].*//' \
     | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u || true)
 r6_misses=""
 if [ -n "$added_exports" ]; then
