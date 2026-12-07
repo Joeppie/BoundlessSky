@@ -1,7 +1,8 @@
 # SPEC-0002 — Depreciation and sale values
 
-Status: proposed — retroactive, written after the code exists (the owner
-moves proposed → accepted at review, per the stack's spec-conventions.md).
+Status: accepted — retroactive, written after the code exists; accepted by
+the owner 2026-12-07 at the review of change/depreciation-survivors
+(spec-conventions.md lifecycle).
 Pin: agentic-stack@15b6920 (template unchanged since its re-copy at
 c1672be).
 
