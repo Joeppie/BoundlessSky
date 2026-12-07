@@ -39,6 +39,17 @@ describe('depreciateFraction', () => {
     expect(depreciateFraction(maxAge)).toBe(DEPRECIATION_MIN);
     expect(depreciateFraction(maxAge + 500)).toBe(DEPRECIATION_MIN);
   });
+
+  it('is strictly above the minimum for every age before max age', () => {
+    // Fix seed (mutation survivor #5, 2026-12-07 run): the taper must not
+    // reach the minimum early. The reference's linear term hits zero
+    // exactly at MaxAge (Depreciation.cpp:373), so every age between the
+    // grace period and max age is strictly above the minimum — REQ-0002.3.
+    const maxAge = DEPRECIATION_MAX_AGE + DEPRECIATION_GRACE_PERIOD;
+    for (let age = DEPRECIATION_GRACE_PERIOD + 1; age < maxAge; age++) {
+      expect(depreciateFraction(age)).toBeGreaterThan(DEPRECIATION_MIN);
+    }
+  });
 });
 
 describe('sellValue', () => {
@@ -56,6 +67,15 @@ describe('sellValue', () => {
   it('pays the minimum with no purchase record', () => {
     // The reference's DefaultDepreciation for the player's fleet.
     expect(sellValue(1000, null, 5000)).toBe(250);
+  });
+
+  it('pays the minimum for an unrecorded item at any day', () => {
+    // Fix seed (mutation survivor #19, 2026-12-07 run): the no-record
+    // branch is not a saturation shortcut. The reference's player-side
+    // default is the minimum at every age (DefaultDepreciation,
+    // Depreciation.cpp:381-384) — an item bought 30 days ago without a
+    // record is still unrecorded, not young. REQ-0002.5.
+    expect(sellValue(1000, null, 30)).toBe(250);
   });
 
   it('pays the minimum once fully depreciated', () => {
