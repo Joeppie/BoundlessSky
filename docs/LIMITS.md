@@ -171,8 +171,23 @@ orbital positions, animated asteroids.
   pixels (the 256 px sprite at 128,128) and desktop windows always read that
   as a corner instrument; below a 720 px smallest dimension the whole radar
   group scales about its corner anchor (floor 0.45 — `radarScaleFactor`),
-  pixel-identical to the reference at and above it. The reference's remaining
-  map surfaces — routes beyond the jump
+  pixel-identical to the reference at and above it. The contacts draw as the
+  reference's ring-shader disc (closed 2026-12-07, owner-reported "trouble
+  seeing them on radar"): the opaque core at size−1 with the feather halo out
+  to size (RingShader.cpp's dot form + ring.frag's alpha ramp), where the old
+  hard-edged circle at half the radius read as specks on the dark scope. Two
+  additions on top: the warp-in ping artifact (owner design 2026-12-07, beyond
+  parity — the reference's radar is silent): a blip born on the rim at the
+  bearing the contact arrives from, fuzzed while it tweens (ease-out) to the
+  contact's plot at its actual location, then faded, with a synthesized ping
+  chirp at the listener (`ping` in Audio.ts — no file in the tree is reused
+  under a new meaning); and the hostile-appearance siren, ported
+  (Engine.cpp:2867-2900): a hostile ship newly in the system and targeting the
+  player fires the alarm once per appearance wave behind a 300-frame latch,
+  with the red-alert tag blinking on the 20-frame parity
+  (interfaces.txt:1273-1275). The nuke alarm (Engine.cpp:734-754 — enemy
+  nuke-class projectiles in flight) is still not ported. The reference's
+  remaining map surfaces — routes beyond the jump
   target and the side panel — are still not modeled.
 - **The system's traffic is the fleet port's ships** — fleet events and raiding
   parties (see "In-system fleets"), plus the performance harness's test swarms
@@ -637,7 +652,11 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   scaled so 500 units count as 1 OpenAL unit (Audio.cpp:465-475) and
   AL_INVERSE_DISTANCE_CLAMPED gain from one unit (:143): gain
   1/sqrt(1 + (D/500)²), the pan the x offset over the one-unit forward
-  distance (Move(), Audio.cpp:55-62). The reference's looping sounds are
+  distance (Move(), Audio.cpp:55-62). The warp cues taper on the same curve
+  (owner ask 2026-12-07, checked against this build): hyperdrive in/out plays
+  at the ship's position — 45% at 1000 units, 22% at 2000, 11% at 4000 — the
+  reference's curve is the taper; no extra rolloff added. The reference's
+  looping sounds are
   looping here too (closed 2026-12-06, owner-reported "the sound of the
   weapon lasts way too long"): a "~" file (Sound.cpp:43) is one reusable
   looping source per sound, re-triggers keep it alive (and re-position it)

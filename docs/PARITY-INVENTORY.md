@@ -1273,4 +1273,18 @@ pacing; flight feel; flotsam drift and mining visuals; the quantity-stepper
 UX choice (option buttons vs held modifiers); hail text content.
 
 State at the audit's end: 788 unit tests, 17/17 e2e, typecheck clean,
-deployed.
+deployed.Radar-feel wave CLOSED 2026-12-07 (the owner's second feedback batch on the
+same build: contacts hard to see on the radar — the reference's ring-shader
+contact disc (RingShader.cpp's dot form + ring.frag's alpha ramp: opaque core
+at size−1, feather halo out to size) replaces the hard-edged circle at half
+the radius; before a ship appears you hear the alert that it is targeting you
+— the hostile-appearance siren is ported (Engine.cpp:2867-2900: one alarm per
+appearance wave behind a 300-frame latch, the red-alert tag blinking on the
+20-frame parity, interfaces.txt:1273-1275); and the owner-designed warp-in
+ping, beyond parity (the reference's radar is silent): a blip born on the rim
+at the bearing the contact arrives from, fuzzed while it tweens (ease-out) to
+the contact's plot at its actual location, then faded, with a synthesized ping
+chirp at the listener. The warp-sound taper the batch also asked for was
+verified as already shipped in the flight-feel wave: hyperdrive in/out plays
+at the ship's position on the reference's inverse-distance curve — 45% at
+1000 units, 22% at 2000 — no extra rolloff added. 6 tests.)
