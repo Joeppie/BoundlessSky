@@ -43,6 +43,7 @@ export type UiSound =
   | 'softBuzz'
   | 'target'
   | 'failure'
+  | 'alarm'
   | 'hyperdrive'
   | 'hyperdriveIn'
   | 'hyperdriveOut'
@@ -89,6 +90,8 @@ const SOUND_FILES: Record<UiSound, string> = {
   softBuzz: 'sounds/ui/buzz soft.wav',
   target: 'sounds/ui/target.wav',
   failure: 'sounds/ui/fail.wav',
+  // The hostile-appearance siren (Engine.cpp:2889-2899, ALERT category).
+  alarm: 'sounds/alarm.wav',
   hyperdrive: 'sounds/hyperdrive.wav',
   hyperdriveIn: 'sounds/hyperdrive in.wav',
   hyperdriveOut: 'sounds/hyperdrive out.wav',
@@ -145,6 +148,12 @@ const SOUND_FILES: Record<UiSound, string> = {
 const LOOP_FADE_SAMPLES = 65536 / 3;
 const LOOP_KEEPALIVE_MS = 32;
 const LOOP_GAIN = 0.9;
+
+// The radar ping blip's shape (owner design 2026-12-07): a short sine chirp,
+// not any file in the tree.
+export const PING_HZ = 1150;
+export const PING_GAIN = 0.2;
+export const PING_SECONDS = 0.12;
 // The fade-back ramp of a re-triggered loop (the reference's Move() has no
 // ramp — it repositions an already-audible loop; the ramp only exists here
 // because this port's re-trigger can catch the fade mid-ramp).
@@ -261,6 +270,26 @@ export class Audio {
     panner.pan.value = pan;
     source.connect(gain).connect(panner).connect(ctx.destination);
     source.start();
+  }
+
+  // The radar ping blip (owner design 2026-12-07, beyond parity — the
+  // reference's radar is silent): a short synthesized sine blip at the
+  // listener, distinct from every file in the sounds tree, for the
+  // warp-in artifact on the radar/minimap.
+  ping(): void {
+    const ctx = this.context;
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = PING_HZ;
+    const t0 = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(PING_GAIN, t0 + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + PING_SECONDS);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + PING_SECONDS + 0.02);
   }
 
   // One trigger of a looping sound: a re-trigger keeps the running loop

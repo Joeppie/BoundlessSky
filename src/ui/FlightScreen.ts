@@ -661,6 +661,64 @@ export function radarPlot(
   return { x: px, y: py, clamped: false };
 }
 
+// The drawn contact of a radar dot (the reference's ring shader:
+// RingShader.cpp Draw/Add with the 4-arg dot form + ring.frag's alpha ramp
+// `width - |len - radius|`). A dot is an annulus of radius (size−1)/2 and
+// width (size+1)/2, so alpha is 1 out to size−1 and feathers to size: the
+// drawn contact is an opaque core of radius size−1 with a halo to size.
+// The old hard-edged circle at size/2 read as a speck on the dark scope
+// (owner 2026-12-07: "trouble seeing them on radar").
+export function radarDotDisc(size: number): { core: number; halo: number } {
+  return { core: size - 1, halo: size };
+}
+
+// One radar contact's nodes: the group carrying the type's fill, the opaque
+// core and the feather halo (radarDotDisc).
+type RadarDotGroup = {
+  g: SVGGElement;
+  core: SVGCircleElement;
+  halo: SVGCircleElement;
+};
+
+// The warp-in ping artifact (owner design 2026-12-07, beyond parity — the
+// reference's radar is silent): a blip born on the rim at the bearing the
+// contact arrives from, tweening with ease-out to the contact's plot as the
+// ship settles in at its actual location. The fuzz while the tween runs is
+// the caller's (random per frame); the tween itself is pure so it is
+// testable headless.
+export function radarPingPlot(
+  t: number,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+): { x: number; y: number } {
+  const k = 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
+  return { x: fromX + (toX - fromX) * k, y: fromY + (toY - fromY) * k };
+}
+
+// The warp-in ping's tween length in frames, and the fade after it lands.
+export const PING_TWEEN_FRAMES = 45;
+export const PING_FADE_FRAMES = 15;
+
+// The hostile-appearance latch (Engine.cpp:2889-2900): a hostile ship newly
+// in the system and targeting the player fires the siren once; the latch
+// holds for ALARM_FRAMES (5 s at 60 steps) so a wave of arrivals does not
+// strobe it, and clears when no hostile targets the player anymore.
+export const ALARM_FRAMES = 300;
+export function alarmLatch(
+  state: { alarmTime: number; hadHostiles: boolean },
+  hasHostiles: boolean,
+): { alarmTime: number; hadHostiles: boolean; fire: boolean } {
+  if (state.alarmTime > 0)
+    return { alarmTime: state.alarmTime - 1, hadHostiles: state.hadHostiles, fire: false };
+  if (hasHostiles && !state.hadHostiles)
+    return { alarmTime: ALARM_FRAMES, hadHostiles: true, fire: true };
+  if (!hasHostiles)
+    return { alarmTime: 0, hadHostiles: false, fire: false };
+  return { alarmTime: 0, hadHostiles: state.hadHostiles, fire: false };
+}
+
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
 type Autopilot = 'stop' | 'land' | 'jump' | null;
@@ -939,13 +997,33 @@ export class FlightScreen {
   }[] = [];
   // The neighbour pointers (the seen links' rim triangles).
   private radarPointers: { el: SVGPathElement; linkName: string }[] = [];
-  // The ship-dot pool (grown on demand, hidden when unused).
-  private radarDots: SVGCircleElement[] = [];
+  // The ship-dot pool (grown on demand, hidden when unused): one group per
+  // contact — the opaque core circle and the feather halo of the reference's
+  // ring-shader dot (radarDotDisc), both riding the group's transform.
+  private radarDots: RadarDotGroup[] = [];
   private lastRadarKey = '';
   // The flagship's drawn size (world units) — its PLAYER dot's size
   // (radarDotSize); the default stands until the sprite loads.
   private flagshipSpriteSize = { w: 25, h: 35 };
-  private radarPlayerDot: SVGCircleElement | null = null;
+  private radarPlayerDot: RadarDotGroup | null = null;
+  // The warp-in ping artifacts (owner design 2026-12-07): a blip tweening
+  // from the rim bearing the contact arrives from to its plot, fuzzed while
+  // it travels, faded once landed.
+  private radarPings: {
+    g: SVGGElement;
+    born: number;
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    fade: number;
+  }[] = [];
+  // The hostile-appearance siren (Engine.cpp:2889-2900) and its blinking
+  // red-alert tag; hudStep counts the view's frames for the blink parity.
+  private alarmTime = 0;
+  private hadHostiles = false;
+  private hudStep = 0;
+  private redAlertEl: HTMLElement | null = null;
   // The shared politics instance (the traffic combat AI's) — the radar's
   // hostile/friendly split reads it once resolved.
   private politicsInstance: Politics | null = null;
@@ -1009,7 +1087,16 @@ export class FlightScreen {
       if (this.mapOpen) this.closeMap();
       else this.openMap();
     });
-    header.append(kicker, mapBtn, menuBtn);
+    // The red-alert tag (the reference's "red alert" condition,
+    // interfaces.txt:1273-1275 — the ui/red alert sprite at the top left):
+    // shown blinking while the hostile-appearance siren's latch holds.
+    const redAlert = document.createElement('img');
+    redAlert.className = 'flight-red-alert';
+    redAlert.src = contentUrl('images/ui/red alert@1x.png');
+    redAlert.alt = '';
+    redAlert.style.display = 'none';
+    this.redAlertEl = redAlert;
+    header.append(kicker, redAlert, mapBtn, menuBtn);
 
     this.loadingEl = document.createElement('div');
     this.loadingEl.className = 'flight-loading';
@@ -1713,8 +1800,9 @@ export class FlightScreen {
         // (Engine.cpp:2880).
         this.flagshipSpriteSize = { w: sw, h: sh };
         if (this.radarPlayerDot) {
-          this.radarPlayerDot.setAttribute('r',
-            String(radarDotSize(sw, sh) / 2));
+          const disc = radarDotDisc(radarDotSize(sw, sh));
+          this.radarPlayerDot.core.setAttribute('r', String(Math.max(0.4, disc.core)));
+          this.radarPlayerDot.halo.setAttribute('r', String(Math.max(0.4, disc.halo)));
         }
       }
     });
@@ -2763,8 +2851,14 @@ export class FlightScreen {
       this.addWarpFlash(v.x, v.y);
       const dx = v.x - this.state.x;
       const dy = v.y - this.state.y;
-      if (v.kind === 'warp-in') this.audio.playAt('hyperdriveIn', dx, dy);
-      else if (v.kind === 'warp-out') this.audio.playAt('hyperdriveOut', dx, dy);
+      if (v.kind === 'warp-in') {
+        this.audio.playAt('hyperdriveIn', dx, dy);
+        // The radar ping artifact + blip for the warping-in contact
+        // (owner design 2026-12-07): the ship is appearing at (x, y) right
+        // now — the blip rides the radar from the arrival bearing.
+        this.spawnRadarPing(v.x, v.y);
+        this.audio.ping();
+      } else if (v.kind === 'warp-out') this.audio.playAt('hyperdriveOut', dx, dy);
       else if (v.kind === 'takeoff') this.audio.playAt('takeoff', dx, dy);
       else if (v.kind === 'land') this.audio.playAt('landing', dx, dy);
     }
@@ -4055,10 +4149,10 @@ export class FlightScreen {
     group.appendChild(structure);
     // The flagship's dot — the PLAYER colour, at the centre (the camera
     // rides the ship, so the plot of the player's own position is 0, 0).
-    const playerDot = document.createElementNS(SVG_NS, 'circle');
-    playerDot.setAttribute('r', String(radarDotSize(this.flagshipSpriteSize.w, this.flagshipSpriteSize.h) / 2));
-    playerDot.setAttribute('class', 'flight-radar-dot flight-radar-dot--player');
-    structure.appendChild(playerDot);
+    const playerSize = radarDotSize(this.flagshipSpriteSize.w, this.flagshipSpriteSize.h);
+    const playerDisc = radarDotDisc(playerSize);
+    const playerDot = this.makeRadarDotGroup('player', playerDisc.core, playerDisc.halo);
+    structure.appendChild(playerDot.g);
     this.radarPlayerDot = playerDot;
     this.radarGroup = group;
     this.radarStructure = structure;
@@ -4066,14 +4160,36 @@ export class FlightScreen {
     this.radarRings = [];
     this.radarPointers = [];
     this.radarDots = [];
+    this.radarPings = [];
     this.mapSvg.appendChild(group);
+  }
+
+  // One radar contact: a group carrying the type's fill (inherited by both
+  // circles), the opaque core at the reference's core radius and the feather
+  // halo at its outer edge (radarDotDisc). The group's transform carries the
+  // plot; the circles sit at its centre.
+  private makeRadarDotGroup(
+    type: RadarType,
+    coreR: number,
+    haloR: number,
+  ): RadarDotGroup {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', `flight-radar-dot--${type}`);
+    const halo = document.createElementNS(SVG_NS, 'circle');
+    halo.setAttribute('class', 'flight-radar-halo');
+    halo.setAttribute('r', String(Math.max(0.4, haloR)));
+    const core = document.createElementNS(SVG_NS, 'circle');
+    core.setAttribute('r', String(Math.max(0.4, coreR)));
+    g.append(halo, core);
+    return { g, core, halo };
   }
 
   // The radar's structure for the current system: the stellar-object rings
   // (FillRadar :2836-2843) and the seen neighbours' rim pointers (:2846-
   // 2858 — SPECIAL white on the jump target, INACTIVE grey on the rest).
-  // The viewport brackets (:2859-2865) and the hostile-appearance siren
-  // (:2889-2899) are not ported — decoration/audio beyond the view's scope.
+  // The viewport brackets (:2859-2865) are not ported — decoration beyond
+  // the view's scope. The hostile-appearance siren (:2889-2899) is ported:
+  // the alarm step rides updateHud (refreshHostileAlarm).
   private rebuildRadar(here: UniverseEntry | null): void {
     const structure = this.radarStructure;
     const scene = this.scene;
@@ -4081,10 +4197,11 @@ export class FlightScreen {
     structure.innerHTML = '';
     // The flagship dot is part of the structure — re-add it. The dot pool
     // dies with the old structure (its nodes went with innerHTML).
-    if (this.radarPlayerDot) structure.appendChild(this.radarPlayerDot);
+    if (this.radarPlayerDot) structure.appendChild(this.radarPlayerDot.g);
     this.radarRings = [];
     this.radarPointers = [];
     this.radarDots = [];
+    this.radarPings = [];
     this.lastRadarKey = '';
 
     const circle = (className: string, r: number): SVGCircleElement => {
@@ -4172,27 +4289,29 @@ export class FlightScreen {
       ring.el.setAttribute('cx', plot.x.toFixed(1));
       ring.el.setAttribute('cy', plot.y.toFixed(1));
     }
-    // The ship dots.
+    // The ship dots (FillRadar :2868-2888): one group per contact — the
+    // reference's drawn disc, opaque core + feather halo (radarDotDisc).
     const ships = this.traffic.filter(s => !s.dead);
     const key = ships.map(s => `${s.state.x.toFixed(0)},${s.state.y.toFixed(0)},${s.disabled},${s.npc}`).join(';');
     if (key !== this.lastRadarKey) {
       this.lastRadarKey = key;
       while (this.radarDots.length < ships.length) {
-        const dot = document.createElementNS(SVG_NS, 'circle');
-        dot.setAttribute('class', 'flight-radar-dot');
-        structure.appendChild(dot);
+        const dot = this.makeRadarDotGroup('friendly', 0.4, 0.4);
+        structure.appendChild(dot.g);
         this.radarDots.push(dot);
       }
       for (let i = 0; i < this.radarDots.length; i += 1) {
         const dot = this.radarDots[i];
         const ship = ships[i];
         if (!ship) {
-          dot.style.display = 'none';
+          dot.g.style.display = 'none';
           continue;
         }
-        dot.style.display = '';
+        dot.g.style.display = '';
         const size = this.trafficSpriteSizes.get(ship) ?? { w: 25, h: 35 };
-        dot.setAttribute('r', String(radarDotSize(size.w, size.h) / 2));
+        const disc = radarDotDisc(radarDotSize(size.w, size.h));
+        dot.core.setAttribute('r', String(Math.max(0.4, disc.core)));
+        dot.halo.setAttribute('r', String(Math.max(0.4, disc.halo)));
         const isEnemyGov = this.politicsInstance
           ? this.politicsInstance.isEnemy(PLAYER_GOVERNMENT, ship.government)
           : false;
@@ -4204,8 +4323,8 @@ export class FlightScreen {
           governmentIsEnemy: isEnemyGov,
           targetsPlayer: this.trafficAI.get(ship)?.targetId === 'player',
         });
-        const className = `flight-radar-dot flight-radar-dot--${type}`;
-        if (dot.getAttribute('class') !== className) dot.setAttribute('class', className);
+        const className = `flight-radar-dot--${type}`;
+        if (dot.g.getAttribute('class') !== className) dot.g.setAttribute('class', className);
       }
     }
     // The dots' positions ride every frame (the ships move continuously;
@@ -4213,10 +4332,98 @@ export class FlightScreen {
     for (let i = 0; i < this.radarDots.length; i += 1) {
       const dot = this.radarDots[i];
       const ship = ships[i];
-      if (!ship || dot.style.display === 'none') continue;
+      if (!ship || dot.g.style.display === 'none') continue;
       const plot = radarPlot(ship.state.x, ship.state.y, this.state.x, this.state.y);
-      dot.setAttribute('cx', plot.x.toFixed(1));
-      dot.setAttribute('cy', plot.y.toFixed(1));
+      dot.g.setAttribute('transform', `translate(${plot.x.toFixed(1)}, ${plot.y.toFixed(1)})`);
+    }
+    // The warp-in pings ride the same frame (owner design 2026-12-07).
+    this.refreshRadarPings();
+  }
+
+  // The warp-in ping artifacts (owner design 2026-12-07, beyond parity — the
+  // reference's radar is silent and shows no pre-appearance contact): a blip
+  // born on the rim at the bearing the contact arrives from, fuzzed while it
+  // tweens (ease-out, radarPingPlot) to the contact's plot at its actual
+  // location, then faded out. The fuzz is random per frame; the tween is the
+  // pure plot above.
+  private refreshRadarPings(): void {
+    for (let i = this.radarPings.length - 1; i >= 0; i -= 1) {
+      const ping = this.radarPings[i];
+      const age = this.hudStep - ping.born;
+      const t = age / PING_TWEEN_FRAMES;
+      if (t < 1) {
+        const plot = radarPingPlot(t, ping.fromX, ping.fromY, ping.toX, ping.toY);
+        const fuzz = (1 - t) * 3;
+        const jx = (Math.random() * 2 - 1) * fuzz;
+        const jy = (Math.random() * 2 - 1) * fuzz;
+        ping.g.setAttribute(
+          'transform',
+          `translate(${(plot.x + jx).toFixed(1)}, ${(plot.y + jy).toFixed(1)})`,
+        );
+        continue;
+      }
+      ping.fade += 1;
+      if (ping.fade >= PING_FADE_FRAMES) {
+        ping.g.remove();
+        this.radarPings.splice(i, 1);
+        continue;
+      }
+      ping.g.style.opacity = String(1 - ping.fade / PING_FADE_FRAMES);
+    }
+  }
+
+  // A warp-in: the ping artifact at the arrival bearing + the ping blip
+  // (owner design 2026-12-07 — "a radar bleep /artifact indicating a ship is
+  // warping in ... feature something of a 'ping' on the minimap/radar").
+  private spawnRadarPing(x: number, y: number): void {
+    const structure = this.radarStructure;
+    if (!structure) return;
+    // The bearing the contact arrives from: radial from the system centre
+    // (the entry ring's angle), out on the rim the contacts clamp to.
+    const length = Math.hypot(x, y);
+    const ux = length > 0 ? x / length : 1;
+    const uy = length > 0 ? y / length : 0;
+    const disc = radarDotDisc(radarDotSize(25, 35));
+    const ping = this.makeRadarDotGroup('blink', disc.core, disc.halo);
+    ping.g.setAttribute('class', 'flight-radar-ping');
+    structure.appendChild(ping.g);
+    const plot = radarPlot(x, y, this.state.x, this.state.y);
+    this.radarPings.push({
+      g: ping.g,
+      born: this.hudStep,
+      fromX: ux * RADAR_RADIUS,
+      fromY: uy * RADAR_RADIUS,
+      toX: plot.x,
+      toY: plot.y,
+      fade: 0,
+    });
+  }
+
+  // The hostile-appearance siren (Engine.cpp:2867-2900): a hostile ship
+  // newly in the system and targeting the player fires the alarm once, the
+  // latch holds it for ALARM_FRAMES, and the red-alert tag blinks on the
+  // 20-frame parity while the latch holds (the reference's "red alert"
+  // condition, interfaces.txt:1273-1275).
+  private refreshHostileAlarm(): void {
+    this.hudStep += 1;
+    const hasHostiles = this.traffic.some(ship => {
+      if (ship.dead || ship.disabled) return false;
+      const isEnemyGov = this.politicsInstance
+        ? this.politicsInstance.isEnemy(PLAYER_GOVERNMENT, ship.government)
+        : false;
+      return isEnemyGov && this.trafficAI.get(ship)?.targetId === 'player';
+    });
+    const next = alarmLatch(
+      { alarmTime: this.alarmTime, hadHostiles: this.hadHostiles },
+      hasHostiles,
+    );
+    if (next.fire) this.audio.play('alarm');
+    this.alarmTime = next.alarmTime;
+    this.hadHostiles = next.hadHostiles;
+    if (this.redAlertEl) {
+      const blink = this.alarmTime > 0 && Math.floor(this.hudStep / 20) % 2 === 1;
+      const display = blink ? '' : 'none';
+      if (this.redAlertEl.style.display !== display) this.redAlertEl.style.display = display;
     }
   }
 
@@ -5106,6 +5313,7 @@ export class FlightScreen {
     this.renderEffects();
     this.drawMiniMap();
     this.drawRadar();
+    this.refreshHostileAlarm();
     if (this.speedText && this.physics) {
       const text = `${(this.state.speed * 60).toFixed(0)} u/s`;
       if (text !== this.lastSpeedText) {

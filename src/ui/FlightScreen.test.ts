@@ -15,13 +15,19 @@ import {
   RADAR_RADIUS,
   RADAR_SCALE,
   radarScaleFactor,
+  ALARM_FRAMES,
+  PING_FADE_FRAMES,
+  PING_TWEEN_FRAMES,
+  alarmLatch,
   miniMapDisplayTick,
   miniMapNextTarget,
   miniMapPointerHidden,
   minimapDisplayAlpha,
   objectRadarType,
   planetLabelAlpha,
+  radarDotDisc,
   radarDotSize,
+  radarPingPlot,
   radarPlot,
   radarRingSize,
   selectMiniMapPointers,
@@ -243,6 +249,76 @@ describe('the radar plot and status (the reference\'s Radar.cpp + FillRadar)', (
     // interfaces.txt:1288), just past the 110 scope.
     expect(RADAR_POINTER_RADIUS).toBe(130);
     expect(RADAR_POINTER_RADIUS).toBeGreaterThan(RADAR_RADIUS);
+  });
+});
+
+// --- the owner feel batch 2026-12-07 (radar readability + the warp-in ping
+// + the hostile-appearance siren): the drawn contact disc, the ping tween and
+// the siren latch — all pure, all pinned here. ---
+
+describe('the radar contact disc (the ring shader\'s drawn dot)', () => {
+  it('the contact is an opaque core at size−1 feathering to size', () => {
+    // RingShader.cpp's 4-arg dot form (outer=size, inner=0) with ring.frag's
+    // alpha ramp `width - |len - radius|`: alpha 1 out to size−1, feathering
+    // out to size. The old hard-edged circle at size/2 was half the
+    // reference's radius (owner: "trouble seeing them on radar").
+    const size = radarDotSize(80, 100);
+    const disc = radarDotDisc(size);
+    expect(disc.core).toBeCloseTo(size - 1, 6);
+    expect(disc.halo).toBeCloseTo(size, 6);
+    expect(disc.halo).toBeGreaterThan(size / 2);
+    expect(disc.core).toBeGreaterThan(0);
+  });
+});
+
+describe('the warp-in ping artifact (owner design 2026-12-07)', () => {
+  it('the tween runs rim-to-plot with ease-out and clamps outside its span', () => {
+    expect(radarPingPlot(0, 100, 0, 20, 40)).toEqual({ x: 100, y: 0 });
+    expect(radarPingPlot(1, 100, 0, 20, 40)).toEqual({ x: 20, y: 40 });
+    // Ease-out: most of the travel in the first half of the tween.
+    expect(radarPingPlot(0.5, 0, 0, 100, 0).x).toBeGreaterThan(50);
+    // Clamped at both ends.
+    expect(radarPingPlot(-3, 5, 5, 0, 0)).toEqual({ x: 5, y: 5 });
+    expect(radarPingPlot(4, 5, 5, 0, 0)).toEqual({ x: 0, y: 0 });
+    // Monotonic travel from born to landed.
+    let prev = -1;
+    for (let t = 0; t <= 1.0001; t += 0.1) {
+      const x = radarPingPlot(t, 0, 0, 100, 0).x;
+      expect(x).toBeGreaterThanOrEqual(prev);
+      prev = x;
+    }
+  });
+
+  it('the artifact carries the owner\'s frame counts', () => {
+    expect(PING_TWEEN_FRAMES).toBeGreaterThan(0);
+    expect(PING_FADE_FRAMES).toBeGreaterThan(0);
+  });
+});
+
+describe('the hostile-appearance siren (Engine.cpp:2889-2900)', () => {
+  it('fires once per appearance wave and clears with the hostiles', () => {
+    const first = alarmLatch({ alarmTime: 0, hadHostiles: false }, true);
+    expect(first.fire).toBe(true);
+    expect(first.alarmTime).toBe(ALARM_FRAMES);
+    expect(first.hadHostiles).toBe(true);
+    // The latch holds: a second hostile arriving inside the window does not
+    // re-fire, and the countdown runs.
+    const held = alarmLatch(first, true);
+    expect(held.fire).toBe(false);
+    expect(held.alarmTime).toBe(ALARM_FRAMES - 1);
+    // Running out while the hostiles stay: no re-fire while the latch holds.
+    let state = first;
+    while (state.alarmTime > 0) state = alarmLatch(state, true);
+    expect(state.alarmTime).toBe(0);
+    expect(alarmLatch(state, true).fire).toBe(false);
+    // No hostiles anymore: the latch clears; the next wave fires again.
+    const clear = alarmLatch(state, false);
+    expect(clear.hadHostiles).toBe(false);
+    expect(alarmLatch(clear, true).fire).toBe(true);
+  });
+
+  it('the siren window is the reference\'s 300 frames', () => {
+    expect(ALARM_FRAMES).toBe(300);
   });
 });
 

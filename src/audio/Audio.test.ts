@@ -9,7 +9,17 @@
 
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import { isLoopSound, loopFadeSeconds, positionalGain, positionalPan, weaponSoundKey, type UiSound } from './Audio';
+import {
+  isLoopSound,
+  loopFadeSeconds,
+  positionalGain,
+  positionalPan,
+  weaponSoundKey,
+  PING_GAIN,
+  PING_HZ,
+  PING_SECONDS,
+  type UiSound,
+} from './Audio';
 
 const SOUNDS_DIR = 'endless-sky/sounds';
 
@@ -21,7 +31,7 @@ describe('the looping ("~") sound classification (Sound.cpp:43)', () => {
 
   it('everything else the view plays is a one-shot', () => {
     const oneShots: UiSound[] = [
-      'normal', 'soft', 'softBuzz', 'target', 'failure',
+      'normal', 'soft', 'softBuzz', 'target', 'failure', 'alarm',
       'hyperdrive', 'hyperdriveIn', 'hyperdriveOut', 'landing', 'takeoff',
       'blaster', 'meteor', 'javelin', 'rocket', 'missileHit',
       'modBlaster', 'heavyBlaster', 'antiMissile', 'gatling', 'proton',
@@ -147,9 +157,23 @@ describe('the weapon sound map (weapons.txt `sound` lines)', () => {
       'gatling.wav', 'proton.wav', 'plasma.wav', 'particle.wav',
       'flamethrower~.wav', 'electron beam~.wav', 'tractor beam~.wav',
       'anti-missile.wav', 'nuke.wav', 'hyperdrive.wav', 'hyperdrive in.wav',
-      'hyperdrive out.wav',
+      'hyperdrive out.wav', 'alarm.wav',
     ];
     for (const file of files)
       expect(existsSync(`${SOUNDS_DIR}/${file}`), file).toBe(true);
+  });
+});
+
+describe('the radar ping blip (owner design 2026-12-07)', () => {
+  it('is a synthesized chirp, not a file in the sounds tree', () => {
+    // The reference's radar is silent; the owner asked for "something of a
+    // ping" on the minimap/radar for the warp-in artifact. Synthesized at
+    // the listener — nothing in the tree is reused under a new meaning.
+    expect(PING_HZ).toBeGreaterThan(400);
+    expect(PING_HZ).toBeLessThan(4000);
+    expect(PING_GAIN).toBeGreaterThan(0);
+    expect(PING_GAIN).toBeLessThan(0.5);
+    expect(PING_SECONDS).toBeGreaterThan(0.05);
+    expect(PING_SECONDS).toBeLessThan(0.3);
   });
 });

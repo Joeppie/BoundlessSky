@@ -2892,6 +2892,27 @@ button { font-family: inherit; }
 .flight-radar-dot--hostile { fill: rgb(217, 77, 51); }
 .flight-radar-dot--inactive { fill: rgba(102, 102, 102, 0.9); }
 .flight-radar-dot--special { fill: rgb(255, 255, 255); }
+.flight-radar-dot--blink { fill: rgb(255, 255, 255); }
+
+/* The feather halo of the reference's ring-shader dot (ring.frag's alpha
+   ramp): the same fill as the core — inherited from the group — at a
+   fraction of its alpha, out to the dot's outer edge. */
+.flight-radar-halo { opacity: 0.35; }
+
+/* The warp-in ping artifact (owner design 2026-12-07, beyond parity): the
+   reference's BLINK white on the rim-to-plot tween. */
+.flight-radar-ping { fill: rgb(255, 255, 255); }
+.flight-radar-ping .flight-radar-halo { opacity: 0.4; }
+
+/* The red-alert tag (interfaces.txt:1273-1275, the ui/red alert sprite):
+   shown blinking by the view's frame parity while the hostile-appearance
+   siren's latch holds. */
+.flight-red-alert {
+  height: 1.1rem;
+  width: auto;
+  image-rendering: pixelated;
+  align-self: center;
+}
 
 .flight-ship { pointer-events: none; }
 .flight-ship image { opacity: 0.96; }
