@@ -56,10 +56,16 @@ fi
 if [ "$stack_mode" -eq 1 ]; then
   report "R2 unit suite" "n/a (stack repo)"
 elif [ "$MODE" = "full" ]; then
-  if npx vitest run --reporter=basic >/dev/null 2>&1; then
+  # The default reporter: `--reporter=basic` was removed with Vitest 4.0
+  # (release v4.0.0, PR #7884) and fails to load on Vitest 5.1 (R2 failed on
+  # a green suite until 2026-12-07, feedback-log). The failure detail comes
+  # from the reporter's FAIL lines and the Tests summary line — the grep
+  # pattern matches both (lowercase "failed" in the summary; the pattern's
+  # capital-F alternative never matched anything and is corrected here).
+  if npx vitest run >/dev/null 2>&1; then
     pass "R2 unit suite"
   else
-    fail "R2 unit suite" "$(npx vitest run --reporter=basic 2>&1 | grep -E 'Tests  .*Failed|FAIL' | head -3 | tr '\n' ' ')"
+    fail "R2 unit suite" "$(npx vitest run 2>&1 | grep -E 'Tests .*failed|FAIL' | head -3 | tr '\n' ' ')"
   fi
 fi
 
