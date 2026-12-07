@@ -253,6 +253,21 @@ orbital positions, animated asteroids.
   hold-end loop is the expressible half — the reference's traffic sell flow
   (Ship.cpp:5427-5456) has no counterpart, and the random-walk belt search
   and catchability gate are documented reductions.
+- **Ships leave the way the reference's ships leave** (closed 2026-12-07,
+  owner-reported "they also seem to warp away at high speeds than I
+  expect"). A ship with a system target works the reference's departure —
+  `PrepareForHyperspace` (AI.cpp:2745-2797: fly to the closest point outside
+  the system's departure ring, slow to the jump speed facing the linked
+  system, the scram deviation check when the hull carries one) + the JUMP
+  command + the `DoHyperspaceLogic` entry (Ship.cpp:5247-5400: the 100-frame
+  acceleration away along the facing, ~200 u/step at the end, a ~10,000-unit
+  departure run) — and the jump-out cue posts where the entry begins
+  (Engine.cpp:1962-1978), not where the ship vanishes. The old flow cruised
+  straight past a 3000-unit soft boundary at full speed. Departing ships
+  rise from planets the reference's way too (Fleet.cpp:355-362: a random
+  point inside the planet's disc, 1 unit/step along the random heading, the
+  DoLandingLogic takeoff ramp easing them out at the landing speed) — the
+  old burst off the surface at a fraction of max speed was ours.
 - **A stuck ship expires.** The reference's ships leave by landing or
   jumping, never by expiring; a 240-second age cap catches a ship that gets
   stuck in the geometry.
@@ -605,22 +620,34 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   not in the universe index.
 - **No sound engine for the reference's full sound set** — the build plays the
   reference's UI sounds (click/soft/buzz/target/fail, UI.cpp) plus the flow
-  sounds `hyperdrive.wav` on jump entry, `landing.wav` on touchdown and
-  `takeoff.wav` on Depart (Engine.cpp:1801-1820, PlayerInfo.cpp:1730/1889),
-  the six weapon sounds the served weapons use (weapons.txt `sound` lines —
-  blaster, laser~, heavy laser~, meteor, javelin, rocket), the missile-hit
-  sound (effects.txt) and the explosion tiers (a mass-band heuristic for the
-  hull's weighted `explode` lines). The reference's looping sounds are
+  sounds `hyperdrive.wav` on the flagship's jump entry, `hyperdrive in` /
+  `hyperdrive out` where a traffic ship enters or leaves the system
+  (Engine.cpp:1962-1996), `landing.wav` on touchdown and `takeoff.wav` on
+  Depart (Engine.cpp:1801-1820, PlayerInfo.cpp:1730/1889), the weapon sounds
+  of every human weapons.txt `sound` with a file in the tree (blaster, mod
+  blaster, heavy blaster, laser~, heavy laser~, mining laser~, meteor,
+  javelin, rocket, torpedo, sidewinder, typhoon, gatling, proton, plasma,
+  particle, flamethrower~, electron beam~, tractor beam~, anti-missile,
+  nuke — closed 2026-12-07, owner-reported "firing sounds dont feel like
+  they quite match": the unmapped ones had been firing silently), the
+  missile-hit sound (effects.txt) and the explosion tiers (a mass-band
+  heuristic for the hull's weighted `explode` lines). World sounds are
+  positional (closed 2026-12-07): the reference plays them through OpenAL at
+  their world position — the listener is the camera center — with the offset
+  scaled so 500 units count as 1 OpenAL unit (Audio.cpp:465-475) and
+  AL_INVERSE_DISTANCE_CLAMPED gain from one unit (:143): gain
+  1/sqrt(1 + (D/500)²), the pan the x offset over the one-unit forward
+  distance (Move(), Audio.cpp:55-62). The reference's looping sounds are
   looping here too (closed 2026-12-06, owner-reported "the sound of the
   weapon lasts way too long"): a "~" file (Sound.cpp:43) is one reusable
-  looping source per sound, re-triggers keep it alive and the keep-alive
-  expiring starts the reference's fast fade (Audio.cpp:366-412) — playing
-  `laser~.wav` (2.84 s) whole per shot was the bug. Reductions: no positional
-  audio (the reference's Move() pans/volumes by distance — Audio.cpp:55-62),
-  gain ramps stand in for the Fade cross-fade machinery, and the reference's
-  rest is not modeled: engine/ambient loops, music, the @3x fast-forward
-  variants, and the weapon sounds beyond the six (the rest of the ~76 "~"
-  files and one-shots fire silently until their weapons are served).
+  looping source per sound, re-triggers keep it alive (and re-position it)
+  and the keep-alive expiring starts the reference's fast fade
+  (Audio.cpp:366-412) — playing `laser~.wav` (2.84 s) whole per shot was the
+  bug. Reductions: gain ramps stand in for the Fade cross-fade machinery,
+  and the reference's rest is not modeled: engine/ambient loops (the
+  thruster flare sounds), music, the @3x fast-forward variants, and the
+  other governments' weapon sounds (their hulls' fire stays silent until
+  their sound sets are loaded).
 
 ## Not a bug — deliberate view choices
 
@@ -688,9 +715,13 @@ The same honesty rules are in the code, next to the code:
   never-disabled ship key is not parsed (story hulls outside ordinary
   traffic); and because our firing model fires along the facing, the gate
   is an aim-error cone rather than the reference's aimed projectiles.
-- **Distant fire is silent.** Traffic fire sounds gate on a distance from the
-  player (TRAFFIC_FIRE_SOUND_RADIUS); the reference attenuates by distance,
-  and a swarm at full volume would be a wall of noise and audio buffers.
+- **Distant fire fades, it does not stop.** Traffic fire sounds play at each
+  ship's position with the reference's inverse-distance gain and pan
+  (positionalGain/positionalPan, Audio.ts — 500 units per OpenAL unit, the
+  reference's QueueEntry::Add scaling); a far battle is soft and directional
+  like the reference's. A far cap (TRAFFIC_FIRE_SOUND_CAP, 6000 units — the
+  gain there is under 0.09) only bounds a swarm's node count, it is not the
+  loudness control.
 - **The player can be shot down.** Traffic return fire lands on the player's
   combatant: shields bleed, then hull, then the reference's verbatim destroyed
   message. A swarm of focused pirates kills a starter hull in about a second —

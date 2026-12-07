@@ -1239,6 +1239,32 @@ DrawPointer triangle map markers (MapPanel.cpp:204-211); plus the
 owner-requested additions beyond parity — the fleet-cargo screen, the
 mission-completion toast, and mission destination lines with a view-on-map
 jump). 53 tests.
+Flight-feel wave CLOSED 2026-12-07 (the owner's tested-build feedback
+batch — four feel reports, each traced to a reference deviation and fixed
+at the source: AI ships drawn BEHIND planets — the draw order now rides the
+reference's (stellar objects, then asteroids, flotsam, every ship, flagship
+on top, Engine.cpp:1680-1726); AI ships that "warp away at high speeds" —
+the departure is now the reference's PrepareForHyperspace + JUMP +
+DoHyperspaceLogic entry (ring approach, slow to the jump speed, face the
+linked system, the 100-frame acceleration away) instead of cruising past a
+3000-unit soft boundary at full speed, and the jump-out cue posts where the
+entry begins (Engine.cpp:1962-1978); en route, PrepareForHyperspace's ring
+approach now leaves radially from the ship's own position (AI.cpp:2759 —
+the player's jump autopilot carried the same deviation), and a Scram-Drive
+hull (no jump speed stated) is no longer locked out of jumping by the
+jumpSpeed <= 0 guard; "the entire game moves a bit quicker than it should"
+— fleet takeoffs no longer burst off the planet surface at a fraction of
+max speed (the reference's 1 unit/step random heading inside the disc +
+the DoLandingLogic ramp, Fleet.cpp:355-362, Ship.cpp:5466-5472), and the
+planets/moons stand static in flight as the reference's date-gated SetDate
+does — the build had been orbiting them at a slow day-rate; "firing sounds
+dont feel like they quite match" — positional audio (the reference's
+500-units-per-OpenAL-unit inverse-distance gain and pan, Audio.cpp:55-62/
+:465-475), every human weapon sound with a file in the tree mapped (the
+unmapped ones had been firing silently), and "hyperdrive in"/"out" for
+traffic warp events). 11 tests; the two arrival-rate pins moved with the
+departure rework (the shared RNG stream shifts with the ships' step
+timing — the rate sanity is the bounds, not the exact counts).
 
 **Human-audit dynamic gameplay (no test can capture it beyond the
 mechanics):** escort-following and timid-AI feel; formation choreography
