@@ -326,3 +326,195 @@ from the recorded escalations (the mutation gate-scope rule and the
 broken R2 gate script, both stack artifacts), and lane C does not
 auto-merge. The owner receives this artifact with the findings history;
 the merge decision is the owner's.
+
+---
+
+# Round 2 — 2026-12-07, after the producer addressed the round-1 findings
+
+Re-reviewed from the raw diff, not from round 1's conclusions or the
+producer's summary. Range: `git diff 1a8a7a2..8d9af93` — six commits;
+the two new since round 1: `045faa4` (the producer's fixes:
+docs/feedback-log.md 1 line reworded, specs/0003-raid-attraction.md
++10 −3, src/game/Fleets.test.ts +4 −1 — nothing else) and `8d9af93`
+(carries my round-1 artifact, +328, Reviewer:/Agent: trailers). Merge
+base still `1a8a7a2` (main has not moved); the tree was clean at review
+start. Method: raw diff of the two new commits hunk by hunk; the
+mutation scores recomputed from the raw JSON on disk (no round-1 number
+reused); the cited metrics-package source read; the code diff
+byte-compared against the round-1 state with git; the reference anchor
+re-checked; my own gate runs (typecheck, unit, conformance fast).
+
+## Round-1 findings — dispositions
+
+1. **Finding 1 (feedback-log mutation number) — RESOLVED, verified
+   against the raw artifacts.** The corrected entry records Stryker's
+   raw score 308/433 = 71.13% with the per-file numbers (System.ts
+   224/318 detected = 70.44%, GovernmentData.ts 84/115 = 73.04%), the
+   counting method (totalDetected = killed + timeout; mutationScore =
+   totalDetected/totalValid), Stryker's undetected set as 125 (15
+   Survived + 110 NoCoverage), the hunk scope as "44/44 = 100% (all
+   Killed, no Timeouts)", the original error's history (the killed-only
+   271/433 = 62.59%, corrected by review round 1 finding 1), the
+   Fleets.ts first-run number's provenance stated as the session run log
+   rather than an on-disk artifact, and the owner-decision option
+   updated from "~160" to "125 pre-existing undetected mutants". My
+   independent recomputation from the raw JSON on disk (both reports
+   byte-identical since round 1 — same mtimes and sizes, the evidence
+   untouched): module scope 271 Killed + 37 Timeout + 15 Survived + 110
+   NoCoverage = 433; detected 308/433 = 71.13%; per-file 224/318 and
+   84/115 exactly as recorded; undetected 125 = 15 + 110. Hunk scope
+   22 + 22, all Killed, zero of any other status — 44/44 = 100% as
+   recorded. The formula citation is exact:
+   mutation-testing-metrics dist/src/calculateMetrics.js:170 is
+   `const totalDetected = timeout + killed;` and :189 is the
+   `mutationScore: totalValid > 0 ? (totalDetected / totalValid) * 100`
+   line. Validity of the recorded scores after the test edit (the
+   producer did not re-run mutation; my check): the mutated modules
+   (System.ts, GovernmentData.ts) are byte-identical since the run
+   (`git diff 582b0d3..HEAD` over the five code/test files: empty), and
+   the only test edit — the new assertion in Fleets.test.ts — imports
+   System and GovernmentData type-only (Fleets.test.ts:25, :34, erased
+   at compile), so its runtime path touches neither mutated module and
+   no other test file changed. The recorded scores therefore remain
+   valid evidence for the current tree in both scopes; I did not re-run
+   Stryker, and the numbers above are my recomputation from the raw
+   JSON.
+2. **Finding 2 (scenario boundary + unpinned assertion) — RESOLVED,
+   verified by execution.** The scenario's THEN now reads "≤ 0 at and
+   below the floor — below it the port returns the negative scaled
+   value, no clamp; the callers skip non-positive results
+   (Traffic.ts:734-735, Cheats.ts:135-136) — and 0.005 × (a − 2) above
+   it; a raid with a positive maximum blocks any attraction above it and
+   scales below it." That is literally what the port does and what the
+   cited test now pins: at the floor 0 (the existing `toBe(0)` at
+   attraction 2), below the floor negative (the new assertion), above
+   the floor the scaled value (the `0.015` at attraction 5), the max
+   gate (the capped raid's 0 at attraction 5). The caller citations are
+   exact (re-verified: Traffic.ts:734-735 is the raidAttraction call and
+   the `attraction <= 0` skip; Cheats.ts:135-136 the call and the
+   `chance <= 0` check). The new assertion
+   `expect(raidAttraction(p, raid, defs, 1)).toBeCloseTo(-0.005, 6)`
+   (Fleets.test.ts:554) is sound: with min 2, max 0 (no ceiling), an
+   enemy government, 0.005 × (1 − 2) = −0.005 exactly; it passes in my
+   unit run and pins the sign and magnitude below the floor — a flipped
+   subtraction would return +0.005 and fail it. The test comment was
+   updated to match (no clamp — REQ-0003.4's equivalence; caller
+   citation). The spec gained a task bullet recording the round-1 fixes
+   (REQ-0003.4). The scenario now executes literally against the cited
+   test.
+
+## Gate numbers (all re-measured by me this round)
+
+- typecheck: pass (`npm run typecheck`, tsc --noEmit clean)
+- unit: pass, 1120/1120 in 68 files (`npx vitest run`, default reporter,
+  Vitest 5.1.1) — the new assertion passes; the count is unchanged
+  (the assertion was added inside an existing test)
+- e2e: not re-run by the reviewer (outside the reviewer's allowed gate
+  set); the producer's full-run R3 PASS is recorded in feedback-log
+  582b0d3
+- conformance: fast mode re-run by me — 0 fails, 1 warning: R7 warns
+  because the tip commit (8d9af93, the round-1 artifact carrier) carries
+  no `Spec:` trailer; R1/R4/R5/R6/R9/R10/R11 PASS; R8 lane C (content
+  parsing; standards/gates via the feedback-log.md pattern). The
+  producer's claimed "0 fails 0 warnings" is consistent with a run at
+  tip 045faa4, which does carry a `Spec:` trailer — the carrier commit
+  came after, and the warning is that commit's doing (finding 1 below).
+- mutation score (changed modules): not re-run by the producer or by me
+  this round; the on-disk evidence is valid for the current tree (the
+  validity check under disposition 1 above): changed-hunk scope 44/44 =
+  100% (raw JSON); whole-module scope Stryker raw 308/433 = 71.13% (raw
+  JSON, recomputed) — below the owner-confirmed 80% threshold, so the
+  recorded escalation stands; the feedback-log entry now records exactly
+  these numbers.
+- coverage (informational): n/a — no coverage gate is configured in this
+  stack and no coverage number is claimed.
+
+## Findings for the review log (round 2)
+
+1. **Provenance — the carrier commit 8d9af93 carries no `Spec:`
+   trailer; R7 warns at the branch tip.** The tip is "Review artifact:
+   review round 1 (escalate to owner)" with Reviewer: and Agent:
+   trailers only. The previous change set's artifact-carrier commit
+   (f071be3) carried `Spec: specs/0002-depreciation.md REQ-0002.3,
+   REQ-0002.4`, and the merge commit (1a8a7a2) carried all four
+   trailers. R7 (rules.md: the tip commit must cite a requirement; a
+   warning while tuning) now fires against the tip, and the brief's
+   provenance question asks whether the tip commit cites the
+   requirement. Why it matters: R7 is the gate that operationalizes the
+   trailer convention, and the owner's merge commit will carry the gate
+   row — a tip warning is a deviation from the recorded convention
+   though warning-level today. Suggested direction: the round-2 carrier
+   commit (the one that commits this section) carries a `Spec:` trailer
+   citing specs/0003-raid-attraction.md (e.g. REQ-0003.1..REQ-0003.4,
+   round-2 record), matching f071be3 — that clears R7 at the next tip;
+   the producer may also amend 8d9af93. The `Gates:` trailer continuing
+   to land on the owner's merge commit is the precedent (1a8a7a2), not
+   a deviation.
+
+Record-only note (not a finding): the corrected feedback-log entry
+attaches its cluster list to the undetected-set sentence ("...Stryker's
+undetected set is 125 (15 Survived + 110 NoCoverage), all located in
+unchanged parser code (a NoCoverage cluster at System.ts:336-338 = 50
+mutants, a Timeout cluster, untested warning paths at System.ts:171-208
+and GovernmentData.ts:85-94/152-165)"), but the Timeout cluster (37
+mutants) is detected under Stryker's own formula and is not part of the
+125. Every fact in the list is true (the Timeout locations are in
+unchanged code too — verified mutant by mutant against the same
+unchanged JSON), and the entry's explicit decompositions (308 = 271 +
+37 detected; 125 = 15 + 110 undetected) leave no numeric ambiguity.
+Suggested direction: on the next docs touch, move "a Timeout cluster"
+out of the undetected parenthetical (house precedent: carried nits are
+fixed when the file is next touched).
+
+## Re-verification of the unchanged parts (round 2 trusts no round-1 conclusion)
+
+- The code diff is byte-identical to what round 1 verified:
+  `git diff 582b0d3..HEAD` over src/game/System.ts, src/data/
+  GovernmentData.ts, src/game/Fleets.ts, src/data/SystemData.test.ts,
+  src/data/GovernmentData.test.ts is empty; 045faa4 touches only the
+  feedback log, the spec and Fleets.test.ts.
+- Parity: the reference is untouched (the full diff 1a8a7a2..8d9af93
+  never touches endless-sky/; R4 PASS) and the anchor re-checked —
+  RaidFleet.cpp:46-47 still reads `node.Size() > (valueIndex + 1) ?
+  node.Value(valueIndex + 1) : 2.` (the minimum, default 2) and
+  `node.Size() > (valueIndex + 2) ? node.Value(valueIndex + 2) : 0.`
+  (the maximum, default 0), each gated on the token's presence —
+  matching the spec's reference description and the port's
+  `attraction(2, 2)` / `attraction(3, 0)`. Round 1's line-by-line
+  parity verification (RaidFleet.cpp/.h, PlayerInfo.cpp:1558-1592,
+  DataNode.cpp:121-131/:201-235, System.cpp:126/:311-312,
+  Government.cpp:173/:266-267, the governments.txt and map systems.txt
+  raid lines) applies unchanged to byte-identical code. Verdict:
+  faithful.
+- The round-1 artifact is carried intact: the committed 8d9af93 version
+  of this file was byte-identical to my round-1 final text (git diff
+  empty, checked before appending this section; the edited conformance
+  line is present).
+- Round 1's adversarial observations stand against the unchanged code
+  (the hex-grammar divergence unreachable in shipped content; the
+  reference's null-fleet entry that never fires vs the port's skip+warn;
+  the negative band; operation order; bands never serialized). This
+  round adds no new adversarial surface: the fixes are a record
+  correction, a scenario rewording, and one test assertion.
+
+## Verdict
+
+**Escalate to owner.** On the merits the change set is clean: both
+round-1 findings are resolved and verified from the raw artifacts (the
+corrected feedback-log numbers match my recomputation from the raw JSON
+and the cited formula exactly; the reworded scenario now executes
+literally against the pinned below-floor assertion), the code is
+byte-identical to the round-1 parity verification (faithful), the gates
+are green but for one warning-level item (R7 at the carrier commit —
+finding 1, resolved by the round-2 carrier commit's trailer), and the
+mutation evidence stands (hunk 100%; module 71.13% — below 80%, the
+recorded escalation stands). The escalation is procedural and unchanged
+from round 1: (a) the review is degraded — same model as the producer,
+fresh context — a mandatory trigger regardless of verdict; (b) two
+owner decisions are pending on stack-artifact escalations (the mutation
+gate-scope rule; the broken R2 gate script); (c) lane C never
+auto-merges. The loop converges on the reviewer side: the only open
+item is the carrier-commit trailer note, which the round-2 carrier
+commit resolves by carrying a `Spec:` trailer. The owner receives this
+artifact with the full findings history (rounds 1–2); the merge
+decision is the owner's.
