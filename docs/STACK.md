@@ -2,6 +2,9 @@
 
 The way of working lives in the agentic-stack repo:
 /home/joep/Source/agentic-stack (pin: 14240c0, recorded 2026-12-07).
+The stack repo is local-only (owner decision 2026-12-07 — its remote
+deferred): citations pointing at its artifacts from this repo's logs
+are pointers into the local repo until it has one.
 Update path: re-copy the files below from the pin and diff, on a change
 branch like any other change.
 
