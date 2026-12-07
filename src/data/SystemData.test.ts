@@ -135,3 +135,103 @@ describe('parseSystem (jump neighbors — warp destinations)', () => {
     expect(loadSystem('Holeb').planets.filter(p => p.name).length).toBe(0);
   });
 });
+
+describe('parseSystem (system-level keys — skip chain, departure, belt, pos, attributes)', () => {
+  const parseOne = (line: string, onWarn?: (m: string) => void) => {
+    const root = parseData(`system "Test"\n\t${line}\n`);
+    return parseSystem(root.children[0]!, onWarn ? { onWarn } : {});
+  };
+
+  it('skips the system-level facts the flight view does not show, silently', () => {
+    // The skip chain (System.ts): hazard, haze, ramscop, jump range, shrouded,
+    // hidden, starfield, arrival, music, speed — "system-level facts the
+    // flight view does not show — skipped deliberately". The reference reads
+    // most of them (System.cpp: hazard :313, haze :417, jump range :415,
+    // shrouded :212, hidden :210, arrival :423, music :408); ramscop,
+    // starfield and speed carry no lines in the shipped data (defensive
+    // entries). A broken chain operand would drop its key to the
+    // unrecognized-key warning, so asserting silence on every key pins every
+    // operand and string literal in the chain.
+    const keys: [string, string][] = [
+      ['hazard', 'pirates'],
+      ['haze', '_menu/haze-67'],
+      ['ramscop', '1'],
+      ['"jump range"', '3'],
+      ['shrouded', '1'],
+      ['hidden', '1'],
+      // The 'starfield' entry matches no shipped line: the data writes the
+      // quoted two-word key "starfield density" (23 systems), which does not
+      // match this one-word literal and falls to the unrecognized-key
+      // warning — recorded as drift in docs/feedback-log.md, pending the
+      // owner's decision. The test pins the chain as written.
+      ['starfield', 'density .2'],
+      ['arrival', '1313.28'],
+      ['music', 'domestic'],
+      ['speed', '120'],
+    ];
+    for (const [key, value] of keys) {
+      const warnings: string[] = [];
+      parseOne(`${key} ${value}`, (m) => warnings.push(m));
+      expect(warnings, `the "${key}" key must skip silently`).toHaveLength(0);
+    }
+  });
+
+  it('reads the departure distances and the per-type child overrides (System.cpp:442-460)', () => {
+    // `departure <n>` sets jump to the value and hyper to its absolute; the
+    // `link <v>` child overrides hyper, the `jump <v>` child overrides jump
+    // (absolute). A child with no value is skipped (the port skips it
+    // silently — the reference traces it; unreachable in shipped data).
+    const withChildren = parseData('system "Test"\n\tdeparture 1000\n\t\tlink 1200\n\t\tjump 900\n');
+    const parsed = parseSystem(withChildren.children[0]!);
+    expect(parsed.jumpDepartureDistance).toBe(900);
+    expect(parsed.hyperDepartureDistance).toBe(1200);
+
+    const bare = parseSystem(parseData('system "Test"\n\tdeparture 1000\n').children[0]!);
+    expect(bare.jumpDepartureDistance).toBe(1000);
+    expect(bare.hyperDepartureDistance).toBe(1000);
+
+    // Negative parent: hyper takes the absolute; the valueless `link` child
+    // leaves it; the `jump` child takes its own absolute; the non-numeric
+    // `jump` child is skipped (the port's isFinite discipline — the
+    // reference's Value() would read 0; unreachable in shipped data).
+    const negatives = parseData('system "Test"\n\tdeparture -1000\n\t\tlink\n\t\tjump -900\n\t\tjump abc\n');
+    const neg = parseSystem(negatives.children[0]!);
+    expect(neg.jumpDepartureDistance).toBe(900);
+    expect(neg.hyperDepartureDistance).toBe(1000);
+  });
+
+  it('takes a non-finite departure value as unset', () => {
+    const parsed = parseSystem(parseData('system "Test"\n\tdeparture abc\n').children[0]!);
+    expect(parsed.jumpDepartureDistance).toBe(0);
+    expect(parsed.hyperDepartureDistance).toBe(0);
+  });
+
+  it('takes the belt only from a positive finite radius (System.cpp:330)', () => {
+    // The default is 1500 (the reference's default); the port's guard is
+    // isFinite && > 0 — shipped belts are positive (Rutilicus 1771 above),
+    // and the guard's edges exclude zero, negatives and non-finite values.
+    expect(parseOne('belt 0').belt).toBe(1500);
+    expect(parseOne('belt -5').belt).toBe(1500);
+    expect(parseOne('belt abc').belt).toBe(1500);
+    expect(parseOne('belt Infinity').belt).toBe(1500);
+    expect(parseOne('belt 1771').belt).toBe(1771);
+  });
+
+  it('reads pos only from a finite pair (System.cpp:401-405)', () => {
+    expect(parseOne('pos 100 200').pos).toEqual({ x: 100, y: 200 });
+    // A non-finite pair leaves the default {0, 0} — the port's discipline
+    // (the reference's Value() would read 0 into the position; unreachable
+    // in shipped data — every pos line is numeric).
+    expect(parseOne('pos abc 200').pos).toEqual({ x: 0, y: 0 });
+    // Too few tokens: the branch does not match, and the key falls to the
+    // unrecognized-key warning (the reference traces the same shape,
+    // System.cpp:464).
+    const warnings: string[] = [];
+    parseOne('pos 100', (m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('unrecognized key'))).toBe(true);
+  });
+
+  it('collects the attributes tokens, quotes stripped (System.cpp:240-246)', () => {
+    expect(parseOne('attributes "dense fog" "stable"').attributes).toEqual(['dense fog', 'stable']);
+  });
+});
