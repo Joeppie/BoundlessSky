@@ -534,26 +534,34 @@ describe('raid fleets', () => {
   it('a system\'s own raid lines override its government\'s', () => {
     const governments = new Map<string, GovernmentInfo>([['Republic', {
       ...gov('Republic', 0),
-      raidFleets: [{ name: 'merchant raid', maxAttraction: 2, minAttraction: 0 }],
+      raidFleets: [{ name: 'merchant raid', minAttraction: 2, maxAttraction: 0 }],
     }]]);
     expect(raidFleetsFor([], governments, 'Republic')).toHaveLength(1);
     expect(raidFleetsFor(
-      [{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }],
+      [{ name: 'pirate raid', minAttraction: 8, maxAttraction: 0 }],
       governments,
       'Republic',
-    )).toEqual([{ name: 'pirate raid', maxAttraction: 2, minAttraction: 0 }]);
+    )).toEqual([{ name: 'pirate raid', minAttraction: 8, maxAttraction: 0 }]);
     expect(raidFleetsFor([], governments, 'Unknown')).toHaveLength(0);
   });
 
-  it('only a government the player is enemy of raids, and only under its attraction band', () => {
+  it('only a government the player is enemy of raids, and only inside its attraction band', () => {
     const p = politicsOf([[PLAYER_GOVERNMENT, 0], ['Pirate', -10], ['Merchant', 0]]);
-    const raid = { name: 'pirate raid', maxAttraction: 2, minAttraction: 0 };
+    // A bare `raid "pirate raid"` line: the reference's defaults — min 2,
+    // max 0, no ceiling (RaidFleet.cpp:46-47; PlayerInfo.cpp:1569).
+    const raid = { name: 'pirate raid', minAttraction: 2, maxAttraction: 0 };
     // Pirate reputation -10: the player is its enemy.
-    expect(raidAttraction(p, raid, defs, 0)).toBe(0);
-    expect(raidAttraction(p, raid, defs, 1.5)).toBeCloseTo(0.0075, 6);
-    // Above the raid fleet's maximum attraction: no raid.
-    expect(raidAttraction(p, raid, defs, 5)).toBe(0);
+    // Below the floor the port returns the negative scaled value (no
+    // clamp — REQ-0003.4's clamp equivalence); at the floor it is 0. The
+    // callers skip non-positive results (Traffic.ts:734-735).
+    expect(raidAttraction(p, raid, defs, 1)).toBeCloseTo(-0.005, 6);
+    expect(raidAttraction(p, raid, defs, 2)).toBe(0);
+    expect(raidAttraction(p, raid, defs, 5)).toBeCloseTo(0.015, 6);
+    // Above a positive maximum: no raid (PlayerInfo.cpp:1569-1570).
+    const capped = { name: 'pirate raid', minAttraction: 0, maxAttraction: 2 };
+    expect(raidAttraction(p, capped, defs, 1.5)).toBeCloseTo(0.0075, 6);
+    expect(raidAttraction(p, capped, defs, 5)).toBe(0);
     // A government the player is not enemy of never raids.
-    expect(raidAttraction(p, { ...raid, name: 'merchant raid' }, defs, 1.5)).toBe(0);
+    expect(raidAttraction(p, { ...raid, name: 'merchant raid' }, defs, 5)).toBe(0);
   });
 });

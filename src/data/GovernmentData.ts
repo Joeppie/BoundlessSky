@@ -12,7 +12,7 @@
 //   - `"attitude toward"` — a block of `"Government" value` lines, the
 //     attitude matrix;
 //   - `default attitude` — the attitude used where the matrix is silent;
-//   - `raid "<fleet>" [max attraction] [min attraction]` — the raid fleets
+//   - `raid "<fleet>" [min attraction] [max attraction]` — the raid fleets
 //     (RaidFleet.cpp:34), sent when the government is the player's enemy;
 //   - the four hail phrase keys (`"friendly hail"` and friends,
 //     Government.cpp:505-512), `language` (:521-522) and `send untranslated
@@ -24,11 +24,12 @@ import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 
 // One raid-fleet entry: the fleet, and the attraction band it spawns in
-// (the reference's defaults: max 2, min 0 — RaidFleet.cpp:45-47).
+// (the reference's defaults apply only to an absent token: min 2, max 0 —
+// RaidFleet.cpp:45-47; a max of 0 means no ceiling, PlayerInfo.cpp:1569).
 export interface RaidFleetDef {
   name: string;
-  maxAttraction: number;
   minAttraction: number;
+  maxAttraction: number;
 }
 
 export interface GovernmentInfo {
@@ -101,9 +102,25 @@ export function parseGovernmentNode(node: DataNode, onWarn?: (message: string) =
         onWarn?.(`government "${gov.name}": raid line with no fleet (line ${child.lineNumber})`);
         continue;
       }
-      const maxAttraction = child.getSize() >= 3 ? Number(child.tokenOr(2)) || 2 : 2;
-      const minAttraction = child.getSize() >= 4 ? Number(child.tokenOr(3)) || 0 : 0;
-      gov.raidFleets.push({ name, maxAttraction, minAttraction });
+      // The first number is the minimum attraction, the second the maximum
+      // (RaidFleet.cpp:45-47); the defaults — min 2, max 0 — apply only to
+      // an absent token, a stated value is used as-is, and a non-numeric
+      // token reads as 0 (DataNode.cpp:121-131).
+      const attraction = (index: number, fallback: number): number => {
+        if (child.getSize() <= index) return fallback;
+        const token = child.tokenOr(index);
+        const value = Number(token);
+        if (!Number.isFinite(value)) {
+          onWarn?.(`government "${gov.name}": raid "${name}" attraction "${token}" is not a number (line ${child.lineNumber}); reading 0`);
+          return 0;
+        }
+        return value;
+      };
+      gov.raidFleets.push({
+        name,
+        minAttraction: attraction(2, 2),
+        maxAttraction: attraction(3, 0),
+      });
     } else if (key === 'friendly hail') {
       // The four hail phrase names (Government.cpp:505-512) — the reference
       // resolves each through GameData::Phrases().Get at load; the phrase
