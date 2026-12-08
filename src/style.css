@@ -2772,6 +2772,30 @@ button { font-family: inherit; }
 
 .flight-planet { opacity: 0.96; }
 
+/* The load-time stand-ins (issue #6, SPEC-0009): the reference serves its
+   content from local disk, so its sprites appear effectively instantly and
+   it has no placeholder state; this build delivers sprites over a CDN that
+   can lag, and a sprite whose every spelling fails draws nothing forever.
+   A dark disc stands in for a stellar body and a relation-coloured glow orb
+   for ships until the sprite loads; both persist when the sprite never
+   arrives. Deliberate deviation — DESIGN.md §10. The disc's fog tone and
+   the glow's palette and size are conservative defaults (the glow colours
+   are the radar dots': the sky and the radar never disagree about
+   friend-or-foe); the issue leaves the exact look to the owner. */
+.flight-placeholder {
+  fill: rgba(47, 55, 80, 0.85);
+  pointer-events: none;
+}
+
+.flight-glow { pointer-events: none; }
+.flight-glow-halo { opacity: 0.22; }
+.flight-glow-core { opacity: 0.5; }
+.flight-glow--player { fill: rgb(51, 255, 0); }
+.flight-glow--friendly { fill: rgb(102, 153, 255); }
+.flight-glow--unfriendly { fill: rgb(204, 204, 77); }
+.flight-glow--hostile { fill: rgb(217, 77, 51); }
+.flight-glow--inactive { fill: rgba(102, 102, 102, 0.9); }
+
 /* Planet labels — the reference's PlanetLabel layer (PlanetLabel.cpp): a
    ring pair around the planet (:106-108), a leader line out to the name
    (font 18, :127) and the government line (font 14, :129) below it. Screen

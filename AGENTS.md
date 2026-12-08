@@ -21,6 +21,12 @@ New work gets a new session — fresh context, not a new branch on the previous
 session's worktree. A worktree is for isolated work, not milestone tracking.
 Stale branches are archived (`archive/<name>`), never left looking live.
 
+One PR per unrelated GitHub issue; unrelated issues never share one.
+Two issues may share when they cluster favorably — the same spec area
+and the same nature of change (conformance R8 prints the critical-path
+areas a diff touches; R11 warns on a second active change branch).
+When in doubt, separate PRs.
+
 ## Hard rules
 
 - **Credential sweep before committing.** Nothing that shouldn't be committed
@@ -73,5 +79,5 @@ Before any behavior change:
 - critical paths (the stack's critical-path.md) route to lane C: no
   auto-merge, owner reads the spec diff and the escalations.
 
-Logs: `docs/review-log.md` (reviewer findings and dispositions),
-`docs/feedback-log.md` (failure evidence).
+Logs: `docs/feedback-log.md` (failure evidence); `docs/review-log.md` is
+deprecated — do not add entries (issue #13).
