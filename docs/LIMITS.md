@@ -92,12 +92,15 @@ orbital positions, animated asteroids.
   scram-drive deviation check when a Scram Drive is installed) — and the jump
   starts the moment `IsReadyToJump()` is true. J or the Jump button
   issues the command (keys.txt binds the jump to 'j' alone — Space is
-  inert in the flight view, SPEC-0006); with no target it opens the
-  destination picker. Command failures post the reference's messages
-  (`data/_ui/messages.txt`: "You do not have a hyperdrive installed.",
-  "You cannot jump while landing.") with the FAILURE sound, and engaging
-  the autopilot posts "Engaging autopilot to jump to the X system."
-  (`AI.cpp:4934`).
+  inert in the flight view, SPEC-0006); with no course plotted and no
+  target, the jump goes to the seen link neighbor whose direction best
+  matches the ship's facing (the max dot product, `AI.cpp:4889-4911`), and
+  the destination picker (star map) opens only when there is none (the rule
+  DESIGN.md §10 records as confirmed; SPEC-0007 added this record). Command
+  failures post the reference's messages (`data/_ui/messages.txt`: "You do not
+  have a hyperdrive installed.", "You cannot jump while landing.") with the
+  FAILURE sound, and engaging the autopilot posts "Engaging autopilot to jump
+  to the X system." (`AI.cpp:4934`).
 - **Not modeled: jump fuel cost** — `IsReadyToJump`'s fuel check needs the
   fuel model (Milestone 4). Jump-neighbor systems are real (map systems.txt
   links); systems with no named planet are disabled rows.
