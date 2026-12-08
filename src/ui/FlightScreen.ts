@@ -721,6 +721,19 @@ export function alarmLatch(
   return { alarmTime: 0, hadHostiles: state.hadHostiles, fire: false };
 }
 
+// The flight help panel's groups — keys first, one line per job: the same
+// information, HUD register. The jump line states the no-course rule (the
+// facing-nearest neighbor, AI.cpp:4889-4911): issue #9 — the choice read
+// as random because nothing told the player (SPEC-0007). Exported so the
+// unit test pins the line.
+export const FLIGHT_HELP_GROUPS: [string, string][] = [
+  ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
+  ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
+  ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J or Space jump — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (M) to choose deliberately — Z / X zoom'],
+  ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
+  ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+];
+
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
 type Autopilot = 'stop' | 'land' | 'jump' | null;
@@ -1260,18 +1273,11 @@ export class FlightScreen {
     });
     commands.appendChild(helpToggle);
 
-    // The help content — the old hint paragraph restructured into groups
-    // (keys first, one line per job): the same information, HUD register.
+    // The help content — the groups live at module level (FLIGHT_HELP_GROUPS)
+    // so the unit test pins them: the same information, HUD register.
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    const helpGroups: [string, string][] = [
-      ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
-      ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
-      ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J or Space jump — M star map — Z / X zoom'],
-      ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
-      ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
-    ];
-    for (const [name, line] of helpGroups) {
+    for (const [name, line] of FLIGHT_HELP_GROUPS) {
       const group = document.createElement('div');
       group.className = 'flight-help-group';
       const groupName = document.createElement('span');

@@ -56,10 +56,10 @@ groups (`buildHud`).
 
 ## Tasks
 
-- [ ] FlightScreen.ts: the help panel's groups become an exported
+- [x] FlightScreen.ts: the help panel's groups become an exported
   constant (`FLIGHT_HELP_GROUPS`) the unit test pins; the 'space'
   line states the no-course rule (REQ-0007.1).
-- [ ] FlightScreen.test.ts: the line test (REQ-0007.1).
+- [x] FlightScreen.test.ts: the line test (REQ-0007.1).
 
 ## Tests
 
