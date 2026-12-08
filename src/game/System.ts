@@ -335,7 +335,7 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       }
     } else if (key === 'hazard' || key === 'haze'
       || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
-      || key === 'starfield' || key === 'arrival' || key === 'music' || key === 'speed') {
+      || key === 'starfield density' || key === 'arrival' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.
       continue;
     } else {
