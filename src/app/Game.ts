@@ -2287,26 +2287,29 @@ export class Game {
 
   // The silent save — the takeoff auto-save and the mission `autosave`
   // action's save. Gated like the reference's CanBeSaved through canAutoSave
-  // (a slot bound, the pilot loaded, in a system); silent per the reference
-  // (PlanetPanel::TakeOff just calls player.Save() — no toast on a
+  // (a slot bound, the pilot loaded, in a system, landed); silent per the
+  // reference (PlanetPanel::TakeOff just calls player.Save() — no toast on a
   // departure). The scene is where the player is (the takeoff rides the
-  // planet menu: 'planet' — the save resumes landed, like the reference's).
+  // planet menu: 'planet' — the save resumes landed, like the reference's;
+  // an in-flight accept reads 'space', and the gate refuses it — issue #29).
   private autoSave(): void {
-    if (!canAutoSave(this.player, this.currentSlot)) return;
+    if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return;
     writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());
   }
 
   // Save the running game into the CURRENT slot (the reference's
   // PlayerInfo::Save writes the same substance to the pilot's file). Returns
   // whether the save landed — the menu reports a refusal (no pilot, no slot,
-  // storage unavailable).
+  // not landed, storage unavailable).
   private saveGame(): boolean {
-    if (!this.player.isLoaded()) return false;
-    if (!this.currentSlot) return false;
+    // The manual save rides the same gate as the silent one — the reference's
+    // CanBeSaved gates both (PlayerInfo.cpp:5621-5624): no save while not
+    // landed (issue #29).
+    if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return false;
     // The economy snapshot rides the blob (the reference's GameData::Save
     // writes the supplies and the purchases into the same save file,
     // GameData.cpp:384-415).
-    return writeSlot(this.currentSlot, this.player, this.resumeScene, undefined, this.economy?.snapshot());
+    return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());
   }
 
   // --- the save-slot screen (the reference's LoadPanel is the content model) ---
