@@ -19,7 +19,7 @@
 //     while the ship moves (stopCommand) — the fastest stopping path, the
 //     reverse thrusters included when they are quicker — and latches into
 //     pure reverse thrust (backing up) once stopped (reverseKeyCommand);
-//   - click a warp destination, or press J / Space → the JUMP command: the
+//   - click a warp destination, or press J → the JUMP command: the
 //     reference's PrepareForHyperspace maneuvers (out of the departure
 //     distance, slow below the jump speed, facing the target system) and the
 //     jump starts when IsReadyToJump() (Ship.cpp DoInitializeMovement);
@@ -721,6 +721,19 @@ export function alarmLatch(
   return { alarmTime: 0, hadHostiles: state.hadHostiles, fire: false };
 }
 
+// The flight help panel's groups — keys first, one line per job: the same
+// information, HUD register. The jump line states the no-course rule (the
+// facing-nearest neighbor, AI.cpp:4889-4911): issue #9 — the choice read
+// as random because nothing told the player (SPEC-0007). Exported so the
+// unit test pins the line.
+export const FLIGHT_HELP_GROUPS: [string, string][] = [
+  ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
+  ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
+  ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (M) to choose deliberately — Z / X zoom'],
+  ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
+  ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+];
+
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
 type Autopilot = 'stop' | 'land' | 'jump' | null;
@@ -1107,7 +1120,7 @@ export class FlightScreen {
     this.mapSvg = document.createElementNS(SVG_NS, 'svg');
     this.mapSvg.setAttribute('class', 'flight-map');
     this.mapSvg.setAttribute('tabindex', '0');
-    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again, double-click it or press L to land, hold off a planet to turn toward the pointer, Shift+S to stop, Space to jump');
+    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again, double-click it or press L to land, hold off a planet to turn toward the pointer, Shift+S to stop, J to jump');
     this.mapSvg.addEventListener('click', (event) => this.handleClick(event));
     // The pointer gestures (the owner-reported defects 3+4): a press off a
     // planet/ship/asteroid is a pending tap until the hold threshold passes
@@ -1260,18 +1273,11 @@ export class FlightScreen {
     });
     commands.appendChild(helpToggle);
 
-    // The help content — the old hint paragraph restructured into groups
-    // (keys first, one line per job): the same information, HUD register.
+    // The help content — the groups live at module level (FLIGHT_HELP_GROUPS)
+    // so the unit test pins them: the same information, HUD register.
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    const helpGroups: [string, string][] = [
-      ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
-      ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
-      ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J or Space jump — M star map — Z / X zoom'],
-      ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
-      ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
-    ];
-    for (const [name, line] of helpGroups) {
+    for (const [name, line] of FLIGHT_HELP_GROUPS) {
       const group = document.createElement('div');
       group.className = 'flight-help-group';
       const groupName = document.createElement('span');
@@ -5828,9 +5834,13 @@ export class FlightScreen {
       this.engageStop();
       return true;
     }
-    // The reference's jump key is 'j' (keys.txt "Initiate hyperspace jump");
-    // Space and R stay as alternates.
-    if (event.key === ' ' || canonical === 'j' || event.key === 'r' || event.key === 'R') {
+    // The reference's jump key is 'j' (keys.txt:14 "Initiate hyperspace
+    // jump" 106) — and only 'j': keys.txt binds nothing to Space (no
+    // SDLK_SPACE entry), so Space is inert in the flight view as in the
+    // reference (issue #10, SPEC-0006). R's reference command is "Select
+    // nearest hostile ship" (keys.txt:16, 114), which the port does not
+    // model; R stays inert rather than jump.
+    if (canonical === 'j') {
       event.preventDefault();
       this.engageJump();
       return true;

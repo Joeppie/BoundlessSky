@@ -1,12 +1,14 @@
 // The flight view's pure, headless-pinnable logic — the mini-map's display
 // gate and mission-pointer selection (the reference's MiniMap.cpp:154-164,
 // :219-268), the radar's plot/status math (the reference's Radar.cpp +
-// Engine.cpp's FillRadar), and the planet label's font sizes and distance
-// fade (PlanetLabel.cpp:93-132). The DOM drawing itself (the rings, the
+// Engine.cpp's FillRadar), the planet label's font sizes and distance
+// fade (PlanetLabel.cpp:93-132), and the flight help panel's lines (the
+// no-course jump rule, SPEC-0007). The DOM drawing itself (the rings, the
 // arcs, the flame transforms) needs the owner's eyes — this file pins the
-// math and the selection the drawing reads.
+// math, the selection and the copy the drawing reads.
 import { describe, expect, it } from 'vitest';
 import {
+  FLIGHT_HELP_GROUPS,
   MINIMAP_DISPLAY_MODE,
   PLANET_LABEL_GOVERNMENT_FONT,
   PLANET_LABEL_LINE_ANGLES,
@@ -387,5 +389,34 @@ describe('the radar\'s small-viewport scale (the phone layout deviation)', () =>
   it('a degenerate rect does not scale', () => {
     expect(radarScaleFactor(0, 0)).toBe(1);
     expect(radarScaleFactor(Number.NaN, 500)).toBe(1);
+  });
+});
+
+describe('the flight help panel (issue #9 — the no-course jump is explained)', () => {
+  it('the key group carrying the jump states the no-course rule', () => {
+    // Issue #9: with no course plotted the jump picks the facing-nearest
+    // seen neighbor (AI.cpp:4889-4911) — faithful, but it read as random
+    // because nothing told the player the rule (SPEC-0007). The
+    // assertions avoid the key wording ("J or Space jump" on main; PR #12
+    // narrows it to "J jumps") so the test survives either merge order.
+    const space = FLIGHT_HELP_GROUPS.find(([name]) => name === 'space');
+    expect(space).toBeDefined();
+    const line = space?.[1] ?? '';
+    expect(line).toContain('with no course plotted the jump picks the neighbor the ship points at');
+    expect(line).toContain('plot a course on the map (M) to choose deliberately');
+  });
+
+  it('every help group is named and carries a non-empty line', () => {
+    // The mutation fix seed (SPEC-0007): the 12 survivors on the help
+    // block were the four groups the rule test does not pin — an emptied
+    // entry, an emptied group name and an emptied line, each. The panel
+    // renders five named groups; a lost name or an emptied line is a
+    // defect. The wording beyond the 'space' line's rule is not pinned —
+    // a reword is a copy change, not a behavior change.
+    const names = FLIGHT_HELP_GROUPS.map(([name]) => name);
+    expect(names).toEqual(['flying', 'planets', 'space', 'weapons', 'touch']);
+    for (const [, line] of FLIGHT_HELP_GROUPS) {
+      expect(line.length).toBeGreaterThan(0);
+    }
   });
 });
