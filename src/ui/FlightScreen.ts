@@ -339,8 +339,10 @@ export interface FlightScreenOptions {
   // velocity 1 u/step in a random heading).
   launchedFromPlanet?: boolean;
   // A hyperspace arrival (set after a jump): the ship exits hyperspace
-  // HYPERSPACE_EXIT_DISTANCE from the target planet, facing `facingDeg`,
-  // decelerating from `speed` to the exit velocity.
+  // 11000 + the system's extra arrival distance from the exit target — the
+  // system center when that extra is non-zero, else the target planet
+  // (SPEC-0005) — facing `facingDeg`, decelerating from `speed` to the exit
+  // velocity.
   arrival?: {
     facingDeg: number;
     targetPlanetName: string | null;
