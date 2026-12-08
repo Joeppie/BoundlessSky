@@ -294,8 +294,13 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     } else if (key === 'habitable') {
       // An explicit habitable distance for the system (System::Load); when
       // absent the habitable distance sums the star sprites' (SPEC-0005).
-      const n = Number(child.tokenOr(1));
-      if (Number.isFinite(n)) system.explicitHabitable = n;
+      // The reference skips valueless keys (the hasValue guard, System.cpp:
+      // 234-238), so the size guard matches its effective behavior:
+      // Number('') is 0, and a stated 0 would short-circuit the sum.
+      if (child.getSize() >= 2) {
+        const n = Number(child.tokenOr(1));
+        if (Number.isFinite(n)) system.explicitHabitable = n;
+      }
     } else if (key === 'belt') {
       const n = Number(child.tokenOr(1));
       if (Number.isFinite(n) && n > 0) system.belt = n;

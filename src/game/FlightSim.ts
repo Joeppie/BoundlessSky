@@ -851,8 +851,8 @@ export const HYPERSPACE_EXIT_DISTANCE =
   (HYPERSPACE_ENTRY_STEPS * HYPERSPACE_ENTRY_STEPS) * 0.5 * HYPERSPACE_ACCEL + 1000.0;
 
 // The arrival-distance gamerules the reference ships with (data/gamerules.txt:
-// 31-33 — "habitable based arrival distance" true, "habitable arrival min" 500,
-// "habitable arrival max" 5000, "system arrival min" unset). gamerules.txt is
+// 29-33 — "system arrival min" unset at :29, "habitable based arrival distance"
+// true, "habitable arrival min" 500, "habitable arrival max" 5000). gamerules.txt is
 // not loaded yet (Milestone 4), so these constants are the values used until
 // it is (SPEC-0005); they are what System::ExtraHyperArrivalDistance reads
 // (System.cpp:849-866).

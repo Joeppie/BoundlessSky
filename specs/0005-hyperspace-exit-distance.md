@@ -112,22 +112,22 @@ skip chain, :338; no `habitable` parse), `src/game/SystemScene.ts`
 
 ## Tasks
 
-- [ ] Parse `arrival` (plain + `link`/`jump` children) and the explicit
+- [x] Parse `arrival` (plain + `link`/`jump` children) and the explicit
   `habitable` line in `src/game/System.ts`; add the fields; drop
   `arrival` from the skip chain (REQ-0005.1, REQ-0005.2).
-- [ ] Parse the per-star-sprite `habitable` distance in
+- [x] Parse the per-star-sprite `habitable` distance in
   `src/data/StarsData.ts` (REQ-0005.2).
-- [ ] Add `systemHabitableDistance` (System.ts) and compute the system
+- [x] Add `systemHabitableDistance` (System.ts) and compute the system
   habitable in `buildScene`, carried on `ScenePlacement`
   (REQ-0005.2).
-- [ ] Add `SHIPPED_ARRIVAL_GAMERULES` and `extraHyperArrivalDistance`
+- [x] Add `SHIPPED_ARRIVAL_GAMERULES` and `extraHyperArrivalDistance`
   (FlightSim.ts) (REQ-0005.3).
-- [ ] Give `hyperspaceExitPosition` a distance argument and update
+- [x] Give `hyperspaceExitPosition` a distance argument and update
   `spawnShip`'s arrival to the 11000 + extra distance and the
   center-when-nonzero target (FlightSim.ts, FlightScreen.ts)
   (REQ-0005.4, REQ-0005.5).
-- [ ] Tests for every scenario above (REQ-0005.1–REQ-0005.5).
-- [ ] Update docs/PARITY.md's "Systems and universe" and "Hyperspace
+- [x] Tests for every scenario above (REQ-0005.1–REQ-0005.5).
+- [x] Update docs/PARITY.md's "Systems and universe" and "Hyperspace
   state machine" rows.
 
 ## Tests
@@ -152,5 +152,6 @@ REQ-0005.4, REQ-0005.5).
   a recorded reduction); it is reached only when the extra is zero,
   which the shipped gamerules make never (the clamp floor is 500).
 - gamerules.txt is not loaded yet (Milestone 4); the shipped arrival
-  gamerule defaults are constants (REQ-0005.3) citing gamerules.txt:31-
-  33, to be read from the loaded rules when that lands.
+  gamerule defaults are constants (REQ-0005.3) citing gamerules.txt:
+  29-33 (the unset line sits at :29), to be read from the loaded rules
+  when that lands.

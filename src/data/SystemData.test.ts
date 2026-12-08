@@ -312,6 +312,10 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
     const unknownChild = parseSystem(parseData('system "Test"\n\tarrival 800\n\t\tfoo 5\n').children[0]!);
     expect(unknownChild.extraHyperArrivalDistance).toBe(800);
     expect(unknownChild.extraJumpArrivalDistance).toBe(800);
+    // A valueless `habitable` is skipped (the reference's hasValue guard,
+    // System.cpp:234-238): the star-sprite sum applies, not a stated 0.
+    const valuelessHabitable = parseSystem(parseData('system "Test"\n\thabitable\n').children[0]!);
+    expect(valuelessHabitable.explicitHabitable).toBeNull();
     // A non-numeric habitable value is skipped.
     const habitable = parseSystem(parseData('system "Test"\n\thabitable abc\n').children[0]!);
     expect(habitable.explicitHabitable).toBeNull();
