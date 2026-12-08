@@ -59,7 +59,11 @@
 // stretches into streaks along the direction of travel, intensity ramping with
 // the hyperspace percentage (0→1 over the 100 entry frames, 1→0 over the exit
 // deceleration), and the departure sound (sounds/hyperdrive.wav) plays the
-// moment the ship begins entering hyperspace.
+// moment the ship begins entering hyperspace. The flagship's own sprite
+// distortion in those phases — the skew/stretch along the heading, fade and
+// glow (warpStretch) — is beyond the reference: a deliberate deviation the
+// owner asked for (issue #5, DESIGN.md §10, SPEC-0010), driven by the same
+// hyperspace percentage.
 // Not modeled (docs/LIMITS.md): jump fuel cost, landing accessibility/politics
 // checks. Mission NPC ships are placed here (spawnMissionNpcs — the reference's
 // Engine::Place, Engine.cpp:368-443): the intro line's escort convoys follow
@@ -719,6 +723,47 @@ export function alarmLatch(
   if (!hasHostiles)
     return { alarmTime: 0, hadHostiles: false, fire: false };
   return { alarmTime: 0, hadHostiles: state.hadHostiles, fire: false };
+}
+
+// The flagship's warp distortion (issue #5 — a deliberate deviation from
+// the reference, DESIGN.md §10, SPEC-0010): the reference never alters the
+// ship sprite on jump entry or exit, but the owner asked for a
+// Star-Trek-style warp look on the ship itself. While the hyperspace
+// phases run the sprite stretches along the direction of travel — the
+// group's local −y after the heading rotate (facingUnit(0) = (0, −1)) —
+// with a slight squeeze across, a slight shear and a slight fade, plus a
+// glow; driven by the same hyperspace percentage that drives the streaks
+// (hyperspacePct). The magnitudes are the issue's own conservative
+// defaults — the owner's tuning question (how far it reads as "warp", not
+// as a sprite bug) stays open on the issue.
+export const WARP_STRETCH_ALONG = 0.6;
+export const WARP_SQUEEZE_ACROSS = 0.18;
+export const WARP_SKEW_DEG = 5;
+export const WARP_FADE = 0.22;
+
+export interface WarpStretch {
+  // Scale along the direction of travel (the group's local y after the
+  // heading rotate).
+  along: number;
+  // Scale across the heading (the group's local x) — the squeeze.
+  across: number;
+  // The slight shear, in degrees (skewX).
+  skewDeg: number;
+  // The group's opacity (1 = no fade).
+  opacity: number;
+}
+
+// The distortion at one hyperspace percentage: identity at 0, the peak
+// constants at 1, clamped outside [0, 1]. The entry ramps 0→1 over the 100
+// frames and the exit relaxes 1→0 — the same function drives both.
+export function warpStretch(pct: number): WarpStretch {
+  const p = Math.max(0, Math.min(1, pct));
+  return {
+    along: 1 + WARP_STRETCH_ALONG * p,
+    across: 1 - WARP_SQUEEZE_ACROSS * p,
+    skewDeg: WARP_SKEW_DEG * p,
+    opacity: 1 - WARP_FADE * p,
+  };
 }
 
 // The player's autopilot modes — the reference's autoPilot commands
@@ -5137,15 +5182,44 @@ export class FlightScreen {
   }
 
   private lastShipTransform = '';
+  private lastShipOpacity = '';
+  private lastShipWarpGlow: boolean | null = null;
 
   private refreshShipTransform(): void {
     if (!this.shipsGroup) return;
     const scale = this.landingScale();
-    const transform = `translate(${this.state.x}, ${this.state.y}) rotate(${stepsToDegrees(this.state.facing)})`
-      + (scale < 1 ? ` scale(${scale.toFixed(3)})` : '');
-    if (transform === this.lastShipTransform) return;
-    this.shipsGroup.setAttribute('transform', transform);
-    this.lastShipTransform = transform;
+    let transform = `translate(${this.state.x}, ${this.state.y}) rotate(${stepsToDegrees(this.state.facing)})`;
+    if (scale < 1) transform += ` scale(${scale.toFixed(3)})`;
+    // The warp distortion (issue #5, SPEC-0010): while the hyperspace
+    // phases run the sprite stretches along the direction of travel — a
+    // shear and a scale on the group's local axes after the heading
+    // rotate — with a slight fade and a glow class, on the same
+    // hyperspace percentage as the streaks. Landing and hyperspace are
+    // mutually exclusive, so the two scale terms never combine.
+    const pct = this.hyperspacePct();
+    const warp = pct > 0 ? warpStretch(pct) : null;
+    if (warp) {
+      transform += ` skewX(${warp.skewDeg.toFixed(2)})`
+        + ` scale(${warp.across.toFixed(3)}, ${warp.along.toFixed(3)})`;
+    }
+    if (transform !== this.lastShipTransform) {
+      this.shipsGroup.setAttribute('transform', transform);
+      this.lastShipTransform = transform;
+    }
+    // The fade and the glow are change-detected writes of their own: the
+    // opacity attribute while the phases run, the glow class toggled once
+    // per phase boundary (the CSS filter costs no per-frame work).
+    const opacity = warp ? warp.opacity.toFixed(3) : '';
+    if (opacity !== this.lastShipOpacity) {
+      if (opacity) this.shipsGroup.setAttribute('opacity', opacity);
+      else this.shipsGroup.removeAttribute('opacity');
+      this.lastShipOpacity = opacity;
+    }
+    const glow = warp !== null;
+    if (glow !== this.lastShipWarpGlow) {
+      this.shipsGroup.classList.toggle('flight-ship--warp', glow);
+      this.lastShipWarpGlow = glow;
+    }
   }
 
   // --- the thruster flames (defect 5) ----------------------------------------

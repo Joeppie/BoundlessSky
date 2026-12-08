@@ -222,6 +222,7 @@ it changes the game's behavior:
 | The in-game date advances +1 day on system entry; daily events/economy do not run | Events/economy are Milestone 4. | Recorded — docs/LIMITS.md |
 | Side panel only — NPC ships, combat, the radar and the mini-map are all in the flight view now | The reference simulates the whole system; this build simulates traffic (ships + combat via the fleet/traffic port) and carries the ship radar + star-chart mini-map (closed 2026-12-06). The side panel is still absent. | Updated — docs/LIMITS.md |
 | No AUTOSTEER command | The reference's auto-turn-toward-target command; not yet wired. | Recorded — docs/LIMITS.md |
+| The flagship's sprite skews and stretches along its heading during the hyperspace entry/exit phases — a stretch with a slight squeeze across, shear and fade, plus a glow — driven by the hyperspace percentage the streaks use | The reference never alters the ship sprite on jump entry or exit (issue #5): its presentation is the starfield streaks, the jump-drive sparks and an optional default-off arrival flash. The owner asked for a Star-Trek-style warp look on the ship itself; the effect is beyond the reference by request. The issue's open questions (the skew's strength and duration, the arrival-flash preference, the SVG layer versus the effects layer, whether NPC ships get the effect) stay with the owner. | Proposed — SPEC-0010; owner confirmation pending at review |
 
 ## 11. Decision log
 

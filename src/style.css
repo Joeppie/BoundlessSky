@@ -2917,6 +2917,15 @@ button { font-family: inherit; }
 .flight-ship { pointer-events: none; }
 .flight-ship image { opacity: 0.96; }
 
+/* The flagship's warp glow while the hyperspace phases run (issue #5 — a
+   deliberate deviation, DESIGN.md §10, SPEC-0010): a static glow for the
+   phase — the class rides the ship group's transform and is toggled once
+   at each phase boundary, so the filter costs no per-frame work. The
+   colour reads the streaks' (#cfe9ff). */
+.flight-ship--warp {
+  filter: drop-shadow(0 0 5px rgba(207, 233, 255, 0.85));
+}
+
 /* The thruster flames — the reference's engine flares at the hull's engine
    points (FlightScreen's buildFlames/refreshFlames record the reduction).
    The flames are children of the ship group, so they rotate and

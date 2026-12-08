@@ -195,12 +195,26 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Menkent system.', { timeout: 15_000 });
 
   // The system switch at the end of the 100 entry frames: the flight view
-  // rebuilds for Menkent.
+  // rebuilds for Menkent. The loop also watches the flagship group's
+  // transform: while the ship is in hyperspace the warp distortion
+  // (issue #5, SPEC-0010) puts shear and scale terms on it — the entry
+  // window is the 100 entry frames, well inside the 250 ms poll interval.
+  let sawWarpDistortion = false;
   await expect(async () => {
     const kicker = await page.locator('.flight-kicker').allTextContents();
+    const transform = await page.locator('.flight-ship').getAttribute('transform');
+    if (transform?.includes('skewX(')) sawWarpDistortion = true;
     if (kicker[0] !== 'Menkent — flight') throw new Error('not Menkent yet');
   }).toPass({ timeout: 60_000, intervals: [250] });
+  expect(sawWarpDistortion, 'the warp distortion ran during the jump').toBe(true);
 
   // The arrival: the ship exits hyperspace at the exit velocity — coasting.
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
+
+  // The exit deceleration relaxes the distortion; once the phase ends the
+  // transform is back to translate + rotate, without the warp terms.
+  await expect(async () => {
+    const transform = await page.locator('.flight-ship').getAttribute('transform');
+    if (transform?.includes('skewX(')) throw new Error('the warp distortion is still running');
+  }).toPass({ timeout: 20_000, intervals: [250] });
 });
