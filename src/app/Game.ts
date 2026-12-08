@@ -23,6 +23,7 @@ import { PlayerInfoScreen } from '../ui/PlayerInfoScreen';
 import { OutfitterScreen } from '../ui/OutfitterScreen';
 import { CheatMenuScreen } from '../ui/CheatMenuScreen';
 import { SaveSlotsScreen } from '../ui/SaveSlotsScreen';
+import { OptionsScreen } from '../ui/OptionsScreen';
 import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
 import { loadPlanet, loadPlanetSpecNames, loadPlanetFacts } from '../data/PlanetData';
@@ -2274,9 +2275,22 @@ export class Game {
       () => this.saveGame(),
       () => this.openSaveSlots(),
       () => this.continueRecent(),
+      () => this.showScreen(this.optionsScreen()),
     );
     menu.setPlayer(this.player.isLoaded() ? this.player : null);
     return menu;
+  }
+
+  // The options screen (issue #27, SPEC-0012) — the main menu's Options
+  // action opens it; Back (Esc) returns to the menu. The bindings it edits
+  // live in src/game/KeyBindings.ts and persist in localStorage; the flight
+  // view and the star map read them live, and every new flight screen is
+  // built with the bindings in force when it opens.
+  private optionsScreen(): OptionsScreen {
+    return new OptionsScreen({
+      audio: this.audio,
+      onClose: () => this.showScreen(this.menuScreen()),
+    });
   }
 
   // The full-registry line — the new-pilot flow's refusal (the slot screen's

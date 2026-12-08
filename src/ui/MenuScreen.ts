@@ -11,6 +11,8 @@
 //     pilot is loaded; the takeoff auto-save rides the same slot)
 //   - LOAD GAME — open the save-slot screen (src/ui/SaveSlotsScreen.ts):
 //     one row per slot with Load / Download / Delete, plus Upload
+//   - OPTIONS — open the options screen (src/ui/OptionsScreen.ts): the
+//     Controls page rebinds the game's keys (issue #27, SPEC-0012)
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -37,6 +39,7 @@ export class MenuScreen {
   private continueButton: HTMLButtonElement;
   private saveButton: HTMLButtonElement;
   private loadButton: HTMLButtonElement;
+  private optionsButton: HTMLButtonElement;
   private menuStatus: HTMLElement;
   private creditsViewport: HTMLElement;
   private creditsTrack: HTMLElement;
@@ -47,10 +50,12 @@ export class MenuScreen {
   // Save writes the running game to the current slot and reports whether it
   // landed; Load opens the save-slot screen (the app swaps this screen out);
   // ContinueRecent loads the most recently saved slot and returns a status
-  // message on failure (null when the game resumed — the menu is replaced).
+  // message on failure (null when the game resumed — the menu is replaced);
+  // Options opens the options screen (the app swaps this screen out).
   private onSave: () => boolean;
   private onLoad: () => void;
   private onContinueRecent: () => Promise<string | null>;
+  private onOptions: () => void;
   private player: PlayerInfo | null = null;
 
   constructor(
@@ -61,6 +66,7 @@ export class MenuScreen {
     onSave: () => boolean,
     onLoad: () => void,
     onContinueRecent: () => Promise<string | null>,
+    onOptions: () => void,
   ) {
     this.audio = audio;
     this.onNewPilot = onNewPilot;
@@ -69,6 +75,7 @@ export class MenuScreen {
     this.onSave = onSave;
     this.onLoad = onLoad;
     this.onContinueRecent = onContinueRecent;
+    this.onOptions = onOptions;
 
     this.element = createScreen('menu-screen');
 
@@ -129,6 +136,12 @@ export class MenuScreen {
     this.loadButton = this.makeButton('Load Game', 'load', () => this.clickLoad(), 'L');
     this.loadButton.disabled = true;
 
+    // Options — the options screen (issue #27, SPEC-0012): the Controls
+    // page rebinds the game's keys. The reference reaches its Preferences
+    // panel from the main menu the same way. Its own variant, as Save and
+    // Load each carry their role.
+    this.optionsButton = this.makeButton('Options', 'options', () => this.clickOptions(), 'O');
+
     this.menuStatus = document.createElement('div');
     this.menuStatus.className = 'menu-status';
 
@@ -146,7 +159,7 @@ export class MenuScreen {
     hintRow.innerHTML = '<span class="menu-key">Enter</span> confirm &nbsp;·&nbsp; <span class="menu-key">Esc</span> menu';
     footer.append(quitButton, hintRow);
 
-    right.append(this.pilotCard, this.newPilotButton, this.continueButton, this.saveButton, this.loadButton, this.menuStatus, footer);
+    right.append(this.pilotCard, this.newPilotButton, this.continueButton, this.saveButton, this.loadButton, this.optionsButton, this.menuStatus, footer);
 
     this.element.append(left, right);
 
@@ -154,7 +167,7 @@ export class MenuScreen {
     void this.loadCredits();
   }
 
-  private makeButton(label: string, variant: 'primary' | 'normal' | 'save' | 'load', onClick: () => void, keyHint: string): HTMLButtonElement {
+  private makeButton(label: string, variant: 'primary' | 'normal' | 'save' | 'load' | 'options', onClick: () => void, keyHint: string): HTMLButtonElement {
     const button = document.createElement('button');
     button.className = `menu-button menu-button--${variant}`;
     button.innerHTML = `<span class="menu-button-label">${label}</span><span class="menu-button-key">${keyHint}</span>`;
@@ -240,6 +253,11 @@ export class MenuScreen {
     this.onLoad();
   }
 
+  private clickOptions(): void {
+    // The app swaps this screen for the options screen.
+    this.onOptions();
+  }
+
   // A status line from outside — the app reports e.g. a full slot registry
   // when the new-pilot flow cannot bind a slot.
   noteStatus(message: string): void {
@@ -306,6 +324,11 @@ export class MenuScreen {
     if ((event.key === 'l' || event.key === 'L') && !this.loadButton.disabled) {
       this.audio.play('normal');
       this.clickLoad();
+      return true;
+    }
+    if (event.key === 'o' || event.key === 'O') {
+      this.audio.play('normal');
+      this.clickOptions();
       return true;
     }
     if (event.key === 'q' || event.key === 'Q') {

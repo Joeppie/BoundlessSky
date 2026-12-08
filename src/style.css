@@ -4607,3 +4607,276 @@ input, textarea {
   .saveslots-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
   .saveslots-controls { flex-wrap: wrap; }
 }
+
+/* =========================================================================
+   Options screen (the main menu's OPTIONS action — the Controls page:
+   one row per bindable command with its live key(s); the reference's
+   Preferences controls page is the content model, the save-slot list
+   idiom is the look). Appended as its own block — the sections above
+   are untouched. Issue #27, SPEC-0012.
+   ========================================================================= */
+
+.options-screen {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: clamp(0.8rem, 2vw, 1.6rem);
+  padding: clamp(1rem, 3vw, 2.4rem);
+}
+
+.options-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.options-kicker {
+  font-family: var(--font-ui);
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  text-shadow: 0 0 14px var(--cyan-dim);
+  margin-bottom: 0.4rem;
+}
+
+.options-title {
+  font-family: var(--font-title);
+  font-size: clamp(1rem, 2.6vw, 1.5rem);
+  letter-spacing: 0.12em;
+  color: var(--text);
+  text-shadow: 0 0 22px rgba(127, 212, 255, 0.3);
+  margin: 0 0 0.4rem;
+}
+
+.options-note {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  margin-bottom: 0.9rem;
+}
+
+.options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 0.5rem;
+}
+
+.options-list::-webkit-scrollbar { width: 5px; }
+.options-list::-webkit-scrollbar-track { background: transparent; }
+.options-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+.options-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+
+.options-row:hover { border-color: var(--border); }
+
+.options-row.is-capturing {
+  border-color: var(--accent);
+  box-shadow: 0 0 18px rgba(127, 212, 255, 0.22);
+}
+
+.options-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.05), rgba(10, 14, 24, 0.7));
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.options-row-main:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 16px rgba(127, 212, 255, 0.18);
+}
+
+.options-row.is-capturing .options-row-main {
+  border-color: var(--accent);
+}
+
+.options-row-name {
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.options-row-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.options-row-capture {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--accent-bright);
+  letter-spacing: 0.06em;
+}
+
+.options-row-unbound {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.options-conflict {
+  font-family: var(--font-ui);
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--warning, #ffb454);
+  border: 1px solid rgba(255, 180, 84, 0.45);
+  border-radius: 6px;
+  padding: 0.15em 0.5em;
+}
+
+.options-row-clear {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 0.7rem;
+  cursor: pointer;
+}
+
+.options-row-clear:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.options-row-clear:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.options-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-top: 0.6rem;
+}
+
+.options-status {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  min-height: 1.4rem;
+  letter-spacing: 0.04em;
+  text-align: center;
+  flex: 1;
+}
+
+.options-reset,
+.options-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.09), rgba(10, 14, 24, 0.85));
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.options-reset:hover,
+.options-back:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: 0 0 20px rgba(127, 212, 255, 0.3);
+}
+
+/* The menu-key confirmation (PreferencesPanel.cpp:322-337) — modal over
+   the list: every key waits for the buttons, Escape cancels. */
+.options-confirm {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 7, 14, 0.72);
+  z-index: 30;
+  padding: 1rem;
+}
+
+.options-confirm-card {
+  max-width: 460px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(16, 22, 36, 0.98), rgba(8, 11, 20, 0.98));
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+  padding: 1.4rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.options-confirm-text {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.options-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.7rem;
+}
+
+.options-confirm-cancel,
+.options-confirm-ok {
+  padding: 0.55rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.options-confirm-ok {
+  border-color: var(--accent);
+  color: var(--accent-bright);
+}
+
+.options-confirm-cancel:hover,
+.options-confirm-ok:hover {
+  box-shadow: 0 0 14px rgba(127, 212, 255, 0.25);
+}
+
+@media (max-width: 720px) {
+  .options-row-main { flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+  .options-footer { flex-wrap: wrap; }
+  .options-status { order: 3; flex-basis: 100%; }
+}
