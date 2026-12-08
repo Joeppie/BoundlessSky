@@ -206,6 +206,48 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   // The arrival: the ship exits hyperspace at the exit velocity — coasting.
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
 });
+
+test('Space and R are not jump keys; J still jumps', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
+  await stopShip(page);
+
+  // keys.txt binds no key to Space (no SDLK_SPACE entry) and binds 'r' to
+  // "Select nearest hostile ship" (keys.txt:16), not to the jump. A stray
+  // Space used to engage the jump autopilot (issue #10): with no course
+  // plotted it warped to the facing-nearest neighbor or opened the map.
+  const nothingHappens = async () => {
+    await expect(page.locator('.flight-message')).not.toContainText('Engaging autopilot');
+    await expect(page.locator('.flight-status')).toHaveText('stopped');
+    await expect(page.locator('.map-overlay')).toBeHidden();
+  };
+  const kickerBefore = await page.locator('.flight-kicker').allTextContents();
+
+  await page.keyboard.press(' ');
+  // The facing-nearest path is async (universe load) — give a stray engage
+  // the same window before calling it inert.
+  await page.waitForTimeout(1500);
+  await nothingHappens();
+  expect(await page.locator('.flight-kicker').allTextContents()).toEqual(kickerBefore);
+
+  await page.keyboard.press('r');
+  await page.waitForTimeout(1500);
+  await nothingHappens();
+  expect(await page.locator('.flight-kicker').allTextContents()).toEqual(kickerBefore);
+
+  // J still engages the jump: plot a course on the star map, close it,
+  // press J — the engage message (AI.cpp:4934).
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  await page.locator('.map-ring[data-system-name="Arcturus"]').click({ force: true });
+  await expect(page.locator('.map-banner')).toContainText('(1 jump away)', { timeout: 10_000 });
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+  await page.keyboard.press('j');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Arcturus system.', { timeout: 15_000 });
+});
+
 // The load-time placeholder stand-ins (issue #6 / SPEC-0009 — a delivery
 // mitigation, not reference behaviour: the reference serves content from
 // local disk, so its sprites appear effectively instantly and it has no
