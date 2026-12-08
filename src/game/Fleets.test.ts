@@ -14,6 +14,7 @@ import {
   lingerSeconds,
   npcLaunchesWithPlayer,
   pickVariant,
+  placeIntent,
   resolveNpcFleetHulls,
   rollArrivalFleets,
   rollSeededFleets,
@@ -563,5 +564,489 @@ describe('raid fleets', () => {
     expect(raidAttraction(p, capped, defs, 5)).toBe(0);
     // A government the player is not enemy of never raids.
     expect(raidAttraction(p, { ...raid, name: 'merchant raid' }, defs, 5)).toBe(0);
+  });
+});
+
+// --- wave 2: the entry-option guards, the placement and seeded-roll guards,
+// and the roam choice's weighting (the reference's Fleet::Enter rules and
+// AI.cpp:2102-2186). ---
+
+describe('entry options and guards (wave 2)', () => {
+  const catalog = new Map<string, Ship>([
+    ['Hyper', ship('Hyper', { hyperdrive: 1 })],
+    ['Plain', ship('Plain', {})],
+    ['Shuttle', ship('Shuttle', { hyperdrive: 1 })],
+  ]);
+  const noOutfits = new Map<string, Outfit>();
+  const gov = (name: string, attitudes: Record<string, number> = {}): GovernmentInfo => ({
+    name,
+    displayName: name,
+    initialPlayerReputation: 0,
+    defaultAttitude: 0,
+    attitudeToward: new Map(Object.entries(attitudes)),
+    raidFleets: [],
+  });
+  // Republic and Pirate are enemies; Merchant is neutral to everyone.
+  const warring = new Politics(new Map([
+    ['Republic', gov('Republic', { Pirate: -1 })],
+    ['Pirate', gov('Pirate', { Republic: -1 })],
+  ]));
+  const hyperFleet = (government: string) =>
+    new Map([['x', def({ government, variants: [{ weight: 1, ships: [{ name: 'Hyper', count: 1 }] }] })]]);
+  const planetAt = (name: string, government: string, inhabited = true) => ({
+    name,
+    x: 100,
+    y: 0,
+    radius: 50,
+    inhabited,
+    government,
+  });
+  const withPolitics = (
+    links: FleetLinkDir[],
+    planets: ReturnType<typeof planetAt>[],
+    systemGovernment: string,
+  ): FleetWorld => ({
+    links,
+    planets,
+    center: { x: 0, y: 0 },
+    minFleetPeriod: 600,
+    politics: warring,
+    governments: null,
+    systemGovernment,
+  });
+
+  it('weights a not-welcome, non-enemy neighbour eight times', () => {
+    // Fleet government Pirate in a Republic system: not welcome; Republic is
+    // its enemy (pushed once), Merchant and a governmentless link are not
+    // (eight times each — the port's reading of the reference's entry roll).
+    // linkVector = [EnemyAlly, Neutral x8, Nameless x8] = 17 entries; the
+    // choice at rand 0.25 is slot 4 — Neutral — where the unweighted roll
+    // (2 entries) would give slot 0, EnemyAlly.
+    const links: FleetLinkDir[] = [
+      { name: 'EnemyAlly', dx: 1, dy: 0, government: 'Republic' },
+      { name: 'Neutral', dx: -1, dy: 0, government: 'Merchant' },
+      { name: 'Nameless', dx: 0, dy: 1, government: '' },
+    ];
+    const w = withPolitics(links, [], 'Republic');
+    const intent = enterIntent({ name: 'x', period: 1 }, hyperFleet('Pirate'), catalog, noOutfits, w, () => 0.25);
+    expect(intent?.mode).toBe('jump');
+    expect(intent?.source).toBe('Neutral');
+  });
+
+  it('a welcome system pushes every link once, even against an enemy neighbour', () => {
+    // Fleet government Republic in a Republic system: welcome — the Pirate
+    // neighbour is an enemy, yet pushed once, not eight times. Without the
+    // welcome arm the roll would weight Merchant eight times and slot 0 of
+    // the unweighted roll... at rand 0.25 the real code gives slot 0
+    // (PirateHub); the mis-weighted code gives slot 2 (Mkt).
+    const links: FleetLinkDir[] = [
+      { name: 'PirateHub', dx: 1, dy: 0, government: 'Pirate' },
+      { name: 'Mkt', dx: -1, dy: 0, government: 'Merchant' },
+    ];
+    const w = withPolitics(links, [], 'Republic');
+    const intent = enterIntent({ name: 'x', period: 1 }, hyperFleet('Republic'), catalog, noOutfits, w, () => 0.25);
+    expect(intent?.mode).toBe('jump');
+    expect(intent?.source).toBe('PirateHub');
+  });
+
+  it('excludes enemy and uninhabited planets from takeoff', () => {
+    // Fleet government Pirate, system Republic (not welcome), no links:
+    // takeoff only from inhabited planets that are not the fleet's enemy.
+    const planets = [
+      planetAt('Here', 'Republic'),        // the system government: enemy — out
+      planetAt('Foreign', 'Merchant'),     // neutral — in
+      planetAt('Rock', 'Republic', false), // uninhabited — out
+    ];
+    const w = withPolitics([], planets, 'Republic');
+    const intent = enterIntent({ name: 'x', period: 1 }, hyperFleet('Pirate'), catalog, noOutfits, w, () => 0);
+    expect(intent?.mode).toBe('takeoff');
+    expect(intent?.planet?.name).toBe('Foreign');
+  });
+
+  it('a fleet with no drive takes off from a friendly planet when the entry rolled a jump', () => {
+    // The only link is an enemy neighbour (pushed once), the roll picks it —
+    // but a Plain hull cannot jump: the fallback takes off from an inhabited
+    // non-enemy planet (the enemy-government hub planet stays out).
+    const links: FleetLinkDir[] = [
+      { name: 'EnemyAlly', dx: 1, dy: 0, government: 'Republic' },
+    ];
+    const planets = [
+      planetAt('Home', 'Merchant'),
+      planetAt('Hub', 'Republic'),
+    ];
+    const w = withPolitics(links, planets, 'Republic');
+    const plain = new Map([['x', def({ variants: [{ weight: 1, ships: [{ name: 'Plain', count: 1 }] }] })]]);
+    const intent = enterIntent({ name: 'x', period: 1 }, plain, catalog, noOutfits, w, () => 0);
+    expect(intent?.mode).toBe('takeoff');
+    expect(intent?.planet?.name).toBe('Home');
+  });
+
+  it('spawns nothing when the variant hull list is empty', () => {
+    const empty = new Map([['x', def({ variants: [{ weight: 1, ships: [] }] })]]);
+    expect(enterIntent({ name: 'x', period: 1 }, empty, catalog, noOutfits, world(), () => 0.5)).toBeNull();
+  });
+
+  it('places around no planet when none is inhabited', () => {
+    const intent = placeIntent(def(), catalog, world([], [planetAt('Rock', 'Republic', false)]), () => 0.5);
+    expect(intent?.mode).toBe('place');
+    expect(intent?.planet).toBeNull();
+  });
+
+  it('rollSeededFleets skips events whose definition is missing or unusable', () => {
+    const cat = new Map([['Shuttle', ship('Shuttle')]]);
+    // A missing definition would crash placeIntent without the guard.
+    expect(rollSeededFleets([{ name: 'nope', period: 1 }], new Map(), cat, world(), () => 0.5)).toHaveLength(0);
+    const noGov = new Map([['x', def({ government: '' })]]);
+    expect(rollSeededFleets([{ name: 'x', period: 1 }], noGov, cat, world(), () => 0.5)).toHaveLength(0);
+    const noVariants = new Map([['x', def({ variants: [] })]]);
+    expect(rollSeededFleets([{ name: 'x', period: 1 }], noVariants, cat, world(), () => 0.5)).toHaveLength(0);
+  });
+});
+
+describe('chooseRoam weighting (AI.cpp:2102-2186 — wave 2)', () => {
+  const planetAt = (name: string) => ({
+    name,
+    x: 100,
+    y: 0,
+    radius: 50,
+    inhabited: true,
+    government: 'Republic',
+  });
+
+  it('hovers when there is nowhere to land and nowhere to jump', () => {
+    const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 0 }, world([], []), () => 0.5);
+    expect(choice).toEqual({ kind: 'hover' });
+  });
+
+  it('weighs the direction the ship faces (AI.cpp:2129)', () => {
+    const links: FleetLinkDir[] = [
+      { name: 'East', dx: 1, dy: 0, government: '' },
+      { name: 'North', dx: 0, dy: -1, government: '' },
+    ];
+    const w = world(links, []);
+    // Facing 0 (north): East weighs 11, North 21 — the choice at rand 0.5 is
+    // slot 16 of 32, North. Facing 180 (south): East 11, North 1 — slot 6 of
+    // 12, East.
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 0.5))
+      .toEqual({ kind: 'system', name: 'North' });
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 180, jumps: 1 }, w, () => 0.5))
+      .toEqual({ kind: 'system', name: 'East' });
+    // The choice landing exactly on the first weight's edge: 11 of 32 — the
+    // loop must continue (choice >= 0) to North, not stop at East.
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 11 / 32))
+      .toEqual({ kind: 'system', name: 'North' });
+  });
+
+  it('picks a landing planet by weight, the division capping the index', () => {
+    const planets = [planetAt('West'), planetAt('East')];
+    const w = world([], planets);
+    // jumps 1: planet weight 41, no links — total 82. rand 0.1 gives choice
+    // 8: 8/41 floors to West (a ceiling would say East); rand 0.5 gives
+    // choice 41: 41/41 is East (a multiplication would overshoot to East as
+    // well, but the 8/41 case already pins the division).
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 0.1))
+      .toEqual({ kind: 'planet', planet: planets[0] });
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 20 / 82))
+      .toEqual({ kind: 'planet', planet: planets[0] });
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 0.5))
+      .toEqual({ kind: 'planet', planet: planets[1] });
+  });
+});
+
+// --- wave 3: the guard and weighting fix seeds (every survivor of the
+// wave-2 run triaged: fix seeds here, recorded equivalents in the
+// feedback-log). ---
+
+describe('wave 3 guard and weighting seeds', () => {
+  const catalog = new Map<string, Ship>([
+    ['Hyper', ship('Hyper', { hyperdrive: 1 })],
+    ['Plain', ship('Plain', {})],
+    ['Shuttle', ship('Shuttle', { hyperdrive: 1 })],
+  ]);
+  const noOutfits = new Map<string, Outfit>();
+  const gov = (name: string, attitudes: Record<string, number> = {}, playerReputation = 0): GovernmentInfo => ({
+    name,
+    displayName: name,
+    initialPlayerReputation: playerReputation,
+    defaultAttitude: 0,
+    attitudeToward: new Map(Object.entries(attitudes)),
+    raidFleets: [],
+  });
+  const warring = new Politics(new Map([
+    ['Republic', gov('Republic', { Pirate: -1 })],
+    ['Pirate', gov('Pirate', { Republic: -1 })],
+  ]));
+  const planetAt = (name: string, government: string, inhabited = true) => ({
+    name,
+    x: 100,
+    y: 0,
+    radius: 50,
+    inhabited,
+    government,
+  });
+  const withPolitics = (
+    links: FleetLinkDir[],
+    planets: ReturnType<typeof planetAt>[],
+    systemGovernment: string,
+  ): FleetWorld => ({
+    links,
+    planets,
+    center: { x: 0, y: 0 },
+    minFleetPeriod: 600,
+    politics: warring,
+    governments: null,
+    systemGovernment,
+  });
+  const fleetOf = (government: string, hull = 'Hyper') =>
+    new Map([['x', def({ government, variants: [{ weight: 1, ships: [{ name: hull, count: 1 }] }] })]]);
+
+  it('picks the variant a weight-boundary roll lands on (Fleets.ts:188-192)', () => {
+    // Two variants of weight 1: rand 0.5 gives choice 1 — exactly the first
+    // variant's edge. choice < 0 (strict) moves on: the second variant wins.
+    const two = def({
+      variants: [
+        { weight: 1, ships: [{ name: 'Hyper', count: 1 }] },
+        { weight: 1, ships: [{ name: 'Plain', count: 1 }] },
+      ],
+    });
+    expect(pickVariant(two, () => 0.5)).toEqual([{ name: 'Plain', count: 1 }]);
+    // A zero-weight variant leaves the roll never negative — the fallback
+    // returns the last variant's ships (the defensive tail, Fleets.ts:192).
+    const zero = def({ variants: [{ weight: 0, ships: [{ name: 'Shuttle', count: 1 }] }] });
+    expect(pickVariant(zero, () => 0.5)).toEqual([{ name: 'Shuttle', count: 1 }]);
+  });
+
+  it('a governmentless world never touches politics (Fleets.ts:273-275)', () => {
+    // politics null: the neighbour-enemy guard is false without evaluating
+    // isEnemy (a null politics would throw); the system welcomes the fleet.
+    const links: FleetLinkDir[] = [{ name: 'There', dx: 1, dy: 0, government: 'Republic' }];
+    const w: FleetWorld = {
+      links,
+      planets: [],
+      center: { x: 0, y: 0 },
+      minFleetPeriod: 600,
+      politics: null,
+      governments: null,
+      systemGovernment: '',
+    };
+    const intent = enterIntent({ name: 'x', period: 1 }, fleetOf('Pirate'), catalog, noOutfits, w, () => 0);
+    expect(intent?.mode).toBe('jump');
+    expect(intent?.source).toBe('There');
+  });
+
+  it('the eight-fold weight counts exactly eight (Fleets.ts:276-277)', () => {
+    // linkVector = [EnemyAlly(1), Neutral(8), Nameless(8)] = 17 slots.
+    const links: FleetLinkDir[] = [
+      { name: 'EnemyAlly', dx: 1, dy: 0, government: 'Republic' },
+      { name: 'Neutral', dx: -1, dy: 0, government: 'Merchant' },
+      { name: 'Nameless', dx: 0, dy: 1, government: '' },
+    ];
+    const w = withPolitics(links, [], 'Republic');
+    const d = fleetOf('Pirate');
+    // slot 4 of 17 (rand 0.25) and slot 8 of 17 (rand 0.5): both Neutral.
+    // A nine-fold weighting would put slot 9 (Nameless) at rand 0.5; a
+    // guard-false link treated as an enemy (one copy) would put slot 0
+    // (EnemyAlly) at rand 0.08. At rand 0.055 the real 17-slot vector
+    // still gives slot 0 (EnemyAlly) where a 19-slot one gives slot 1.
+    expect(enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, w, () => 0.25)?.source).toBe('Neutral');
+    expect(enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, w, () => 0.08)?.source).toBe('Neutral');
+    expect(enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, w, () => 0.5)?.source).toBe('Neutral');
+    expect(enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, w, () => 0.055)?.source).toBe('EnemyAlly');
+  });
+
+  it('a world with no entry options spawns nothing (Fleets.ts:285, :312)', () => {
+    // Surveillance (never takes off) + no links + no planets: zero options.
+    const d = new Map([['x', def({ personality: ['surveillance'] })]]);
+    expect(enterIntent({ name: 'x', period: 1 }, d, catalog, noOutfits, world([], []), () => 0)).toBeNull();
+  });
+
+  it('the jump fallback filters enemy, uninhabited and governmentless planets (Fleets.ts:316-317)', () => {
+    // Planet order matters: the first planet is the one a broken filter
+    // would pick. Hub is the system government (enemy of the fleet's),
+    // Rock is uninhabited, Home is neutral — only Home survives.
+    const links: FleetLinkDir[] = [{ name: 'EnemyAlly', dx: 1, dy: 0, government: 'Republic' }];
+    const planets = [
+      planetAt('Hub', 'Republic'),
+      planetAt('Rock', '', false),
+      planetAt('Home', 'Merchant'),
+    ];
+    const w = withPolitics(links, planets, 'Republic');
+    const plain = new Map([['x', def({ government: 'Pirate', variants: [{ weight: 1, ships: [{ name: 'Plain', count: 1 }] }] })]]);
+    const intent = enterIntent({ name: 'x', period: 1 }, plain, catalog, noOutfits, w, () => 0);
+    expect(intent?.mode).toBe('takeoff');
+    expect(intent?.planet?.name).toBe('Home');
+  });
+
+  it('the jump fallback with no friendly planet spawns nothing (Fleets.ts:319)', () => {
+    const links: FleetLinkDir[] = [{ name: 'EnemyAlly', dx: 1, dy: 0, government: 'Republic' }];
+    const w = withPolitics(links, [planetAt('Hub', 'Republic')], 'Republic');
+    const plain = new Map([['x', def({ government: 'Pirate', variants: [{ weight: 1, ships: [{ name: 'Plain', count: 1 }] }] })]]);
+    expect(enterIntent({ name: 'x', period: 1 }, plain, catalog, noOutfits, w, () => 0)).toBeNull();
+  });
+
+  it('the fallback index is floor(rand * count), never scaled (Fleets.ts:324)', () => {
+    // Three enemy-neighbour links (one copy each) + two neutral planets:
+    // options 5, rand 0.5 rolls the jump (slot 2 of 3); the fallback then
+    // picks slot 1 of 2 — the second planet. A *count or /count mutation
+    // lands outside the array.
+    const links: FleetLinkDir[] = [
+      { name: 'A', dx: 1, dy: 0, government: 'Republic' },
+      { name: 'B', dx: -1, dy: 0, government: 'Republic' },
+      { name: 'C', dx: 0, dy: 1, government: 'Republic' },
+    ];
+    const w = withPolitics(links, [planetAt('Home', 'Merchant'), planetAt('Safe', 'Merchant')], 'Republic');
+    const plain = new Map([['x', def({ variants: [{ weight: 1, ships: [{ name: 'Plain', count: 1 }] }] })]]);
+    const intent = enterIntent({ name: 'x', period: 1 }, plain, catalog, noOutfits, w, () => 0.5);
+    expect(intent?.mode).toBe('takeoff');
+    expect(intent?.planet?.name).toBe('Safe');
+  });
+
+  it('placeIntent refuses unusable definitions (Fleets.ts:342-344)', () => {
+    expect(placeIntent(def({ variants: [] }), catalog, world(), () => 0.5)).toBeNull();
+    const ghost = def({ variants: [{ weight: 1, ships: [{ name: 'Ghost', count: 1 }] }] });
+    expect(placeIntent(ghost, catalog, world(), () => 0.5)).toBeNull();
+  });
+
+  it('placeIntent picks among the inhabited planets, index floor(rand * count) (Fleets.ts:345-347)', () => {
+    const planets = [planetAt('West', 'Republic'), planetAt('East', 'Republic')];
+    const intent = placeIntent(def(), catalog, world([], planets), () => 0.5);
+    expect(intent?.mode).toBe('place');
+    expect(intent?.planet?.name).toBe('East');
+  });
+
+  it('the seeded roll fires at exactly 60/period, not above (Fleets.ts:368)', () => {
+    // period 120, rand 0.5: floor(60) — the reference fires on < 60, so a
+    // 60 does not fire.
+    const defs = new Map([['x', def()]]);
+    const cat = new Map([['Shuttle', ship('Shuttle')]]);
+    expect(rollSeededFleets([{ name: 'x', period: 120 }], defs, cat, world(), () => 0.5)).toHaveLength(0);
+    // A variant with an empty hull list places nothing either (the
+    // placeIntent guard, not the seeded-roll guard).
+    const empty = new Map([['x', def({ variants: [{ weight: 1, ships: [] }] })]]);
+    expect(rollSeededFleets([{ name: 'x', period: 1 }], empty, cat, world(), () => 0.5)).toHaveLength(0);
+  });
+
+  it('raidFleetsFor tolerates a missing government table (Fleets.ts:384)', () => {
+    expect(raidFleetsFor([], null, 'Republic')).toEqual([]);
+  });
+
+  it('raidAttraction refuses an unknown fleet and a non-enemy government (Fleets.ts:403-404)', () => {
+    const pirateHatesPlayer = new Politics(new Map([['Pirate', gov('Pirate', {}, -10)]]));
+    const defs = new Map([['x', def({ government: 'Pirate' })]]);
+    const raid = { name: 'missing', minAttraction: 0, maxAttraction: 0 };
+    expect(raidAttraction(pirateHatesPlayer, raid, defs, 10)).toBe(0);
+    const friendly = new Politics(new Map([['Merchant', gov('Merchant')]]));
+    expect(raidAttraction(friendly, { name: 'x', minAttraction: 0, maxAttraction: 0 }, defs, 10)).toBe(0);
+  });
+
+  it('raidAttraction: attraction equal to the maximum is not blocked (Fleets.ts:405)', () => {
+    // The reference blocks above a positive maximum (PlayerInfo.cpp:1569-
+    // 1572) — equal is not above.
+    const pirateHatesPlayer = new Politics(new Map([['Pirate', gov('Pirate', {}, -10)]]));
+    const defs = new Map([['x', def({ government: 'Pirate' })]]);
+    expect(raidAttraction(pirateHatesPlayer, { name: 'x', minAttraction: 0, maxAttraction: 5 }, defs, 5))
+      .toBe(0.005 * 5);
+  });
+
+  it('the strength cap ignores a governmentless ship (Fleets.ts:436)', () => {
+    const cap = fleetStrengthCap(
+      [{ government: '', cost: 10, disabled: false }],
+      new Map([['', 5]]),
+      warring,
+    );
+    expect(cap?.enemy.size).toBe(0);
+    expect(cap?.ally.size).toBe(0);
+  });
+
+  it('an ally is counted once however many enemies it holds (Fleets.ts:458-463)', () => {
+    // Republic's enemies: Pirate and X. Both hold Z as an enemy — Z counts
+    // once in Republic's ally sum (AI.cpp:5219-5224).
+    const four = new Politics(new Map([
+      ['Republic', gov('Republic', { Pirate: -1, X: -1 })],
+      ['Pirate', gov('Pirate', { Republic: -1, Z: -1 })],
+      ['X', gov('X', { Republic: -1, Z: -1 })],
+      ['Z', gov('Z', { Pirate: -1, X: -1 })],
+    ]));
+    const ships = [
+      { government: 'Republic', cost: 100, disabled: false },
+      { government: 'Pirate', cost: 50, disabled: false },
+      { government: 'X', cost: 30, disabled: false },
+      { government: 'Z', cost: 10, disabled: false },
+    ];
+    const cap = fleetStrengthCap(ships, null, four)!;
+    expect([...cap.enemy].sort()).toEqual([['Pirate', 110], ['Republic', 80], ['X', 110], ['Z', 80]].sort());
+    expect([...cap.ally].sort()).toEqual([['Pirate', 80], ['Republic', 110], ['X', 80], ['Z', 110]].sort());
+  });
+
+  it('the arrival roll with a cap tolerates an event whose fleet is unknown (Fleets.ts:496)', () => {
+    const cap = {
+      enemy: new Map([['Republic', 10]]),
+      ally: new Map([['Republic', 0]]),
+    };
+    expect(rollArrivalFleets([{ name: 'missing', period: 1 }], new Map(), catalog, noOutfits, world(), () => 0, cap))
+      .toHaveLength(0);
+  });
+
+  it('the arrival cap blocks strictly above twice the enemy strength (Fleets.ts:498)', () => {
+    // Allies exactly twice the enemy strength do NOT block (the reference
+    // reads "far outnumber", Engine.cpp:2062-2068).
+    const cap = {
+      enemy: new Map([['Republic', 10]]),
+      ally: new Map([['Republic', 20]]),
+    };
+    const intents = rollArrivalFleets([{ name: 'x', period: 1 }], fleetOf('Republic'), catalog, noOutfits, world(), () => 0, cap);
+    expect(intents).toHaveLength(1);
+  });
+
+  it('the roam planet weight divides by the jump budget (Fleets.ts:515)', () => {
+    // jumps 3: planet weight 1 + 40/3. One link (weight 11) + two landing
+    // planets: total 11 + 28.67; rand 0.6 rolls choice 23 — past the link,
+    // 12 into the planets: 12/14.33 floors to the first planet. A 40*jumps
+    // or a constant weight lands elsewhere.
+    const links: FleetLinkDir[] = [{ name: 'East', dx: 1, dy: 0, government: '' }];
+    const w = world(links, [planetAt('West', 'Republic'), planetAt('EastLanding', 'Republic')]);
+    const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 3 }, w, () => 0.6);
+    expect(choice).toEqual({ kind: 'planet', planet: { name: 'West', x: 100, y: 0, radius: 50, inhabited: true, government: 'Republic' } });
+  });
+
+  it('the weighted loop stops when the choice goes negative, not at the index bound (Fleets.ts:542-543)', () => {
+    // Three links weighing 21, 11, 5 (total 37): choice 25 stops inside the
+    // second weight (25-21=4, then 4-11<0) — the second link. An additive
+    // accumulation would run to the index bound and pick the third.
+    const links: FleetLinkDir[] = [
+      { name: 'A', dx: 0, dy: -1, government: '' },
+      { name: 'B', dx: 1, dy: 0, government: '' },
+      { name: 'C', dx: 0, dy: 0.6, government: '' },
+    ];
+    const w = world(links, []);
+    expect(chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 25 / 37))
+      .toEqual({ kind: 'system', name: 'B' });
+  });
+
+  it('the planet branch subtracts the system total before indexing (Fleets.ts:547)', () => {
+    // One link (weight 11) + two landing planets (weight 41 each): total
+    // 93; rand 0.5 rolls choice 46 — past the link, 35 into the planets:
+    // 35/41 floors to the first. An additive or multiplicative remainder
+    // lands on the second.
+    const links: FleetLinkDir[] = [{ name: 'East', dx: 1, dy: 0, government: '' }];
+    const w = world(links, [planetAt('West', 'Republic'), planetAt('EastLanding', 'Republic')]);
+    const choice = chooseRoam({ x: 0, y: 0, facingDeg: 0, jumps: 1 }, w, () => 0.5);
+    expect(choice).toEqual({ kind: 'planet', planet: { name: 'West', x: 100, y: 0, radius: 50, inhabited: true, government: 'Republic' } });
+  });
+});
+
+describe('wave 3b: resolveNpcFleetHulls without a sink', () => {
+  it('unknown fleets and invalid models skip silently when onWarn is absent', () => {
+    // The OptionalChaining guards (Fleets.ts:233, :241): a conversion
+    // without a sink must not throw on either warning path.
+    expect(() => resolveNpcFleetHulls(
+      [
+        { name: 'unknown', count: 1, custom: null },
+        { name: 'x', count: 2, custom: null },
+      ],
+      new Map([['x', def({ variants: [{ weight: 1, ships: [{ name: 'Ghost', count: 1 }] }] })]]),
+      () => false,
+      () => 0.5,
+    )).not.toThrow();
   });
 });

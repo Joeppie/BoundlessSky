@@ -161,3 +161,241 @@ describe('parseSystem (jump neighbors — warp destinations)', () => {
     expect(loadSystem('Holeb').planets.filter(p => p.name).length).toBe(0);
   });
 });
+
+describe('parseSystem (system-level keys — skip chain, departure, belt, pos, attributes)', () => {
+  const parseOne = (line: string, onWarn?: (m: string) => void) => {
+    const root = parseData(`system "Test"\n\t${line}\n`);
+    return parseSystem(root.children[0]!, onWarn ? { onWarn } : {});
+  };
+
+  it('skips the system-level facts the flight view does not show, silently', () => {
+    // The skip chain (System.ts): hazard, haze, ramscop, jump range, shrouded,
+    // hidden, starfield, arrival, music, speed — "system-level facts the
+    // flight view does not show — skipped deliberately". The reference reads
+    // most of them (System.cpp: hazard :313, haze :417, jump range :415,
+    // shrouded :212, hidden :210, arrival :423, music :408); ramscop,
+    // starfield and speed carry no lines in the shipped data (defensive
+    // entries). A broken chain operand would drop its key to the
+    // unrecognized-key warning, so asserting silence on every key pins every
+    // operand and string literal in the chain.
+    const keys: [string, string][] = [
+      ['hazard', 'pirates'],
+      ['haze', '_menu/haze-67'],
+      ['ramscop', '1'],
+      ['"jump range"', '3'],
+      ['shrouded', '1'],
+      ['hidden', '1'],
+      // The 'starfield' entry matches no shipped line: the data writes the
+      // quoted two-word key "starfield density" (23 systems), which does not
+      // match this one-word literal and falls to the unrecognized-key
+      // warning — recorded as drift in docs/feedback-log.md, pending the
+      // owner's decision. The test pins the chain as written.
+      ['starfield', 'density .2'],
+      ['arrival', '1313.28'],
+      ['music', 'domestic'],
+      ['speed', '120'],
+    ];
+    for (const [key, value] of keys) {
+      const warnings: string[] = [];
+      parseOne(`${key} ${value}`, (m) => warnings.push(m));
+      expect(warnings, `the "${key}" key must skip silently`).toHaveLength(0);
+    }
+  });
+
+  it('reads the departure distances and the per-type child overrides (System.cpp:442-460)', () => {
+    // `departure <n>` sets jump to the value and hyper to its absolute; the
+    // `link <v>` child overrides hyper, the `jump <v>` child overrides jump
+    // (absolute). A child with no value is skipped (the port skips it
+    // silently — the reference traces it; unreachable in shipped data).
+    const withChildren = parseData('system "Test"\n\tdeparture 1000\n\t\tlink 1200\n\t\tjump 900\n');
+    const parsed = parseSystem(withChildren.children[0]!);
+    expect(parsed.jumpDepartureDistance).toBe(900);
+    expect(parsed.hyperDepartureDistance).toBe(1200);
+
+    const bare = parseSystem(parseData('system "Test"\n\tdeparture 1000\n').children[0]!);
+    expect(bare.jumpDepartureDistance).toBe(1000);
+    expect(bare.hyperDepartureDistance).toBe(1000);
+
+    // Negative parent: hyper takes the absolute; the valueless `link` child
+    // leaves it; the `jump` child takes its own absolute; the non-numeric
+    // `jump` child is skipped (the port's isFinite discipline — the
+    // reference's Value() would read 0; unreachable in shipped data).
+    const negatives = parseData('system "Test"\n\tdeparture -1000\n\t\tlink\n\t\tjump -900\n\t\tjump abc\n');
+    const neg = parseSystem(negatives.children[0]!);
+    expect(neg.jumpDepartureDistance).toBe(900);
+    expect(neg.hyperDepartureDistance).toBe(1000);
+  });
+
+  it('takes a non-finite departure value as unset', () => {
+    const parsed = parseSystem(parseData('system "Test"\n\tdeparture abc\n').children[0]!);
+    expect(parsed.jumpDepartureDistance).toBe(0);
+    expect(parsed.hyperDepartureDistance).toBe(0);
+  });
+
+  it('takes the belt only from a positive finite radius (System.cpp:330)', () => {
+    // The default is 1500 (the reference's default); the port's guard is
+    // isFinite && > 0 — shipped belts are positive (Rutilicus 1771 above),
+    // and the guard's edges exclude zero, negatives and non-finite values.
+    expect(parseOne('belt 0').belt).toBe(1500);
+    expect(parseOne('belt -5').belt).toBe(1500);
+    expect(parseOne('belt abc').belt).toBe(1500);
+    expect(parseOne('belt Infinity').belt).toBe(1500);
+    expect(parseOne('belt 1771').belt).toBe(1771);
+  });
+
+  it('reads pos only from a finite pair (System.cpp:401-405)', () => {
+    expect(parseOne('pos 100 200').pos).toEqual({ x: 100, y: 200 });
+    // A non-finite pair leaves the default {0, 0} — the port's discipline
+    // (the reference's Value() would read 0 into the position; unreachable
+    // in shipped data — every pos line is numeric).
+    expect(parseOne('pos abc 200').pos).toEqual({ x: 0, y: 0 });
+    // Too few tokens: the branch does not match, and the key falls to the
+    // unrecognized-key warning (the reference traces the same shape,
+    // System.cpp:464).
+    const warnings: string[] = [];
+    parseOne('pos 100', (m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('unrecognized key'))).toBe(true);
+  });
+
+  it('collects the attributes tokens, quotes stripped (System.cpp:240-246)', () => {
+    expect(parseOne('attributes "dense fog" "stable"').attributes).toEqual(['dense fog', 'stable']);
+  });
+});
+
+describe('parseSystem (guard and warning paths — wave 2)', () => {
+  const parseOne = (body: string, onWarn?: (m: string) => void) => {
+    const root = parseData(`system "Test"\n${body}\n`);
+    return parseSystem(root.children[0]!, onWarn ? { onWarn } : {});
+  };
+
+  it('throws on a node that is not a system, citing the line (System.ts:171-172)', () => {
+    const root = parseData('planet "Rock"\n');
+    expect(() => parseSystem(root.children[0]!)).toThrow(/not a system \(line 1\)/);
+  });
+
+  it('defaults the bare fields (System.ts:175-176)', () => {
+    const s = parseOne('');
+    expect(s.name).toBe('Test');
+    expect(s.government).toBe('');
+    expect(s.sprite).toBe('');
+  });
+
+  it('pushes each link once, skipping a nameless one (System.ts:198-200)', () => {
+    const s = parseOne('\tlink There\n\tlink There\n\tlink\n');
+    expect(s.links).toEqual(['There']);
+  });
+
+  it('warns on a fleet line with no name or no valid period (System.ts:201-211)', () => {
+    // The reference reads the fleet name through GameData::Fleets().Get
+    // (System.cpp:297-310); an empty name or period is the port's warned
+    // skip, the same shape as its no-key trace (System.cpp:120).
+    const warnings: string[] = [];
+    const s = parseOne(
+      '\tfleet\n\tfleet "X"\n\tfleet "X" abc\n\tfleet "X" 0\n\tfleet "X" 600.6\n',
+      (m) => warnings.push(m),
+    );
+    // Four warned lines: no name, no period, non-numeric period, zero period.
+    expect(warnings).toHaveLength(4);
+    expect(warnings[0]).toContain('fleet line with no name');
+    expect(warnings[1]).toContain('has no valid period');
+    expect(warnings[2]).toContain('has no valid period');
+    expect(warnings[3]).toContain('has no valid period');
+    // The valid line lands rounded: 600.6 -> 601.
+    expect(s.fleetEvents).toEqual([{ name: 'X', period: 601 }]);
+  });
+
+  it('warns and skips an asteroid line with no name (System.ts:265-274)', () => {
+    // The reference's asteroid line carries the name first
+    // (`asteroids "small rock" 1 1.9188`, System.cpp:280-295); a bare key
+    // is the malformed shape the port warns about.
+    const warnings: string[] = [];
+    const s = parseOne('\tasteroids\n', (m) => warnings.push(m));
+    expect(warnings.some(w => w.includes('asteroid line with no name'))).toBe(true);
+    expect(s.asteroids).toHaveLength(0);
+  });
+
+  it('skips an object with no sprite (System.ts:308)', () => {
+    const s = parseOne('\tobject "Rock"\n\t\tdistance 100\n');
+    expect(s.planets).toHaveLength(0);
+  });
+
+  it('warns and skips an object with a negative distance (System.ts:316-318)', () => {
+    const warnings: string[] = [];
+    const s = parseOne('\tobject\n\t\tsprite planet/rock\n\t\tdistance -5\n', (m) => warnings.push(m));
+    expect(warnings).toHaveLength(1);
+    // The nameless object: the warning names the sprite (objectName ?? sprite).
+    expect(warnings[0]).toContain('planet/rock');
+    expect(warnings[0]).toContain('negative distance');
+    expect(s.planets).toHaveLength(0);
+  });
+});
+
+describe('parseSystem (wave 3: counts, minables, moons, no-sink warnings)', () => {
+  const parseOne = (body: string, onWarn?: (m: string) => void, options?: { resolveMinable?: (n: string) => string | null }) => {
+    const root = parseData(`system "Test"\n${body}\n`);
+    return parseSystem(root.children[0]!, { onWarn, ...options });
+  };
+
+  it('takes an asteroid count of 0 or a non-numeric count as 0 (System.ts:269)', () => {
+    // `asteroids "rock" 0 1.9` and `asteroids "rock" abc 1.9` both read a
+    // count of 0 — the reference's Value() reads a non-numeric token as 0
+    // (DataNode.cpp:121-131), and Math.max(0, ...) floors the negatives.
+    const zero = parseOne('\tasteroids "rock" 0 1.9\n');
+    expect(zero.asteroids[0]!.count).toBe(0);
+    const bad = parseOne('\tasteroids "rock" abc 1.9\n');
+    expect(bad.asteroids[0]!.count).toBe(0);
+    const negative = parseOne('\tasteroids "rock" -3 1.9\n');
+    expect(negative.asteroids[0]!.count).toBe(0);
+  });
+
+  it('resolves a known minable and warns on an unknown one (System.ts:275-281)', () => {
+    const known = parseOne('\tminables copper 7 2.11726\n', undefined, {
+      resolveMinable: (n) => (n === 'copper' ? 'minable/copper' : null),
+    });
+    expect(known.asteroids).toEqual([
+      { sprite: 'minable/copper', count: 7, energy: 2.11726, name: 'copper', minable: true },
+    ]);
+    const warnings: string[] = [];
+    const unknown = parseOne('\tminables titanium 3 1\n', (m) => warnings.push(m), {
+      resolveMinable: (n) => (n === 'copper' ? 'minable/copper' : null),
+    });
+    expect(unknown.asteroids).toHaveLength(0);
+    expect(warnings.some(w => w.includes('unknown minable "titanium"'))).toBe(true);
+  });
+
+  it('reads the moon distance, offset and period, skipping a spriteless moon (System.ts:296-306)', () => {
+    const s = parseOne(
+      '\tobject "X"\n\t\tsprite planet/x\n\t\tdistance 100\n'
+      + '\t\tobject "Moon"\n\t\t\tsprite planet/moon\n\t\t\tdistance 10\n\t\t\toffset 0.2\n\t\t\tperiod 1.5\n'
+      + '\t\tobject "NoSprite"\n\t\t\tdistance 5\n',
+    );
+    expect(s.planets).toHaveLength(1);
+    expect(s.planets[0]!.moons).toEqual([
+      { sprite: 'planet/moon', distance: 10, offset: 0.2, period: 1.5 },
+    ]);
+  });
+
+  it('warns without a sink: every warning path is silent, never throwing', () => {
+    // The port's discipline: onWarn is optional — a parse without a sink
+    // must not throw on any warning path (the OptionalChaining guards).
+    const body =
+      '\tfleet\n\tfleet "X" abc\n\tasteroids\n'
+      + '\tobject\n\t\tsprite planet/rock\n\t\tdistance -5\n'
+      + '\tnonsense 1\n';
+    expect(() => parseOne(body)).not.toThrow();
+  });
+});
+
+describe('parseSystem (wave 3b: the departure child guards)', () => {
+  it('an unknown departure child type changes nothing (System.ts:259-260)', () => {
+    // `link` sets the hyper distance, `jump` the jump distance (absolute);
+    // any other child type is skipped — the reference's grand-child loop
+    // traces unsupported limitations (System.cpp:452-457).
+    const s = (() => {
+      const root = parseData('system "Test"\n\tdeparture 1000\n\t\tnonsense 500\n');
+      return parseSystem(root.children[0]!);
+    })();
+    expect(s.jumpDepartureDistance).toBe(1000);
+    expect(s.hyperDepartureDistance).toBe(1000);
+  });
+});
