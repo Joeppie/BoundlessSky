@@ -298,6 +298,25 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
     expect(systemHabitableDistance(empty, starHabitable)).toBe(0);
   });
 
+  it('skips a valueless, non-numeric or unknown-child arrival / habitable line (SPEC-0005)', () => {
+    // A valueless `arrival` (the reference's hasValue guard) leaves the extras
+    // unset — the habitable-based gamerule distance applies.
+    const valueless = parseSystem(parseData('system "Test"\n\tarrival\n').children[0]!);
+    expect(valueless.extraHyperArrivalDistance).toBeNull();
+    expect(valueless.extraJumpArrivalDistance).toBeNull();
+    // A non-numeric arrival value is skipped (the port's isFinite discipline —
+    // the reference's Value() would read 0; unreachable in shipped data).
+    const nonNumeric = parseSystem(parseData('system "Test"\n\tarrival abc\n').children[0]!);
+    expect(nonNumeric.extraHyperArrivalDistance).toBeNull();
+    // An unknown arrival child is ignored; the plain value stands.
+    const unknownChild = parseSystem(parseData('system "Test"\n\tarrival 800\n\t\tfoo 5\n').children[0]!);
+    expect(unknownChild.extraHyperArrivalDistance).toBe(800);
+    expect(unknownChild.extraJumpArrivalDistance).toBe(800);
+    // A non-numeric habitable value is skipped.
+    const habitable = parseSystem(parseData('system "Test"\n\thabitable abc\n').children[0]!);
+    expect(habitable.explicitHabitable).toBeNull();
+  });
+
   it('takes the belt only from a positive finite radius (System.cpp:330)', () => {
     // The default is 1500 (the reference's default); the port's guard is
     // isFinite && > 0 — shipped belts are positive (Rutilicus 1771 above),

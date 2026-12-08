@@ -595,6 +595,31 @@ describe('hyperspace (the reference DoHyperspaceLogic constants)', () => {
     expect(zero.x).toBeCloseTo(100, 6);
     expect(zero.y).toBeCloseTo(200 + HYPERSPACE_EXIT_DISTANCE, 6);
   });
+
+  it('honours the arrival gamerules over the shipped defaults (SPEC-0005, REQ-0005.3)', () => {
+    // Habitual-based off: no clamp — the extra stays 0 (the planet-target path).
+    const off = { habitableBased: false, habitableMin: 500, habitableMax: 5000, systemArrivalMin: null };
+    expect(extraHyperArrivalDistance(testSystem(), 625, off)).toBe(0);
+    // A system-arrival-min gamerule raises the floor above the clamp.
+    const floor = { habitableBased: true, habitableMin: 500, habitableMax: 5000, systemArrivalMin: 1000 };
+    expect(extraHyperArrivalDistance(testSystem(), 625, floor)).toBe(1000);
+    // …but an explicit arrival distance above the floor still wins.
+    expect(extraHyperArrivalDistance(testSystem(['arrival 2000']), 625, floor)).toBe(2000);
+    // With the gamerule unset, an explicit arrival distance is returned as-is
+    // — even a negative one (the reference reads the raw value; a negative
+    // extra would exit closer than the base). This also pins that the unset
+    // gamerule does not clamp the distance up to 0.
+    expect(extraHyperArrivalDistance(testSystem(['arrival -500']), 625)).toBe(-500);
+  });
+
+  it('places the exit opposite a non-axis facing (SPEC-0005)', () => {
+    // Facing 90° = right (1, 0): the exit sits `distance` to the left of the
+    // target, at the same y. (Facing 0° has facing.x = 0, which would hide an
+    // x-axis arithmetic fault.) The argument is angle steps, so 90° converts.
+    const pos = hyperspaceExitPosition(100, 200, degreesToSteps(90), 5000);
+    expect(pos.x).toBeCloseTo(100 - 5000, 6);
+    expect(pos.y).toBeCloseTo(200, 6);
+  });
 });
 
 describe('reverseKeyCommand (the held reverse key — AI::Stop orientation + the backup latch)', () => {
