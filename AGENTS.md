@@ -62,9 +62,12 @@ Before any behavior change:
   the commit cites the requirement (`Spec:` trailer);
 - run `npm run conformance` before review, `npm run conformance:full`
   before merging to main; mutation score per the stack's gates/mutation.md;
-- every change is a reviewed branch (`change/<slug>`), one active
-  change branch at a time; there is no direct-to-main path for any
-  author;
+- every change is a reviewed branch (`change/<slug>`), pushed to
+  origin when it is created and opened as a draft PR while the work is
+  in flight; one active change branch at a time; merges run through
+  the GitHub PR (merge commit, branch history preserved) — there is no
+  direct-to-main path for any author, enforced by main's protection
+  since 2026-12-07;
 - the reviewer is a separate session that did not write the diff; a
   degraded review is recorded as such;
 - critical paths (the stack's critical-path.md) route to lane C: no
