@@ -117,7 +117,10 @@ orbital positions, animated asteroids.
   and the departure sound (`sounds/hyperdrive.wav`) plays the moment the ship
   begins entering hyperspace (`Engine.cpp:1801-1820`; the flagship plays no
   arrival sound). The reference's one-shot white arrival flash is behind a
-  preference that defaults off, so it is not modeled.
+  preference that defaults off, so it is not modeled. The flagship's own
+  sprite distortion during the phases (the skew/stretch along the heading,
+  fade and glow — SPEC-0010) is beyond the reference: a deliberate
+  deviation the owner asked for (issue #5, DESIGN.md §10).
 - **The in-game date advances** +1 day on game start and on every system
   entry (the reference's `Engine::Place`/`EnterSystem` → `AdvanceDate`). The
   reference also runs daily events and the daily economy on each advance —

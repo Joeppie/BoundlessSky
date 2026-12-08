@@ -36,6 +36,11 @@ import {
   selectMiniMapPointers,
   shipRadarType,
   spritePlaceholderRadius,
+  WARP_FADE,
+  WARP_SKEW_DEG,
+  WARP_SQUEEZE_ACROSS,
+  WARP_STRETCH_ALONG,
+  warpStretch,
   type MiniMapPointerSlot,
   type SpritePlaceholderKind,
 } from './FlightScreen';
@@ -450,5 +455,52 @@ describe('the sprite load-time placeholders (issue #6 / SPEC-0009)', () => {
     const glow = spritePlaceholderRadius('ship');
     expect(glow).toBeGreaterThanOrEqual(35 / 2);
     expect(glow).toBeLessThanOrEqual(Math.hypot(25 / 2, 35 / 2));
+  });
+});
+
+// The flagship's warp distortion (issue #5 — the DESIGN.md §10 deviation
+// SPEC-0010): the sprite stretches along the direction of travel during the
+// hyperspace phases. The drawing itself (the transform on the ship group)
+// needs the owner's eyes — this pins the math the transform reads.
+describe('the flagship\'s warp distortion (issue #5, SPEC-0010)', () => {
+  it('is identity at zero percentage and the peak constants at one', () => {
+    const zero = warpStretch(0);
+    expect(zero.along).toBe(1);
+    expect(zero.across).toBe(1);
+    expect(zero.skewDeg).toBe(0);
+    expect(zero.opacity).toBe(1);
+    const peak = warpStretch(1);
+    expect(peak.along).toBe(1 + WARP_STRETCH_ALONG);
+    expect(peak.across).toBe(1 - WARP_SQUEEZE_ACROSS);
+    expect(peak.skewDeg).toBe(WARP_SKEW_DEG);
+    expect(peak.opacity).toBe(1 - WARP_FADE);
+  });
+
+  it('clamps percentages outside 0..1 to the edges', () => {
+    expect(warpStretch(-1)).toEqual(warpStretch(0));
+    expect(warpStretch(2)).toEqual(warpStretch(1));
+  });
+
+  it('ramps monotonically: the hull stretches along travel and fades as the percentage climbs', () => {
+    let prev = warpStretch(0);
+    for (let i = 1; i <= 10; i += 1) {
+      const cur = warpStretch(i / 10);
+      expect(cur.along).toBeGreaterThan(prev.along);
+      expect(cur.across).toBeLessThan(prev.across);
+      expect(cur.skewDeg).toBeGreaterThan(prev.skewDeg);
+      expect(cur.opacity).toBeLessThan(prev.opacity);
+      prev = cur;
+    }
+  });
+
+  it('ships the issue\'s conservative defaults', () => {
+    // The magnitudes this change ships — issue #5's own proposal ("stretch
+    // along the direction of travel... slight skew/fade + glow"). Tuning
+    // them is the owner's open question on the issue; a tuned value updates
+    // this test.
+    expect(WARP_STRETCH_ALONG).toBe(0.6);
+    expect(WARP_SQUEEZE_ACROSS).toBe(0.18);
+    expect(WARP_SKEW_DEG).toBe(5);
+    expect(WARP_FADE).toBe(0.22);
   });
 });
