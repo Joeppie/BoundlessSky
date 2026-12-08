@@ -195,26 +195,44 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Menkent system.', { timeout: 15_000 });
 
   // The system switch at the end of the 100 entry frames: the flight view
-  // rebuilds for Menkent. The loop also watches the flagship group's
-  // transform: while the ship is in hyperspace the warp distortion
-  // (issue #5, SPEC-0010) puts shear and scale terms on it — the entry
-  // window is the 100 entry frames, well inside the 250 ms poll interval.
+  // rebuilds for Menkent. The loop also watches the flagship group: while
+  // the ship is in hyperspace the warp distortion (issue #5, SPEC-0010)
+  // puts shear and scale terms on its transform, an opacity below 1 on the
+  // group and the warp glow class — the entry window is the 100 entry
+  // frames, well inside the 250 ms poll interval.
   let sawWarpDistortion = false;
+  let sawWarpScale = false;
+  let sawWarpFade = false;
+  let sawWarpGlow = false;
   await expect(async () => {
     const kicker = await page.locator('.flight-kicker').allTextContents();
-    const transform = await page.locator('.flight-ship').getAttribute('transform');
+    const ship = page.locator('.flight-ship');
+    const transform = await ship.getAttribute('transform');
     if (transform?.includes('skewX(')) sawWarpDistortion = true;
+    // The distortion is shear AND scale: the two-argument scale is the warp
+    // stretch (the landing's one-argument scale never runs in a jump).
+    if (/scale\([\d.]+, [\d.]+\)/.test(transform ?? '')) sawWarpScale = true;
+    const opacity = await ship.getAttribute('opacity');
+    if (opacity !== null && parseFloat(opacity) < 1) sawWarpFade = true;
+    if (await ship.evaluate((el) => el.classList.contains('flight-ship--warp'))) sawWarpGlow = true;
     if (kicker[0] !== 'Menkent — flight') throw new Error('not Menkent yet');
   }).toPass({ timeout: 60_000, intervals: [250] });
   expect(sawWarpDistortion, 'the warp distortion ran during the jump').toBe(true);
+  expect(sawWarpScale, 'the warp stretch scaled the hull').toBe(true);
+  expect(sawWarpFade, 'the flagship faded while the distortion ran').toBe(true);
+  expect(sawWarpGlow, 'the glow class rode the distortion').toBe(true);
 
   // The arrival: the ship exits hyperspace at the exit velocity — coasting.
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
 
   // The exit deceleration relaxes the distortion; once the phase ends the
-  // transform is back to translate + rotate, without the warp terms.
+  // transform is back to translate + rotate, without the warp terms, and
+  // the fade and the glow class are off.
   await expect(async () => {
-    const transform = await page.locator('.flight-ship').getAttribute('transform');
+    const ship = page.locator('.flight-ship');
+    const transform = await ship.getAttribute('transform');
     if (transform?.includes('skewX(')) throw new Error('the warp distortion is still running');
+    if ((await ship.getAttribute('opacity')) !== null) throw new Error('the fade is still on');
+    if (await ship.evaluate((el) => el.classList.contains('flight-ship--warp'))) throw new Error('the glow class is still on');
   }).toPass({ timeout: 20_000, intervals: [250] });
 });

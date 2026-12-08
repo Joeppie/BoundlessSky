@@ -69,14 +69,15 @@ question stays open with the owner).
   THEN it is identity at 0 and the peak constants at 1, clamped outside
   [0, 1], and each magnitude moves monotonically with the percentage.
 - Scenario: the jump draws the distortion and releases it (REQ-0010.1,
-  REQ-0010.3; test e2e/flight.spec.ts "star map: plot a course on the
-  map, then the jump autopilot flies it")
+  REQ-0010.2, REQ-0010.3; test e2e/flight.spec.ts "star map: plot a
+  course on the map, then the jump autopilot flies it")
   GIVEN the jump autopilot engages and the ship enters hyperspace
   WHEN a hyperspace frame draws
-  THEN the flagship group's transform carries the warp shear and scale
-  terms; WHEN the arrival view's exit deceleration completes
-  THEN the transform is back to translate + rotate, without the warp
-  terms.
+  THEN the flagship group carries the warp shear and scale terms on its
+  transform, an opacity below 1 and the glow class; WHEN the arrival
+  view's exit deceleration completes THEN the transform is back to
+  translate + rotate, without the warp terms, the opacity is off and the
+  glow class is gone.
 
 ## Tasks
 
@@ -85,8 +86,9 @@ question stays open with the owner).
   `refreshShipTransform`, change-detected (REQ-0010.1 – REQ-0010.4)
 - [x] The glow's CSS (REQ-0010.2)
 - [x] Unit tests for the distortion math (REQ-0010.1, REQ-0010.2)
-- [x] e2e: the jump test asserts the distortion during the jump and its
-  release after the exit (REQ-0010.1, REQ-0010.3)
+- [x] e2e: the jump test asserts the distortion (shear, scale, fade,
+  glow) during the jump and its release after the exit
+  (REQ-0010.1 – REQ-0010.3)
 - [x] DESIGN.md §10 deviation row + the LIMITS.md cross-note
 - [ ] Frame-budget numbers after the change (REQ-0010.4) — open, as in
   SPEC-0009: the swarm harness measures the steady state, and the effect
@@ -98,11 +100,12 @@ question stays open with the owner).
 ## Tests
 
 src/ui/FlightScreen.test.ts (the distortion math, REQ-0010.1 and
-REQ-0010.2); e2e/flight.spec.ts (the distortion during the jump and its
-release, REQ-0010.1 and REQ-0010.3 — the existing jump test extended,
-the effect rides the same flow); docs/PERF.md (the frame budget,
-REQ-0010.4 — the effect adds one transform string per frame, which the
-harness measures in the steady state without it).
+REQ-0010.2); e2e/flight.spec.ts (the distortion's four components during
+the jump and their release after the exit, REQ-0010.1 – REQ-0010.3 —
+the existing jump test extended, the effect rides the same flow);
+docs/PERF.md (the frame budget, REQ-0010.4 — the harness measures the
+steady state and cannot see the hyperspace phases; the per-frame cost
+while a phase runs is structural and recorded in the task list).
 
 ## Deviations
 
