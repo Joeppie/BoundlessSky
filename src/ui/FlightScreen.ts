@@ -19,7 +19,7 @@
 //     while the ship moves (stopCommand) — the fastest stopping path, the
 //     reverse thrusters included when they are quicker — and latches into
 //     pure reverse thrust (backing up) once stopped (reverseKeyCommand);
-//   - click a warp destination, or press J / Space → the JUMP command: the
+//   - click a warp destination, or press J → the JUMP command: the
 //     reference's PrepareForHyperspace maneuvers (out of the departure
 //     distance, slow below the jump speed, facing the target system) and the
 //     jump starts when IsReadyToJump() (Ship.cpp DoInitializeMovement);
@@ -1105,7 +1105,7 @@ export class FlightScreen {
     this.mapSvg = document.createElementNS(SVG_NS, 'svg');
     this.mapSvg.setAttribute('class', 'flight-map');
     this.mapSvg.setAttribute('tabindex', '0');
-    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again, double-click it or press L to land, hold off a planet to turn toward the pointer, Shift+S to stop, Space to jump');
+    this.mapSvg.setAttribute('aria-label', 'System map — click a planet to target it, click it again, double-click it or press L to land, hold off a planet to turn toward the pointer, Shift+S to stop, J to jump');
     this.mapSvg.addEventListener('click', (event) => this.handleClick(event));
     // The pointer gestures (the owner-reported defects 3+4): a press off a
     // planet/ship/asteroid is a pending tap until the hold threshold passes
@@ -1265,7 +1265,7 @@ export class FlightScreen {
     const helpGroups: [string, string][] = [
       ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
       ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
-      ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J or Space jump — M star map — Z / X zoom'],
+      ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J jumps — M star map — Z / X zoom'],
       ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
       ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
     ];

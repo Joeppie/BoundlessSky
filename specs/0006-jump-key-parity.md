@@ -73,6 +73,13 @@ the facing-nearest neighbor (issue #10's "unclear what is happening").
 - [x] docs/feedback-log.md: record the mutation-gate note — the changed
   hunk is DOM-bound key dispatch; the e2e test pins it and the vitest
   mutation runner does not execute e2e.
+- [x] The flight view's in-game text names J as the jump key (issue #10's
+  "any help text that lists Space/R"; review round 1 finding 1): the map
+  aria-label ("Space to jump" → "J to jump"), the help panel line ("J or
+  Space jump" → "J jumps"), the file header comment ("press J / Space" →
+  "press J"), and Game.ts's FlightScreen key enumeration (drop 'r').
+  (REQ-0006.1, REQ-0006.2. The strings are not test-pinned — the e2e
+  suite pins the key behavior, not the text.)
 
 ## Tests
 
