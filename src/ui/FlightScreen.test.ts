@@ -2,8 +2,9 @@
 // gate and mission-pointer selection (the reference's MiniMap.cpp:154-164,
 // :219-268), the radar's plot/status math (the reference's Radar.cpp +
 // Engine.cpp's FillRadar), the planet label's font sizes and distance
-// fade (PlanetLabel.cpp:93-132), and the flight help panel's lines (the
-// no-course jump rule, SPEC-0007). The DOM drawing itself (the rings, the
+// fade (PlanetLabel.cpp:93-132), the flight help panel's lines (the
+// no-course jump rule, SPEC-0007), and the sprite load-time placeholder
+// geometry (issue #6 / SPEC-0009). The DOM drawing itself (the rings, the
 // arcs, the flame transforms) needs the owner's eyes — this file pins the
 // math, the selection and the copy the drawing reads.
 import { describe, expect, it } from 'vitest';
@@ -34,7 +35,9 @@ import {
   radarRingSize,
   selectMiniMapPointers,
   shipRadarType,
+  spritePlaceholderRadius,
   type MiniMapPointerSlot,
+  type SpritePlaceholderKind,
 } from './FlightScreen';
 import { blinkMissionIndicator, MAX_MISSION_POINTERS_DRAWN, type MapMissionMarker } from '../game/MissionMap';
 
@@ -418,5 +421,34 @@ describe('the flight help panel (issue #9 — the no-course jump is explained)',
     for (const [, line] of FLIGHT_HELP_GROUPS) {
       expect(line.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('the sprite load-time placeholders (issue #6 / SPEC-0009)', () => {
+  // The reference serves content from local disk, so its sprites appear
+  // effectively instantly and it has no placeholder state; this build's CDN
+  // delivery can lag, and an exhausted sprite family draws nothing forever.
+  // Each stand-in rides the nominal world box its <image> element carries,
+  // so it is the right size from the first frame. The DOM wiring
+  // (buildView / createTrafficEl, e2e flight.spec.ts) reads these radii.
+  const EXPECTED: Record<SpritePlaceholderKind, number> = {
+    planet: 45,   // half the 90-unit nominal box
+    moon: 50,     // half the 100-unit nominal box
+    star: 110,    // half the 220-unit nominal box
+    ship: 17.5,   // half the 35-unit side of the 25×35 hull box
+  };
+
+  it('every kind reads a radius that matches its nominal box', () => {
+    for (const kind of Object.keys(EXPECTED) as SpritePlaceholderKind[]) {
+      expect(spritePlaceholderRadius(kind)).toBe(EXPECTED[kind]);
+    }
+  });
+
+  it('the ship glow wraps the nominal hull box', () => {
+    // Half the box's longer side (17.5) up to its half-diagonal (~21.5):
+    // the glow reads around the hull at the default zoom, not far past it.
+    const glow = spritePlaceholderRadius('ship');
+    expect(glow).toBeGreaterThanOrEqual(35 / 2);
+    expect(glow).toBeLessThanOrEqual(Math.hypot(25 / 2, 35 / 2));
   });
 });

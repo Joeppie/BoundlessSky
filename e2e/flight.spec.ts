@@ -4,7 +4,9 @@ import { test, expect, type Page } from '@playwright/test';
 // momentum, the STOP command (Shift+S), click-to-target + the landing
 // autopilot (L), and the jump autopilot (pick a destination → the ship
 // maneuvers until IsReadyToJump → hyperspace). Driving the whole flow reuses
-// the same start steps as the full-flow test.
+// the same start steps as the full-flow test. The last two tests cover the
+// load-time placeholder stand-ins (issue #6 — a delivery mitigation beyond
+// the reference, not command-model behaviour).
 
 async function startPilotAndBuyShip(page: Page) {
   await page.goto('/');
@@ -244,4 +246,62 @@ test('Space and R are not jump keys; J still jumps', async ({ page }) => {
   await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
   await page.keyboard.press('j');
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Arcturus system.', { timeout: 15_000 });
+});
+
+// The load-time placeholder stand-ins (issue #6 / SPEC-0009 — a delivery
+// mitigation, not reference behaviour: the reference serves content from
+// local disk, so its sprites appear effectively instantly and it has no
+// placeholder state). Two journeys: the stand-ins hold the sky while the
+// sprites never arrive, and they swap out once the sprites load.
+
+test('sprite placeholders: a system whose sprites never arrive still reads as a system', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  // Block every content image from here on: the flight view's sprites all
+  // fail — the issue's "the sprite may never arrive" (REQ-0009.3).
+  await page.route('**/content/images/**', (route) => route.abort());
+  await departToFlight(page);
+
+  // A dark disc stands in for each stellar body (REQ-0009.1)...
+  await expect(page.locator('.flight-map circle.flight-placeholder').first()).toBeVisible({ timeout: 15_000 });
+  // ...and the flagship carries its relation-coloured glow (REQ-0009.4).
+  await expect(page.locator('.flight-ship .flight-glow')).toBeVisible();
+
+  // A spawned traffic ship's glow stands in for its blocked sprite. The
+  // fleet tick and catalog load after the flight view appears (the
+  // traffic-combat test's wait).
+  await page.waitForTimeout(2500);
+  const spawned = await page.evaluate(() => window.__boundlessSky.spawnSwarm(3, 'Pirate', true));
+  expect(spawned).toBe(true);
+  await expect(page.locator('.flight-traffic .flight-glow').first()).toBeVisible({ timeout: 15_000 });
+
+  // Persistent failure: the stand-ins stay — no empty sky.
+  await page.waitForTimeout(2000);
+  await expect(page.locator('.flight-map circle.flight-placeholder').first()).toBeVisible();
+  await expect(page.locator('.flight-ship .flight-glow')).toBeVisible();
+  await expect(page.locator('.flight-traffic .flight-glow').first()).toBeVisible();
+});
+
+test('sprite placeholders: the stand-ins swap out once the sprites load', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  // Delay every content image by several seconds: the flight view builds
+  // with the sprites pending, so the stand-ins are up first, then swap out
+  // on load (REQ-0009.2, REQ-0009.4). The delay is generous so the
+  // stand-in assertions below run well inside the pending window even when
+  // the suite's parallel workers load the machine.
+  await page.route('**/content/images/**', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    await route.continue();
+  });
+  await departToFlight(page);
+
+  // The stand-ins are up while the sprites are pending...
+  await expect(page.locator('.flight-map circle.flight-placeholder').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.flight-ship .flight-glow')).toBeVisible();
+
+  // ...and every body stand-in and the flagship glow are gone once the
+  // sprites have loaded (the real sprite takes over).
+  await expect(page.locator('.flight-map circle.flight-placeholder')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('.flight-ship .flight-glow')).toHaveCount(0, { timeout: 30_000 });
 });
