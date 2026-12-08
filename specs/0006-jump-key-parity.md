@@ -70,7 +70,7 @@ the facing-nearest neighbor (issue #10's "unclear what is happening").
   (REQ-0006.1, REQ-0006.2, REQ-0006.3).
 - [x] DESIGN.md §10's entry and docs/LIMITS.md's "Jumping": the jump key
   is J or the Jump button — no Space/R.
-- [ ] docs/feedback-log.md: record the mutation-gate note — the changed
+- [x] docs/feedback-log.md: record the mutation-gate note — the changed
   hunk is DOM-bound key dispatch; the e2e test pins it and the vitest
   mutation runner does not execute e2e.
 
