@@ -60,14 +60,19 @@ groups (`buildHud`).
   constant (`FLIGHT_HELP_GROUPS`) the unit test pins; the 'space'
   line states the no-course rule (REQ-0007.1).
 - [x] FlightScreen.test.ts: the line test (REQ-0007.1).
+- [x] FlightScreen.test.ts: the mutation fix seed — every group is
+  named and carries a non-empty line (REQ-0007.1).
 
 ## Tests
 
 `src/ui/FlightScreen.test.ts` — the 'space' group line pins the
-explanation (REQ-0007.1). The assertions avoid the key wording
-("J or Space jump" on main; PR #12 narrows it to "J jumps") so the
-test survives either merge order. No e2e change: the help panel
-already renders and the change set touches no journey's behavior.
+explanation (REQ-0007.1); the structure test is the mutation fix
+seed for the block's other groups (the 12 survivors: an emptied
+entry, name or line each — recorded in docs/feedback-log.md). The
+assertions avoid the key wording ("J or Space jump" on main; PR #12
+narrows it to "J jumps") so the tests survive either merge order. No
+e2e change: the help panel already renders and the change set
+touches no journey's behavior.
 
 ## Deviations
 

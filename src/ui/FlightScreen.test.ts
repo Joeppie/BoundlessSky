@@ -405,4 +405,18 @@ describe('the flight help panel (issue #9 — the no-course jump is explained)',
     expect(line).toContain('with no course plotted the jump picks the neighbor the ship points at');
     expect(line).toContain('plot a course on the map (M) to choose deliberately');
   });
+
+  it('every help group is named and carries a non-empty line', () => {
+    // The mutation fix seed (SPEC-0007): the 12 survivors on the help
+    // block were the four groups the rule test does not pin — an emptied
+    // entry, an emptied group name and an emptied line, each. The panel
+    // renders five named groups; a lost name or an emptied line is a
+    // defect. The wording beyond the 'space' line's rule is not pinned —
+    // a reword is a copy change, not a behavior change.
+    const names = FLIGHT_HELP_GROUPS.map(([name]) => name);
+    expect(names).toEqual(['flying', 'planets', 'space', 'weapons', 'touch']);
+    for (const [, line] of FLIGHT_HELP_GROUPS) {
+      expect(line.length).toBeGreaterThan(0);
+    }
+  });
 });
