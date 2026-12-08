@@ -4557,8 +4557,10 @@ export class FlightScreen {
   private spawnRadarPing(x: number, y: number): void {
     const structure = this.radarStructure;
     if (!structure) return;
-    // The bearing the contact arrives from: radial from the system centre
-    // (the entry ring's angle), out on the rim the contacts clamp to.
+    // The bearing the contact arrives from: radial from the system centre —
+    // the warp-in entry point's direction (the traffic entry exits at the
+    // arrival distance on the neighbour's side, SPEC-0011), out on the rim
+    // the contacts clamp to.
     const length = Math.hypot(x, y);
     const ux = length > 0 ? x / length : 1;
     const uy = length > 0 ? y / length : 0;
@@ -4728,9 +4730,15 @@ export class FlightScreen {
     this.stepThrusterFlames(input);
     this.trackTakeoffGrace();
     if (this.scene) stepScene(this.scene);
-    // Traffic flies on the same physics every step (the reference advances
+    // The traffic flies on the same physics every step (the reference advances
     // every ship in Engine::Advance) — and the fleet rolls even with an empty
     // sky, because that is how ships arrive.
+    // The hover target — the system's first object (the reference's
+    // Objects().front(), AI.cpp:2157-2163): the scene's first star, else its
+    // first planet (a handful of shipped systems lead with a brown dwarf or
+    // other non-star object, parsed as a planet), at its live position (the
+    // stars orbit).
+    const hoverObject = this.scene?.stars[0] ?? this.scene?.planets[0];
     const ctx: TrafficStepContext = {
       planets: this.trafficPlanets(),
       minables: this.trafficMinables(),
@@ -4742,11 +4750,13 @@ export class FlightScreen {
       // The traffic hyperspace entry distance (SPEC-0011): the base plus the
       // system's extra arrival distance, exactly as the player's arrival uses
       // (SPEC-0005) — a fleet entering from a linked neighbour leaves
-      // hyperspace this far out facing the centre, not a stationary pop-in.
+      // hyperspace this far out on the neighbour's side, not as a stationary
+      // pop-in.
       entryDistance: this.system
         ? HYPERSPACE_EXIT_DISTANCE +
           extraHyperArrivalDistance(this.system, this.scene?.habitable ?? 0)
         : HYPERSPACE_EXIT_DISTANCE,
+      starPoint: hoverObject ? { x: hoverObject.x, y: hoverObject.y } : null,
       tick: this.trafficFleet,
       visuals: this.trafficVisuals,
       rand: Math.random,
