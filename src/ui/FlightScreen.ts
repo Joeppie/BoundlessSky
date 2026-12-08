@@ -184,7 +184,7 @@ import {
   stepsToDegrees,
   degreesToSteps,
   speedOf,
-  hyperspaceExitPosition,
+  hyperspaceExit,
   hyperspaceExitVelocity,
   HYPERSPACE_ENTRY_STEPS,
   HYPERSPACE_ACCEL,
@@ -339,8 +339,10 @@ export interface FlightScreenOptions {
   // velocity 1 u/step in a random heading).
   launchedFromPlanet?: boolean;
   // A hyperspace arrival (set after a jump): the ship exits hyperspace
-  // HYPERSPACE_EXIT_DISTANCE from the target planet, facing `facingDeg`,
-  // decelerating from `speed` to the exit velocity.
+  // 11000 + the system's extra arrival distance from the exit target — the
+  // system center when that extra is non-zero, else the target planet
+  // (SPEC-0005) — facing `facingDeg`, decelerating from `speed` to the exit
+  // velocity.
   arrival?: {
     facingDeg: number;
     targetPlanetName: string | null;
@@ -1389,16 +1391,23 @@ export class FlightScreen {
   private spawnShip(): void {
     if (!this.spawnPlanet || !this.physics) return;
     if (this.arrival) {
-      // The hyperspace arrival (DoHyperspaceLogic): the ship exits
-      // hyperspace HYPERSPACE_EXIT_DISTANCE from the target planet, on the
-      // side opposite its facing, with its velocity along the facing — the
-      // exit deceleration then brings it to the exit velocity.
-      const target = this.arrivalTargetPoint();
-      // The arrival facing crosses the screen handover in degrees (the
-      // onWarp boundary); the sim wants the reference's angle steps, and
+      // The hyperspace arrival (DoHyperspaceLogic, SPEC-0005): the ship exits
+      // hyperspace `11000 + extra` units from the exit target, on the side
+      // opposite its facing, with its velocity along the facing — the exit
+      // deceleration then brings it to the exit velocity. The extra is the
+      // system's extra arrival distance (its `arrival` line, else its habitable
+      // distance clamped to the shipped gamerule bounds); when it is non-zero
+      // the reference targets the system center, else the arrival planet.
+      // The arrival facing crosses the screen handover in degrees (the onWarp
+      // boundary); the sim wants the reference's angle steps, and
       // createFlightState re-quantizes the same degrees to the same steps.
       const arrivalFacing = degreesToSteps(this.arrival.facingDeg);
-      const exit = hyperspaceExitPosition(target.x, target.y, arrivalFacing);
+      const exit = hyperspaceExit(
+        this.system,
+        this.scene?.habitable ?? 0,
+        this.arrivalTargetPoint(),
+        arrivalFacing,
+      );
       const facing = facingUnit(arrivalFacing);
       this.state = createFlightState(exit.x, exit.y, this.arrival.facingDeg);
       this.state.vx = facing.x * this.arrival.speed;

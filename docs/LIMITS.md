@@ -205,9 +205,12 @@ orbital positions, animated asteroids.
   reference's `Engine::Place`: random offset within the planet's radius +
   `velocity = angle.Unit()`). The player takes over from there.
 - **Warp destinations** are the system's real jump-neighbor systems with a
-  named, loadable planet. The arrival targets the chosen planet (the reference
-  falls back to the first planet with a spaceport — services are not modeled;
-  with none found, the system center).
+  named, loadable planet. The arrival exits hyperspace 11000 + the system's
+  extra arrival distance from the system center when that extra is non-zero
+  (the reference's rule); with extra 0 the target is the chosen planet — the
+  reference falls back to the first planet with a spaceport (services are not
+  modeled; the first landable planet stands in; with none found, the system
+  center).
 - **The flight view renders in SVG DOM**, not the Three.js canvas the design
   document settled on (DESIGN.md §11) — a recorded deviation (DESIGN.md §10);
   the canvas migration remains open.
