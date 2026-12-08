@@ -2598,7 +2598,7 @@ export class Game {
 
   // The cheats menu — a testing overlay (docs/LIMITS.md: a testing tool, not
   // reference behavior), toggled with F2 from any screen. F2 collides with no
-  // screen's keys (FlightScreen: m/Escape/j/l/t/h/r/x/z/+/-/wasd/arrows;
+  // screen's keys (FlightScreen: m/Escape/j/l/t/h/x/z/+/-/wasd/arrows;
   // MenuScreen: Enter/s/l/q; the planet menu: i/s/o/d/r; the shops:
   // b/s/arrows/Enter/Escape/L). The overlay lives on the body beside the
   // corner HUD, so the game keeps running behind it.
