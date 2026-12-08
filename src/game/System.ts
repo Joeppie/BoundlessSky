@@ -129,6 +129,15 @@ export interface System {
   // the hyperspace departure distance to jump (Ship::IsReadyToJump).
   hyperDepartureDistance: number;
   jumpDepartureDistance: number;
+  // The extra arrival distances (the "arrival" line, SPEC-0005): added to the
+  // hyperspace exit distance (Ship::DoHyperspaceLogic). null = the system
+  // carries no "arrival" line, so the habitable-based gamerule distance
+  // applies (System::ExtraHyperArrivalDistance).
+  extraHyperArrivalDistance: number | null;
+  extraJumpArrivalDistance: number | null;
+  // The system's explicit "habitable" line (null = absent, so the habitable
+  // distance sums the star sprites' — System.cpp:410-413, :579-597).
+  explicitHabitable: number | null;
   // Jump-neighbor system names (the system's `link` lines).
   links: string[];
   // The planets in the system, in file order. The stars are not planets.
@@ -182,6 +191,9 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
     pos: { x: 0, y: 0 },
     hyperDepartureDistance: 0,
     jumpDepartureDistance: 0,
+    extraHyperArrivalDistance: null,
+    extraJumpArrivalDistance: null,
+    explicitHabitable: null,
     links: [],
     planets: [],
     belt: DEFAULT_BELT,
@@ -259,6 +271,31 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
         if (type === 'link') system.hyperDepartureDistance = n;
         else if (type === 'jump') system.jumpDepartureDistance = Math.abs(n);
       }
+    } else if (key === 'arrival') {
+      // `arrival 1313.28` sets both extra arrival distances (the jump value is
+      // the absolute value); the children override per drive: `link <v>` for
+      // hyperspace, `jump <v>` for jump drives (System::Load, SPEC-0005). These
+      // add to the hyperspace exit distance (Ship::DoHyperspaceLogic).
+      if (child.getSize() >= 2) {
+        const n = Number(child.tokenOr(1));
+        if (Number.isFinite(n)) {
+          system.extraHyperArrivalDistance = n;
+          system.extraJumpArrivalDistance = Math.abs(n);
+        }
+      }
+      for (const grand of child.children) {
+        const type = grand.tokenOr(0);
+        if (grand.getSize() < 2) continue;
+        const n = Number(grand.tokenOr(1));
+        if (!Number.isFinite(n)) continue;
+        if (type === 'link') system.extraHyperArrivalDistance = n;
+        else if (type === 'jump') system.extraJumpArrivalDistance = Math.abs(n);
+      }
+    } else if (key === 'habitable') {
+      // An explicit habitable distance for the system (System::Load); when
+      // absent the habitable distance sums the star sprites' (SPEC-0005).
+      const n = Number(child.tokenOr(1));
+      if (Number.isFinite(n)) system.explicitHabitable = n;
     } else if (key === 'belt') {
       const n = Number(child.tokenOr(1));
       if (Number.isFinite(n) && n > 0) system.belt = n;
@@ -335,8 +372,10 @@ export function parseSystem(node: DataNode, options: ParseSystemOptions = {}): S
       }
     } else if (key === 'hazard' || key === 'haze'
       || key === 'ramscop' || key === 'jump range' || key === 'shrouded' || key === 'hidden'
-      || key === 'starfield density' || key === 'arrival' || key === 'music' || key === 'speed') {
+      || key === 'starfield density' || key === 'music' || key === 'speed') {
       // System-level facts the flight view does not show — skipped deliberately.
+      // (`arrival` and `habitable` are parsed above — they feed the hyperspace
+      // exit distance, SPEC-0005.)
       continue;
     } else {
       onWarn?.(`system "${system.name}": unrecognized key "${key}" (line ${child.lineNumber})`);
@@ -351,4 +390,18 @@ function numericString(node: DataNode, key: string): string {
     if (child.tokenOr(0) === key) return child.tokenOr(1);
   }
   return '';
+}
+
+// The system's habitable distance (SPEC-0005): the explicit `habitable` line
+// when the system carries one, else the sum of its star sprites' habitable
+// distances. The reference sums every stellar object's sprite habitable
+// distance (System.cpp:579-597) and only the star nodes of stars.txt carry
+// one (a planet sprite's is 0), so summing the system's stars is the same. A
+// star sprite with no habitable value contributes 0. `starHabitable` is the
+// stars.txt habitable map (StarMasses.habitable).
+export function systemHabitableDistance(system: System, starHabitable: Map<string, number>): number {
+  if (system.explicitHabitable !== null) return system.explicitHabitable;
+  let habitable = 0;
+  for (const star of system.stars) habitable += starHabitable.get(star.sprite) ?? 0;
+  return habitable;
 }

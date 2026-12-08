@@ -38,6 +38,7 @@
 // same 4096-unit periodicity inside that square.
 
 import type { System, SystemPlanet, MoonObject, SystemStar } from './System';
+import { systemHabitableDistance } from './System';
 import type { StarMasses } from '../data/StarsData';
 import type { Date } from '../util/Date';
 
@@ -129,6 +130,10 @@ export interface ScenePlacement {
   // The primary star's mass (the sum over all the system's stars — the
   // reference's CalculatePeriods sums every star's mass). 0 = unknown.
   starMass: number;
+  // The system's habitable distance (the explicit `habitable` line, else the
+  // sum of the star sprites' — SPEC-0005). Feeds the hyperspace extra arrival
+  // distance (FlightSim.extraHyperArrivalDistance); 0 = unknown.
+  habitable: number;
   // The planets, in file order, each with its moons in a parallel array.
   planets: PlanetPlacement[];
   moons: MoonPlacement[];
@@ -317,6 +322,7 @@ export function buildScene(
   return {
     stars,
     starMass,
+    habitable: systemHabitableDistance(system, masses.habitable),
     planets,
     moons,
     belt: system.belt,
