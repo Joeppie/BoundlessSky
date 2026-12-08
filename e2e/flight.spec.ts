@@ -198,8 +198,9 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   // rebuilds for Menkent. The loop also watches the flagship group: while
   // the ship is in hyperspace the warp distortion (issue #5, SPEC-0010)
   // puts shear and scale terms on its transform, an opacity below 1 on the
-  // group and the warp glow class — the entry window is the 100 entry
-  // frames, well inside the 250 ms poll interval.
+  // group and the warp glow class — the 100 entry frames run ~1.7 s at the
+  // 1/60 s step, and the 250 ms poll interval samples them several times
+  // over.
   let sawWarpDistortion = false;
   let sawWarpScale = false;
   let sawWarpFade = false;
