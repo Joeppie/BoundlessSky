@@ -31,6 +31,12 @@ describe('SystemScene (the real Rutilicus system)', () => {
     expect(scene.starMass).toBeCloseTo(3906.25, 2);
   });
 
+  it('sums the system habitable distance from the star sprites (SPEC-0005)', () => {
+    // Rutilicus is a single star/g5 system; star/g5's habitable distance in
+    // stars.txt is 625. This feeds the hyperspace extra arrival distance.
+    expect(scene.habitable).toBeCloseTo(625, 6);
+  });
+
   it('places every planet at the reference SetDate position', () => {
     // Planets are placed by date + star mass, in the reference's clock
     // orientation. The New Boston anchor is pinned exactly (the reference

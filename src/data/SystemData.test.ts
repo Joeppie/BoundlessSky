@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from './DataParser.ts';
-import { parseSystem } from '../game/System.ts';
+import { parseSystem, systemHabitableDistance } from '../game/System.ts';
 
 function loadSystem(name: string) {
   const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
@@ -170,18 +170,19 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
 
   it('skips the system-level facts the flight view does not show, silently', () => {
     // The skip chain (System.ts): hazard, haze, ramscop, jump range, shrouded,
-    // hidden, starfield density, arrival, music, speed — "system-level facts
-    // the flight view does not show — skipped deliberately". The reference
-    // reads most of them (System.cpp: hazard :313, haze :417, jump range
-    // :415, shrouded :212, hidden :210, starfield density :419-420, arrival
-    // :423, music :408); speed carries no line in the shipped data (defensive
-    // entry). One mismatch remains, recorded and routed to the owner (PR #4
-    // review round 1, sibling drift): the chain's 'ramscop' literal matches
-    // nothing — the data writes 'ramscoop' (System.cpp:218; 93 lines, map
-    // systems.txt), which falls through to the unrecognized-key warning. A
-    // broken chain operand would drop its key to the unrecognized-key
-    // warning, so asserting silence on every key pins every operand and
-    // string literal in the chain.
+    // hidden, starfield density, music, speed — "system-level facts the flight
+    // view does not show — skipped deliberately". The reference reads most of
+    // them (System.cpp: hazard :313, haze :417, jump range :415, shrouded
+    // :212, hidden :210, starfield density :419-420, music :408); speed
+    // carries no line in the shipped data (defensive entry). (`arrival` and
+    // `habitable` left this chain — they feed the hyperspace exit distance,
+    // SPEC-0005, and have their own tests below.) One mismatch remains,
+    // recorded and routed to the owner (PR #4 review round 1, sibling drift):
+    // the chain's 'ramscop' literal matches nothing — the data writes
+    // 'ramscoop' (System.cpp:218; 93 lines, map systems.txt), which falls
+    // through to the unrecognized-key warning. A broken chain operand would
+    // drop its key to the unrecognized-key warning, so asserting silence on
+    // every key pins every operand and string literal in the chain.
     const keys: [string, string][] = [
       ['hazard', 'pirates'],
       ['haze', '_menu/haze-67'],
@@ -194,7 +195,6 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
       // per SPEC-0004 (REQ-0004.1 — the owner's decision 2026-12-07);
       // the drift record in docs/feedback-log.md is resolved.
       ['"starfield density"', '.2'],
-      ['arrival', '1313.28'],
       ['music', 'domestic'],
       ['speed', '120'],
     ];
@@ -241,6 +241,84 @@ describe('parseSystem (system-level keys — skip chain, departure, belt, pos, a
     const parsed = parseSystem(parseData('system "Test"\n\tdeparture abc\n').children[0]!);
     expect(parsed.jumpDepartureDistance).toBe(0);
     expect(parsed.hyperDepartureDistance).toBe(0);
+  });
+
+  it('reads the extra arrival distances and the per-drive child overrides (System.cpp:427-441, SPEC-0005)', () => {
+    // `arrival <n>` sets both extra distances (the jump value takes the
+    // absolute); the `link <v>` child overrides hyperspace, the `jump <v>`
+    // child overrides jump (absolute). These add to the hyperspace exit
+    // distance (Ship::DoHyperspaceLogic).
+    const withChildren = parseData('system "Test"\n\tarrival 1313.28\n\t\tlink 800\n\t\tjump 900\n');
+    const parsed = parseSystem(withChildren.children[0]!);
+    expect(parsed.extraHyperArrivalDistance).toBe(800);
+    expect(parsed.extraJumpArrivalDistance).toBe(900);
+
+    const bare = parseSystem(parseData('system "Test"\n\tarrival 1313.28\n').children[0]!);
+    expect(bare.extraHyperArrivalDistance).toBe(1313.28);
+    expect(bare.extraJumpArrivalDistance).toBe(1313.28);
+
+    // A negative parent: jump takes the absolute, hyper keeps the value; the
+    // valueless `link` child and the non-numeric `jump` child are skipped
+    // (the port's isFinite discipline — unreachable in shipped data).
+    const negatives = parseData('system "Test"\n\tarrival -500\n\t\tlink\n\t\tjump abc\n');
+    const neg = parseSystem(negatives.children[0]!);
+    expect(neg.extraHyperArrivalDistance).toBe(-500);
+    expect(neg.extraJumpArrivalDistance).toBe(500);
+  });
+
+  it('leaves the extra arrival distances and habitable unset with no lines (Rutilicus)', () => {
+    const system = loadSystem('Rutilicus');
+    expect(system.extraHyperArrivalDistance).toBeNull();
+    expect(system.extraJumpArrivalDistance).toBeNull();
+    expect(system.explicitHabitable).toBeNull();
+  });
+
+  it('reads the shipped arrival lines (Aaura-Kaska, Valkraa-Uuoru — SPEC-0005)', () => {
+    // map systems.txt:1563 and :34086 — the two systems carrying an explicit
+    // `arrival` line; the explicit distance wins over the habitable clamp.
+    expect(loadSystem('Aaura-Kaska').extraHyperArrivalDistance).toBeCloseTo(1313.28, 6);
+    expect(loadSystem('Valkraa-Uuoru').extraHyperArrivalDistance).toBeCloseTo(3651.37, 6);
+  });
+
+  it('reads an explicit habitable line and the star-sprite sum (System.cpp:410-413, :579-597)', () => {
+    // The explicit `habitable` line wins; otherwise the habitable distance
+    // sums the star sprites' (a sprite with no habitable value contributes 0).
+    const explicit = parseSystem(parseData('system "Test"\n\thabitable 1234\n').children[0]!);
+    expect(explicit.explicitHabitable).toBe(1234);
+
+    const starHabitable = new Map<string, number>([['star/g5', 625], ['star/g0', 1080]]);
+    // An explicit line short-circuits the sum.
+    expect(systemHabitableDistance(explicit, starHabitable)).toBe(1234);
+    // No explicit line: the sum over the system's stars. Rutilicus is a single
+    // star/g5 system, so its habitable distance is star/g5's 625.
+    const rutilicus = loadSystem('Rutilicus');
+    expect(systemHabitableDistance(rutilicus, starHabitable)).toBe(625);
+    // A star sprite with no habitable value contributes 0.
+    const empty = parseSystem(parseData('system "Test"\n').children[0]!);
+    expect(systemHabitableDistance(empty, starHabitable)).toBe(0);
+  });
+
+  it('skips a valueless, non-numeric or unknown-child arrival / habitable line (SPEC-0005)', () => {
+    // A valueless `arrival` (the reference's hasValue guard) leaves the extras
+    // unset — the habitable-based gamerule distance applies.
+    const valueless = parseSystem(parseData('system "Test"\n\tarrival\n').children[0]!);
+    expect(valueless.extraHyperArrivalDistance).toBeNull();
+    expect(valueless.extraJumpArrivalDistance).toBeNull();
+    // A non-numeric arrival value is skipped (the port's isFinite discipline —
+    // the reference's Value() would read 0; unreachable in shipped data).
+    const nonNumeric = parseSystem(parseData('system "Test"\n\tarrival abc\n').children[0]!);
+    expect(nonNumeric.extraHyperArrivalDistance).toBeNull();
+    // An unknown arrival child is ignored; the plain value stands.
+    const unknownChild = parseSystem(parseData('system "Test"\n\tarrival 800\n\t\tfoo 5\n').children[0]!);
+    expect(unknownChild.extraHyperArrivalDistance).toBe(800);
+    expect(unknownChild.extraJumpArrivalDistance).toBe(800);
+    // A valueless `habitable` is skipped (the reference's hasValue guard,
+    // System.cpp:234-238): the star-sprite sum applies, not a stated 0.
+    const valuelessHabitable = parseSystem(parseData('system "Test"\n\thabitable\n').children[0]!);
+    expect(valuelessHabitable.explicitHabitable).toBeNull();
+    // A non-numeric habitable value is skipped.
+    const habitable = parseSystem(parseData('system "Test"\n\thabitable abc\n').children[0]!);
+    expect(habitable.explicitHabitable).toBeNull();
   });
 
   it('takes the belt only from a positive finite radius (System.cpp:330)', () => {

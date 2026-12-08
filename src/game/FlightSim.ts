@@ -48,6 +48,7 @@
 // fuel check).
 
 import type { Ship } from './Ship.ts';
+import type { System } from './System.ts';
 
 // --- units ────────────────────────────────────────────────────────────────
 
@@ -844,8 +845,52 @@ export const HYPERSPACE_ENTRY_STEPS = 100;
 // Rate the ship accelerates and slows down when exiting hyperspace (HYPER_A).
 export const HYPERSPACE_ACCEL = 2.0;
 // The exit distance from the target: (HYPER_C² × 0.5 × HYPER_A) + HYPER_D.
+// The reference adds the system's extra arrival distance on top of this base
+// (SPEC-0005) — see extraHyperArrivalDistance and the caller in FlightScreen.
 export const HYPERSPACE_EXIT_DISTANCE =
   (HYPERSPACE_ENTRY_STEPS * HYPERSPACE_ENTRY_STEPS) * 0.5 * HYPERSPACE_ACCEL + 1000.0;
+
+// The arrival-distance gamerules the reference ships with (data/gamerules.txt:
+// 29-33 — "system arrival min" unset at :29, "habitable based arrival distance"
+// true, "habitable arrival min" 500, "habitable arrival max" 5000). gamerules.txt is
+// not loaded yet (Milestone 4), so these constants are the values used until
+// it is (SPEC-0005); they are what System::ExtraHyperArrivalDistance reads
+// (System.cpp:849-866).
+export interface ArrivalGamerules {
+  habitableBased: boolean;
+  habitableMin: number | null;
+  habitableMax: number | null;
+  systemArrivalMin: number | null;
+}
+
+export const SHIPPED_ARRIVAL_GAMERULES: ArrivalGamerules = {
+  habitableBased: true,
+  habitableMin: 500,
+  habitableMax: 5000,
+  systemArrivalMin: null,
+};
+
+// The reference's System::ExtraHyperArrivalDistance (System.cpp:849-866): the
+// system's explicit `arrival` distance wins; else, when habitable-based arrival
+// distance is on, the habitable distance clamped to [habitableMin, habitableMax];
+// then the maximum with the system-arrival-min gamerule when that is set.
+// `habitable` is the system's habitable distance (ScenePlacement.habitable).
+export function extraHyperArrivalDistance(
+  system: System,
+  habitable: number,
+  gamerules: ArrivalGamerules = SHIPPED_ARRIVAL_GAMERULES,
+): number {
+  let distance = 0;
+  if (system.extraHyperArrivalDistance !== null) {
+    distance = system.extraHyperArrivalDistance;
+  } else if (gamerules.habitableBased) {
+    const min = gamerules.habitableMin ?? 0;
+    const max = gamerules.habitableMax ?? Infinity;
+    distance = Math.max(min, Math.min(habitable, max));
+  }
+  if (gamerules.systemArrivalMin !== null) distance = Math.max(distance, gamerules.systemArrivalMin);
+  return distance;
+}
 
 // The reference's exit velocity: max(HYPER_A, MaxVelocity()), lowered to the
 // speed at which the ship can still stop within HYPER_D (the altV root of
@@ -866,21 +911,44 @@ export function hyperspaceExitVelocity(physics: ShipPhysics): number {
   return exitV;
 }
 
-// The reference's exit position: the ship leaves hyperspace HYPERSPACE_EXIT_
-// DISTANCE away from the target point, on the side opposite its facing, so it
-// decelerates toward the target — `position = target − distance ×
-// angle.Unit()`, the table lookup at the quantized angle (Ship.cpp
-// DoHyperspaceLogic).
+// The reference's exit position: the ship leaves hyperspace `distance` away
+// from the target point, on the side opposite its facing, so it decelerates
+// toward the target — `position = target − distance × angle.Unit()`, the table
+// lookup at the quantized angle (Ship.cpp DoHyperspaceLogic). `distance` is the
+// base HYPERSPACE_EXIT_DISTANCE plus the system's extra arrival distance
+// (SPEC-0005); it defaults to the base for callers that do not carry one.
 export function hyperspaceExitPosition(
   targetX: number,
   targetY: number,
   facingSteps: number,
+  distance: number = HYPERSPACE_EXIT_DISTANCE,
 ): { x: number; y: number } {
   const facing = facingUnit(facingSteps);
   return {
-    x: targetX - HYPERSPACE_EXIT_DISTANCE * facing.x,
-    y: targetY - HYPERSPACE_EXIT_DISTANCE * facing.y,
+    x: targetX - distance * facing.x,
+    y: targetY - distance * facing.y,
   };
+}
+
+// The reference's hyperspace exit placement (Ship::DoHyperspaceLogic,
+// SPEC-0005): the exit distance is the base HYPERSPACE_EXIT_DISTANCE plus the
+// system's extra arrival distance, and the target is the system center when
+// that extra is non-zero — "Except when you arrive at an extra distance from
+// the target, in that case always use the system-center as target"
+// (Ship.cpp:5308-5325) — else the arrival target (the planet path,
+// FlightScreen.arrivalTargetPoint). `arrivalTarget` is the planet target used
+// only when the extra is zero; `habitable` is the system's habitable distance
+// (ScenePlacement.habitable). Returns the exit position.
+export function hyperspaceExit(
+  system: System | null,
+  habitable: number,
+  arrivalTarget: { x: number; y: number },
+  facingSteps: number,
+): { x: number; y: number } {
+  const extra = system ? extraHyperArrivalDistance(system, habitable) : 0;
+  const distance = HYPERSPACE_EXIT_DISTANCE + extra;
+  const target = extra === 0 ? arrivalTarget : { x: 0, y: 0 };
+  return hyperspaceExitPosition(target.x, target.y, facingSteps, distance);
 }
 
 export function distanceToPlanet(state: FlightState, planetX: number, planetY: number): number {

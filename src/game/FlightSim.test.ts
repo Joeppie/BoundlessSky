@@ -18,11 +18,22 @@ import {
   stepsToDegrees,
   hyperspaceExitVelocity,
   hyperspaceExitPosition,
+  extraHyperArrivalDistance,
+  hyperspaceExit,
   HYPERSPACE_EXIT_DISTANCE,
   NO_INPUT,
   type PhysicsInputs,
   type JumpContext,
 } from './FlightSim.ts';
+import { parseData } from '../data/DataParser.ts';
+import { parseSystem, type System } from './System.ts';
+
+// A minimal system for the arrival-distance tests (SPEC-0005): the functions
+// under test read only the system's `arrival` / `habitable` fields.
+function testSystem(lines: string[] = []): System {
+  const root = parseData(`system "Test"\n${lines.map(l => `\t${l}\n`).join('')}`);
+  return parseSystem(root.children[0]!);
+}
 
 // Physics mirror the Shuttle's real values from ships.txt + the installed
 // outfits (1× X2700 Ion Thruster: thrust 24.075, mass 27; 1× X2200 Ion
@@ -558,6 +569,56 @@ describe('hyperspace (the reference DoHyperspaceLogic constants)', () => {
     expect(pos.x).toBeCloseTo(100, 6);
     expect(pos.y).toBeCloseTo(200 + HYPERSPACE_EXIT_DISTANCE, 6);
     expect(HYPERSPACE_EXIT_DISTANCE).toBe(11000);
+  });
+
+  it('computes the extra arrival distance with the reference precedence (SPEC-0005, REQ-0005.3)', () => {
+    // Shipped gamerules: habitable-based on, min 500, max 5000.
+    // No explicit arrival line: the habitable distance clamped to [500, 5000].
+    expect(extraHyperArrivalDistance(testSystem(), 625)).toBe(625);
+    expect(extraHyperArrivalDistance(testSystem(), 13720)).toBe(5000); // clamped to the max
+    expect(extraHyperArrivalDistance(testSystem(), 100)).toBe(500); // clamped to the min
+    // An explicit `arrival` line wins over the habitable clamp.
+    expect(extraHyperArrivalDistance(testSystem(['arrival 800']), 625)).toBe(800);
+    // The system-arrival-min gamerule is unset in the shipped data, so it does
+    // not raise the floor; the clamp floor (500) does.
+  });
+
+  it('exits 11000 + extra from the system center when the extra is non-zero (SPEC-0005, REQ-0005.4/5)', () => {
+    // Facing 0° = up (0, -1). A g5-like habitable 625 → extra 625 → the target
+    // is the system center (the extra is non-zero), at 11000 + 625 = 11625.
+    const exit = hyperspaceExit(testSystem(), 625, { x: 100, y: 200 }, 0);
+    expect(exit.x).toBeCloseTo(0, 6);
+    expect(exit.y).toBeCloseTo(11625, 6); // center − 11625 × (0, -1)
+    // An explicit `arrival 0` makes the extra zero: the target falls back to
+    // the arrival planet target, at the base 11000.
+    const zero = hyperspaceExit(testSystem(['arrival 0']), 625, { x: 100, y: 200 }, 0);
+    expect(zero.x).toBeCloseTo(100, 6);
+    expect(zero.y).toBeCloseTo(200 + HYPERSPACE_EXIT_DISTANCE, 6);
+  });
+
+  it('honours the arrival gamerules over the shipped defaults (SPEC-0005, REQ-0005.3)', () => {
+    // Habitual-based off: no clamp — the extra stays 0 (the planet-target path).
+    const off = { habitableBased: false, habitableMin: 500, habitableMax: 5000, systemArrivalMin: null };
+    expect(extraHyperArrivalDistance(testSystem(), 625, off)).toBe(0);
+    // A system-arrival-min gamerule raises the floor above the clamp.
+    const floor = { habitableBased: true, habitableMin: 500, habitableMax: 5000, systemArrivalMin: 1000 };
+    expect(extraHyperArrivalDistance(testSystem(), 625, floor)).toBe(1000);
+    // …but an explicit arrival distance above the floor still wins.
+    expect(extraHyperArrivalDistance(testSystem(['arrival 2000']), 625, floor)).toBe(2000);
+    // With the gamerule unset, an explicit arrival distance is returned as-is
+    // — even a negative one (the reference reads the raw value; a negative
+    // extra would exit closer than the base). This also pins that the unset
+    // gamerule does not clamp the distance up to 0.
+    expect(extraHyperArrivalDistance(testSystem(['arrival -500']), 625)).toBe(-500);
+  });
+
+  it('places the exit opposite a non-axis facing (SPEC-0005)', () => {
+    // Facing 90° = right (1, 0): the exit sits `distance` to the left of the
+    // target, at the same y. (Facing 0° has facing.x = 0, which would hide an
+    // x-axis arithmetic fault.) The argument is angle steps, so 90° converts.
+    const pos = hyperspaceExitPosition(100, 200, degreesToSteps(90), 5000);
+    expect(pos.x).toBeCloseTo(100 - 5000, 6);
+    expect(pos.y).toBeCloseTo(200, 6);
   });
 });
 

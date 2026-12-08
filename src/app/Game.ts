@@ -700,9 +700,10 @@ export class Game {
           if (next && !this.player.hasSeen(next)) this.player.clearTravelPlan();
         });
         // The arrival view spawns the ship where the reference's
-        // DoHyperspaceLogic exits it: HYPERSPACE_EXIT_DISTANCE from the
-        // target planet, decelerating from the jump's speed to the exit
-        // velocity, facing the jump's heading.
+        // DoHyperspaceLogic exits it: 11000 + the system's extra arrival
+        // distance from the exit target (the system center when that extra is
+        // non-zero, SPEC-0005), decelerating from the jump's speed to the
+        // exit velocity, facing the jump's heading.
         this.showScreen(this.flightScreen(false, {
           facingDeg,
           targetPlanetName: planetName,
