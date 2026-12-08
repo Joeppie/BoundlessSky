@@ -18,8 +18,12 @@ changes no parity state: the facing-nearest fallback is the
 reference's behavior and is confirmed in the DESIGN.md §10 entry ("the
 star map (`m`) plots the travel plan ... and J with no course takes
 the facing-nearest neighbor" — "Confirmed — recorded in
-docs/LIMITS.md"). The help panel is this build's UI; no parity row
-covers it and none changes state.
+docs/LIMITS.md"). This change set records the rule in docs/LIMITS.md's
+Jumping entry as well, so the confirmation chain resolves at every
+link (review round 1, finding 1 — the chain's last link was missing:
+the entry described the no-course path as opening the destination
+picker). The help panel is this build's UI; no parity row covers it
+and none changes state.
 
 Reference: `source/AI.cpp` :4889-4911 — the JUMP command with no travel
 plan picks, among the system's seen link neighbors, the one whose
@@ -62,6 +66,9 @@ groups (`buildHud`).
 - [x] FlightScreen.test.ts: the line test (REQ-0007.1).
 - [x] FlightScreen.test.ts: the mutation fix seed — every group is
   named and carries a non-empty line (REQ-0007.1).
+- [x] docs/LIMITS.md's Jumping entry: record the no-course
+  facing-nearest rule (review round 1, finding 1) — the record
+  DESIGN.md §10's "Confirmed — recorded in docs/LIMITS.md" points at.
 
 ## Tests
 

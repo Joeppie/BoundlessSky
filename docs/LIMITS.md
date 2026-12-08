@@ -91,7 +91,11 @@ orbital positions, animated asteroids.
   or below the hyperdrive's jump speed, facing the target system (with the
   scram-drive deviation check when a Scram Drive is installed) — and the jump
   starts the moment `IsReadyToJump()` is true. J, Space or the Jump button
-  issues the command; with no target it opens the destination picker. Command
+  issues the command; with no course plotted and no target, the jump goes to
+  the seen link neighbor whose direction best matches the ship's facing (the
+  max dot product, `AI.cpp:4889-4911`), and the destination picker (star map)
+  opens only when there is none (the rule DESIGN.md §10 records as confirmed;
+  SPEC-0007 added this record). Command
   failures post the reference's messages (`data/_ui/messages.txt`: "You do not
   have a hyperdrive installed.", "You cannot jump while landing.") with the
   FAILURE sound, and engaging the autopilot posts "Engaging autopilot to jump
