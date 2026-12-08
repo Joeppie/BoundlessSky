@@ -26,6 +26,7 @@ import {
   type TrafficVisual,
 } from './Traffic.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
+import { HYPERSPACE_EXIT_DISTANCE } from './FlightSim.ts';
 
 const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
 const NAMES_FILE = 'endless-sky/data/human/names.txt';
@@ -549,6 +550,42 @@ describe('the arrival roll runs every step (Engine.cpp:1871/:2057-2058)', () => 
     expect(ships.length).toBeGreaterThanOrEqual(2);
     expect(ships.length).toBeLessThanOrEqual(14);
   });
+
+  // SPEC-0011: the hyperspace entry leaves hyperspace at the arrival distance
+  // (the base + the system's extra) facing the centre — not a stationary
+  // pop-in inside a 1000-unit ring. The warp-in visual marks the entry point,
+  // so it pins the spawn position exactly (the ship is steered on the same
+  // step, after the spawn).
+  it('the jump entry exits at the arrival distance, facing the centre', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    // base 11000 + the extra arrival distance (SPEC-0005: habitable 625).
+    stepCtx.entryDistance = 11625;
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    // rand() = 0 → facing 0°, unit vector (0, -1): the entry point is (0,
+    // +11625) — 11625 from the centre, on the far side, facing back at it.
+    const entry = stepCtx.visuals.find(v => v.kind === 'warp-in');
+    expect(entry).toBeDefined();
+    expect(entry!.x).toBeCloseTo(0, 6);
+    expect(entry!.y).toBeCloseTo(11625, 6);
+    // The ship stands out at the arrival distance, not within the old 1000-unit
+    // ring (it coasts inward over the step, so the bound is the pin).
+    expect(Math.hypot(ships[0].state.x, ships[0].state.y)).toBeGreaterThan(1000);
+  });
+
+  it('the jump entry falls back to the base exit distance when none is stated', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    // no entryDistance — the headless context's fallback to the base.
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    const entry = stepCtx.visuals.find(v => v.kind === 'warp-in');
+    expect(entry).toBeDefined();
+    expect(Math.hypot(entry!.x, entry!.y)).toBeCloseTo(HYPERSPACE_EXIT_DISTANCE, 6);
+  });
 });
 
 describe('Rutilicus: the real map data at the fixed rate', () => {
@@ -700,9 +737,11 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
       rand: seededRand(99),
     };
     for (let i = 0; i < 3600; i += 1) stepTraffic(allShips, allCtx);
-    // The seeded outcome at this pin — it moved with the departure rework
-    // (the shared RNG stream shifts with the ships' step timing).
-    expect(allShips.length).toBe(24);
+    // The seeded outcome at this pin — it moved with the traffic hyperspace
+    // entry rework (SPEC-0011: the jump entry now leaves hyperspace at the
+    // arrival distance off one facing roll instead of a stationary pop-in off
+    // three, so the shared RNG stream shifts). The rate sanity is the bounds.
+    expect(allShips.length).toBe(20);
     expect(allShips.length).toBeGreaterThan(0);
     expect(allShips.length).toBeGreaterThanOrEqual(5);
     expect(allShips.length).toBeLessThanOrEqual(30);

@@ -190,8 +190,10 @@ import {
   speedOf,
   hyperspaceExit,
   hyperspaceExitVelocity,
+  extraHyperArrivalDistance,
   HYPERSPACE_ENTRY_STEPS,
   HYPERSPACE_ACCEL,
+  HYPERSPACE_EXIT_DISTANCE,
   type FlightState,
   type FlightInput,
   type JumpContext,
@@ -4737,6 +4739,14 @@ export class FlightScreen {
       // The system's departure ring — the distance a ship must clear before
       // it may jump out (the "departure" line, System.cpp:442-447).
       departureDistance: this.system?.hyperDepartureDistance ?? 0,
+      // The traffic hyperspace entry distance (SPEC-0011): the base plus the
+      // system's extra arrival distance, exactly as the player's arrival uses
+      // (SPEC-0005) — a fleet entering from a linked neighbour leaves
+      // hyperspace this far out facing the centre, not a stationary pop-in.
+      entryDistance: this.system
+        ? HYPERSPACE_EXIT_DISTANCE +
+          extraHyperArrivalDistance(this.system, this.scene?.habitable ?? 0)
+        : HYPERSPACE_EXIT_DISTANCE,
       tick: this.trafficFleet,
       visuals: this.trafficVisuals,
       rand: Math.random,

@@ -63,10 +63,14 @@ import {
   flyTo,
   stepFlight,
   stepsToDegrees,
+  degreesToSteps,
   prepareForHyperspace,
   isReadyToJump,
+  hyperspaceExitPosition,
+  hyperspaceExitVelocity,
   HYPERSPACE_ACCEL,
   HYPERSPACE_ENTRY_STEPS,
+  HYPERSPACE_EXIT_DISTANCE,
   type JumpContext,
   type PhysicsInputs,
 } from './FlightSim';
@@ -285,6 +289,13 @@ export interface TrafficStepContext {
   // only jump out from beyond it (Ship.cpp:3113-3118). Absent → 0 (the
   // headless tests' systems state none).
   departureDistance?: number;
+  // The hyperspace entry distance from the system centre for a fleet entering
+  // from a linked neighbour (SPEC-0011): the base HYPERSPACE_EXIT_DISTANCE
+  // (11000) plus the system's extra arrival distance (SPEC-0005's
+  // extraHyperArrivalDistance). The entering ship leaves hyperspace at this
+  // distance facing the centre, as the reference's DoHyperspaceLogic exit does.
+  // Absent (the headless contexts) → the base HYPERSPACE_EXIT_DISTANCE.
+  entryDistance?: number;
   // Null until the fleet data has loaded — then no ships arrive (the sky is
   // empty, never wrong).
   tick: TrafficFleetTick | null;
@@ -331,9 +342,6 @@ const MAX_AGE = 240;
 const LAND_SECONDS = 1.2;
 // Seconds a ship holds station at its hover point before roaming again.
 const HOVER_SECONDS = 15;
-// The reference's hyperspace entry ring (Fleet.cpp:460: a random point within
-// 1000 of the system center).
-const ENTRY_RADIUS = 1000;
 
 // --- the traffic mining gates (AI.cpp:1067-1098, AI::DoMining :3316-3362) ---
 // The mining gate's free-cargo bound: Cargo().Free() >= 5 (AI.cpp:1069).
@@ -502,13 +510,28 @@ function instantiate(
     facing = angleDeg;
     ctx.visuals.push({ kind: 'takeoff', x, y });
   } else if (intent.mode === 'jump') {
-    // Hyperspace entry: appear stationary at a random point within the
-    // reference's entry ring (Fleet.cpp:459-462).
-    const angle = rand() * Math.PI * 2;
-    const r = rand() * ENTRY_RADIUS;
-    x = ctx.center.x + Math.cos(angle) * r;
-    y = ctx.center.y + Math.sin(angle) * r;
-    facing = rand() * 360;
+    // Hyperspace entry: the ship leaves hyperspace at the reference's exit
+    // distance — the base 11000 plus the system's extra arrival distance
+    // (SPEC-0011 / SPEC-0005, Ship::DoHyperspaceLogic) — from the system
+    // centre, on the side opposite its facing, facing the centre with its
+    // velocity along the facing so it decelerates as it closes. The
+    // reference stages this ship in the linked neighbour (Fleet.cpp:359-367:
+    // SetSystem(source), Place(pos, Point(), angle)) and it crosses here
+    // through hyperspace; the entered system sees the exit, not a stationary
+    // pop-in inside an entry ring.
+    const facingDeg = rand() * 360;
+    const facingSteps = degreesToSteps(facingDeg);
+    const distance = ctx.entryDistance ?? HYPERSPACE_EXIT_DISTANCE;
+    const exit = hyperspaceExitPosition(ctx.center.x, ctx.center.y, facingSteps, distance);
+    x = exit.x;
+    y = exit.y;
+    facing = facingDeg;
+    // The velocity along the facing (toward the centre) at the reference's
+    // exit speed — the exit deceleration brings it down as it arrives.
+    const fu = facingUnit(facingSteps);
+    const speed = hyperspaceExitVelocity(physics);
+    vx = fu.x * speed;
+    vy = fu.y * speed;
     ctx.visuals.push({ kind: 'warp-in', x, y });
   } else {
     // Placed already in action around a planet (Fleet::Place): an annulus
