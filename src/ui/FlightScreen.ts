@@ -366,6 +366,17 @@ const SPRITE_WORLD_SCALE = 0.5;
 const STEP_SECONDS = 1 / 60;
 const MAX_STEPS_PER_FRAME = 8;
 
+// The nominal world boxes the flight view's <image> elements carry until
+// each sprite's natural size replaces them on load (issue #6 / SPEC-0009):
+// the placeholder stand-ins ride the same boxes, so a stand-in is the
+// right size from the first frame. The boxes are shared with the drawing
+// code (buildView / createTrafficEl) so the two cannot drift.
+const PLANET_BOX = 90;
+const MOON_BOX = 100;
+const STAR_BOX = 220;
+const SHIP_BOX_W = 25;
+const SHIP_BOX_H = 35;
+
 // Collision radii in world units. The reference sweeps a projectile against
 // the ship's sprite mask (CollisionSet.cpp:188-190) and the asteroid field's
 // own masks (AsteroidField.cpp:127-155); one circle per hull and one per rock
@@ -719,6 +730,29 @@ export function alarmLatch(
   if (!hasHostiles)
     return { alarmTime: 0, hadHostiles: false, fire: false };
   return { alarmTime: 0, hadHostiles: state.hadHostiles, fire: false };
+}
+
+// The stand-in kinds for a sprite that has not loaded yet (issue #6 /
+// SPEC-0009). The reference serves content from local disk, so its sprites
+// appear effectively instantly and it has no placeholder state; this build
+// delivers sprites over a CDN that can lag, and a sprite family whose every
+// spelling fails draws nothing forever — the stand-in is this build's
+// delivery mitigation (DESIGN.md §10).
+export type SpritePlaceholderKind = 'planet' | 'moon' | 'star' | 'ship';
+
+// The stand-in radius per kind: each placeholder rides the nominal world
+// box its <image> element carries, so the stand-in is the right size from
+// the first frame. Bodies get a disc at half the box's side; ships get a
+// glow orb at half the hull box's longer side (it wraps the 25×35 hull at
+// the default zoom). Pure so the geometry is pinned headless
+// (FlightScreen.test.ts); the DOM wiring is buildView / createTrafficEl.
+export function spritePlaceholderRadius(kind: SpritePlaceholderKind): number {
+  switch (kind) {
+    case 'planet': return PLANET_BOX / 2;
+    case 'moon': return MOON_BOX / 2;
+    case 'star': return STAR_BOX / 2;
+    case 'ship': return SHIP_BOX_H / 2;
+  }
 }
 
 // The player's autopilot modes — the reference's autoPilot commands
@@ -1641,13 +1675,18 @@ export class FlightScreen {
     for (const placement of scene.stars) {
       const star = document.createElementNS(SVG_NS, 'image');
       this.setSpriteFrame0(star, this.starSpriteCandidates(placement.star.sprite));
-      star.setAttribute('x', '-110');
-      star.setAttribute('y', '-110');
-      star.setAttribute('width', '220');
-      star.setAttribute('height', '220');
+      star.setAttribute('x', String(-STAR_BOX / 2));
+      star.setAttribute('y', String(-STAR_BOX / 2));
+      star.setAttribute('width', String(STAR_BOX));
+      star.setAttribute('height', String(STAR_BOX));
       star.setAttribute('class', 'flight-star');
       star.setAttribute('transform', `translate(${placement.x}, ${placement.y})`);
+      // The stand-in while the sprite loads (issue #6): a dark disc at the
+      // star's nominal box, removed when the sprite arrives and kept when
+      // it never does (REQ-0009.1/.2/.3).
+      const disc = this.placeholderDisc(placement.x, placement.y, 'star');
       star.addEventListener('load', () => {
+        disc.remove();
         const w = (star as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
         const h = (star as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
         if (w > 0 && h > 0) {
@@ -1659,7 +1698,7 @@ export class FlightScreen {
           star.setAttribute('height', String(sh));
         }
       });
-      this.worldGroup.appendChild(star);
+      this.worldGroup.append(disc, star);
     }
 
     // Regular asteroids and minables — the system's real counts and energies,
@@ -1717,10 +1756,10 @@ export class FlightScreen {
       }
       const spriteEl = document.createElementNS(SVG_NS, 'image');
       this.setSpriteFrame0(spriteEl, planetSpriteFrame0(planet.sprite));
-      spriteEl.setAttribute('x', String(pos.x - 45));
-      spriteEl.setAttribute('y', String(pos.y - 45));
-      spriteEl.setAttribute('width', '90');
-      spriteEl.setAttribute('height', '90');
+      spriteEl.setAttribute('x', String(pos.x - PLANET_BOX / 2));
+      spriteEl.setAttribute('y', String(pos.y - PLANET_BOX / 2));
+      spriteEl.setAttribute('width', String(PLANET_BOX));
+      spriteEl.setAttribute('height', String(PLANET_BOX));
       spriteEl.setAttribute('class', 'flight-planet');
       spriteEl.setAttribute('data-planet-name', planet.name ?? '');
       // The sprite follows its orbiting placement (updatePlanetTransforms);
@@ -1728,7 +1767,12 @@ export class FlightScreen {
       const entry: PlanetElEntry =
         { el: spriteEl, label, placement, sw: 0, sh: 0, last: '' };
       this.planetEls.push(entry);
+      // The stand-in while the sprite loads (issue #6): a dark disc at the
+      // planet's nominal box, removed when the sprite arrives and kept when
+      // it never does (REQ-0009.1/.2/.3).
+      const disc = this.placeholderDisc(pos.x, pos.y, 'planet');
       spriteEl.addEventListener('load', () => {
+        disc.remove();
         const w = (spriteEl as unknown as { naturalWidth?: number }).naturalWidth ?? 180;
         const h = (spriteEl as unknown as { naturalHeight?: number }).naturalHeight ?? 180;
         entry.sw = w * SPRITE_WORLD_SCALE;
@@ -1745,30 +1789,34 @@ export class FlightScreen {
         }
       });
       spriteEl.addEventListener('error', () => {
-        if (planet.name) this.planetRadii.set(planet, 45);
+        if (planet.name) this.planetRadii.set(planet, PLANET_BOX / 2);
       });
-      this.worldGroup.appendChild(spriteEl);
+      this.worldGroup.append(disc, spriteEl);
     }
 
     // Moons — scenery on their planets, never landable.
     for (const placement of scene.moons) {
       const moon = document.createElementNS(SVG_NS, 'image');
       this.setSpriteFrame0(moon, planetSpriteFrame0(placement.moon.sprite));
-      moon.setAttribute('x', String(placement.x - 50));
-      moon.setAttribute('y', String(placement.y - 50));
-      moon.setAttribute('width', '100');
-      moon.setAttribute('height', '100');
+      moon.setAttribute('x', String(placement.x - MOON_BOX / 2));
+      moon.setAttribute('y', String(placement.y - MOON_BOX / 2));
+      moon.setAttribute('width', String(MOON_BOX));
+      moon.setAttribute('height', String(MOON_BOX));
       moon.setAttribute('class', 'flight-moon');
       const moonEntry: { el: SVGImageElement; placement: MoonPlacement; sw: number; sh: number; last: string } =
         { el: moon, placement, sw: 0, sh: 0, last: '' };
       this.moonEls.push(moonEntry);
+      // The stand-in while the sprite loads (issue #6), as for the stars
+      // and planets (REQ-0009.1/.2/.3).
+      const disc = this.placeholderDisc(placement.x, placement.y, 'moon');
       moon.addEventListener('load', () => {
+        disc.remove();
         const w = (moon as unknown as { naturalWidth?: number }).naturalWidth ?? 100;
         const h = (moon as unknown as { naturalHeight?: number }).naturalHeight ?? 100;
         moonEntry.sw = w * SPRITE_WORLD_SCALE;
         moonEntry.sh = h * SPRITE_WORLD_SCALE;
       });
-      this.worldGroup.appendChild(moon);
+      this.worldGroup.append(disc, moon);
     }
 
     // Over the planets, in the reference's draw order (Engine.cpp:1690-1694):
@@ -1787,11 +1835,17 @@ export class FlightScreen {
     const shipImg = document.createElementNS(SVG_NS, 'image');
     const flagshipSprite = this.player.flagship()?.model.sprite;
     if (flagshipSprite) this.setSpriteFrame0(shipImg, shipSpriteFrame0(flagshipSprite));
-    shipImg.setAttribute('x', '-12.5');
-    shipImg.setAttribute('y', '-17.5');
-    shipImg.setAttribute('width', '25');
-    shipImg.setAttribute('height', '35');
+    shipImg.setAttribute('x', String(-SHIP_BOX_W / 2));
+    shipImg.setAttribute('y', String(-SHIP_BOX_H / 2));
+    shipImg.setAttribute('width', String(SHIP_BOX_W));
+    shipImg.setAttribute('height', String(SHIP_BOX_H));
+    // The stand-in while the sprite loads (issue #6): the flagship is the
+    // player's own ship, so its glow reads the PLAYER relation (the same
+    // shipRadarType arm the radar's own-ship dot takes, Engine.cpp:96-97);
+    // it rides the ship group's per-frame transform (REQ-0009.4/.5).
+    const flagshipGlow = this.shipGlow('player');
     shipImg.addEventListener('load', () => {
+      flagshipGlow.remove();
       // The reference draws ship sprites at half their natural size at the
       // default view zoom (Drawable.h) — one sprite pixel is two world units.
       const w = (shipImg as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
@@ -1815,7 +1869,7 @@ export class FlightScreen {
         }
       }
     });
-    this.shipsGroup.appendChild(shipImg);
+    this.shipsGroup.append(flagshipGlow, shipImg);
     // The thruster flames — one slot per engine point, the generic fallback
     // for the kinds the hull declares none of (buildFlames).
     this.buildFlames();
@@ -1836,6 +1890,51 @@ export class FlightScreen {
     window.addEventListener('resize', this.resizeHandler);
     this.updateCamera();
     this.refreshShipTransform();
+  }
+
+  // --- the load-time stand-ins (issue #6 / SPEC-0009) ------------------------
+  // The reference serves content from local disk, so its sprites appear
+  // effectively instantly and it has no placeholder state; this build
+  // delivers sprites over a CDN that can lag, and a sprite family whose
+  // every spelling fails draws nothing forever. Until a sprite loads, a
+  // dark disc stands in for a stellar body and a relation-coloured glow
+  // orb for ships; both persist when the sprite never arrives
+  // (REQ-0009.1-.4). The stand-ins are decorative: pointer-events none,
+  // and they ride the existing transforms (the body discs are static, the
+  // traffic glow rides its ship group, the flagship glow rides the ship
+  // group) — no new per-frame work (REQ-0009.5).
+
+  // A stellar body's stand-in: a dark disc at the body's position, at half
+  // the nominal world box its <image> element carries.
+  private placeholderDisc(
+    cx: number,
+    cy: number,
+    kind: SpritePlaceholderKind,
+  ): SVGCircleElement {
+    const disc = document.createElementNS(SVG_NS, 'circle');
+    disc.setAttribute('cx', String(cx));
+    disc.setAttribute('cy', String(cy));
+    disc.setAttribute('r', String(spritePlaceholderRadius(kind)));
+    disc.setAttribute('class', 'flight-placeholder');
+    return disc;
+  }
+
+  // A ship's stand-in: a soft glow orb coloured by the ship's radar
+  // relation — the same shipRadarType classification the radar dots use
+  // (Engine.cpp:85-103), so the sky and the radar never disagree about
+  // friend-or-foe. A halo + core pair, the radar dot's own visual language.
+  private shipGlow(type: RadarType): SVGGElement {
+    const glow = document.createElementNS(SVG_NS, 'g');
+    glow.setAttribute('class', `flight-glow flight-glow--${type}`);
+    const radius = spritePlaceholderRadius('ship');
+    const halo = document.createElementNS(SVG_NS, 'circle');
+    halo.setAttribute('class', 'flight-glow-halo');
+    halo.setAttribute('r', String(radius));
+    const core = document.createElementNS(SVG_NS, 'circle');
+    core.setAttribute('class', 'flight-glow-core');
+    core.setAttribute('r', String(radius / 2));
+    glow.append(halo, core);
+    return glow;
   }
 
   // --- the thruster flames (the reference's engine flares) -------------------
@@ -2210,7 +2309,7 @@ export class FlightScreen {
   // landing or when they leave the boundary (the reference removes a landed
   // ship and stops drawing ships that leave the system).
   private traffic: TrafficShip[] = [];
-  private trafficEls: { el: SVGImageElement; ship: TrafficShip; last: string }[] = [];
+  private trafficEls: { el: SVGGElement; ship: TrafficShip; last: string }[] = [];
   // The ship targeted with T / by clicking it, and its ring marker.
   private targetShip: TrafficShip | null = null;
   private shipTargetMarker: SVGCircleElement | null = null;
@@ -2813,22 +2912,49 @@ export class FlightScreen {
     this.initTrafficFleet();
   }
 
-  // The sprite element for one traffic ship.
-  private createTrafficEl(ship: TrafficShip): SVGImageElement {
+  // The traffic ship's radar relation (the reference's Ship::RadarType,
+  // Engine.cpp:85-103, via shipRadarType): the radar dot's colour and the
+  // load-time glow's colour (issue #6) read this one call, so the sky and
+  // the radar never disagree about friend-or-foe.
+  private trafficShipRadarType(ship: TrafficShip): RadarType {
+    const isEnemyGov = this.politicsInstance
+      ? this.politicsInstance.isEnemy(PLAYER_GOVERNMENT, ship.government)
+      : false;
+    return shipRadarType({
+      disabled: ship.disabled,
+      // The mission NPCs fly for the player — the reference's IsYours /
+      // escort arm (Engine.cpp:98-99).
+      isYours: ship.npc,
+      governmentIsEnemy: isEnemyGov,
+      targetsPlayer: this.trafficAI.get(ship)?.targetId === 'player',
+    });
+  }
+
+  // The sprite element for one traffic ship. The ship rides a group: the
+  // glow stand-in (issue #6) and the sprite share the group's per-frame
+  // transform (updateTrafficTransforms), so the glow tracks the ship while
+  // its sprite is pending and no new per-frame work is added (REQ-0009.5).
+  private createTrafficEl(ship: TrafficShip): SVGGElement {
+    const group = document.createElementNS(SVG_NS, 'g');
     const img = document.createElementNS(SVG_NS, 'image');
     this.setSpriteFrame0(img, shipSpriteFrame0(ship.sprite));
     img.setAttribute('data-ship', ship.name);
-    img.setAttribute('x', '-12.5');
-    img.setAttribute('y', '-17.5');
-    img.setAttribute('width', '25');
-    img.setAttribute('height', '35');
+    img.setAttribute('x', String(-SHIP_BOX_W / 2));
+    img.setAttribute('y', String(-SHIP_BOX_H / 2));
+    img.setAttribute('width', String(SHIP_BOX_W));
+    img.setAttribute('height', String(SHIP_BOX_H));
     img.addEventListener('click', () => {
       this.targetShip = ship;
       this.audio.play('soft');
       this.setStatusMessage(`Targeted: ${ship.givenName}. H to hail.`);
       this.refreshShipTargetMarker();
     });
+    // The glow's relation is read once at creation: the glow lives only
+    // until the sprite loads, and the radar dot re-reads the classification
+    // on its own key changes (REQ-0009.4).
+    const glow = this.shipGlow(this.trafficShipRadarType(ship));
     img.addEventListener('load', () => {
+      glow.remove();
       // The reference draws ship sprites at half their natural size at the
       // default view zoom (Drawable.h) — one sprite pixel is two world
       // units, the same as the player's ship.
@@ -2845,8 +2971,9 @@ export class FlightScreen {
         this.trafficSpriteSizes.set(ship, { w: sw, h: sh });
       }
     });
-    this.trafficGroup?.appendChild(img);
-    return img;
+    group.append(glow, img);
+    this.trafficGroup?.appendChild(group);
+    return group;
   }
 
   // The flashes the traffic step produced: a hyperspace entry or exit, a
@@ -4317,21 +4444,11 @@ export class FlightScreen {
           continue;
         }
         dot.g.style.display = '';
-        const size = this.trafficSpriteSizes.get(ship) ?? { w: 25, h: 35 };
+        const size = this.trafficSpriteSizes.get(ship) ?? { w: SHIP_BOX_W, h: SHIP_BOX_H };
         const disc = radarDotDisc(radarDotSize(size.w, size.h));
         dot.core.setAttribute('r', String(Math.max(0.4, disc.core)));
         dot.halo.setAttribute('r', String(Math.max(0.4, disc.halo)));
-        const isEnemyGov = this.politicsInstance
-          ? this.politicsInstance.isEnemy(PLAYER_GOVERNMENT, ship.government)
-          : false;
-        const type = shipRadarType({
-          disabled: ship.disabled,
-          // The mission NPCs fly for the player — the reference's IsYours /
-          // escort arm (Engine.cpp:98-99).
-          isYours: ship.npc,
-          governmentIsEnemy: isEnemyGov,
-          targetsPlayer: this.trafficAI.get(ship)?.targetId === 'player',
-        });
+        const type = this.trafficShipRadarType(ship);
         const className = `flight-radar-dot--${type}`;
         if (dot.g.getAttribute('class') !== className) dot.g.setAttribute('class', className);
       }

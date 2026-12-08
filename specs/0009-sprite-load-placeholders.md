@@ -77,17 +77,17 @@ the cache heals.
 
 ## Tasks
 
-- [ ] Nominal-box constants and `spritePlaceholderRadius` (REQ-0009.1,
+- [x] Nominal-box constants and `spritePlaceholderRadius` (REQ-0009.1,
   REQ-0009.4)
-- [ ] Placeholder discs for stars, planets and moons; removal on load
+- [x] Placeholder discs for stars, planets and moons; removal on load
   (REQ-0009.1, REQ-0009.2, REQ-0009.3)
-- [ ] Glow orbs for the flagship and traffic; `trafficShipRadarType`
+- [x] Glow orbs for the flagship and traffic; `trafficShipRadarType`
   extraction; removal on load (REQ-0009.4)
-- [ ] Pointer-events none; the glow riding existing transforms
+- [x] Pointer-events none; the glow riding existing transforms
   (REQ-0009.5)
-- [ ] Unit tests for the geometry (REQ-0009.1, REQ-0009.4)
-- [ ] e2e tests for both journeys (REQ-0009.1 – REQ-0009.4)
-- [ ] DESIGN.md §10 deviation row
+- [x] Unit tests for the geometry (REQ-0009.1, REQ-0009.4)
+- [x] e2e tests for both journeys (REQ-0009.1 – REQ-0009.4)
+- [x] DESIGN.md §10 deviation row
 - [ ] Frame-budget numbers after the change (REQ-0009.5)
 
 ## Tests

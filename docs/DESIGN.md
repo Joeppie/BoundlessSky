@@ -222,6 +222,7 @@ it changes the game's behavior:
 | The in-game date advances +1 day on system entry; daily events/economy do not run | Events/economy are Milestone 4. | Recorded — docs/LIMITS.md |
 | Side panel only — NPC ships, combat, the radar and the mini-map are all in the flight view now | The reference simulates the whole system; this build simulates traffic (ships + combat via the fleet/traffic port) and carries the ship radar + star-chart mini-map (closed 2026-12-06). The side panel is still absent. | Updated — docs/LIMITS.md |
 | No AUTOSTEER command | The reference's auto-turn-toward-target command; not yet wired. | Recorded — docs/LIMITS.md |
+| The flight view draws placeholder stand-ins while a sprite loads: a dark disc for planets, moons and stars, a relation-coloured glow orb for the flagship and traffic, kept when a sprite fails every spelling | The reference serves content from local disk, so its sprites appear effectively instantly and it has no placeholder state; this build delivers sprites over a CDN that can lag, and an exhausted sprite family draws nothing forever (issue #6). The stand-in is a delivery mitigation, not reference behaviour; the issue's open aesthetic questions (the disc's fog look, the glow palette and size, the asteroid/minable/flotsam treatment) stay with the owner. | Proposed — SPEC-0009; owner confirmation pending at review |
 
 ## 11. Decision log
 
