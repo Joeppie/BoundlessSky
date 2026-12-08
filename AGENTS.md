@@ -79,5 +79,5 @@ Before any behavior change:
 - critical paths (the stack's critical-path.md) route to lane C: no
   auto-merge, owner reads the spec diff and the escalations.
 
-Logs: `docs/review-log.md` (reviewer findings and dispositions),
-`docs/feedback-log.md` (failure evidence).
+Logs: `docs/feedback-log.md` (failure evidence); `docs/review-log.md` is
+deprecated — do not add entries (issue #13).

@@ -16,7 +16,7 @@ Copies in this repo (the stack repo is the single source of truth):
 
 Stays in the stack repo: constitution, critical-path list, gating,
 review protocol, triage lanes, shaping-log. This repo's logs:
-`docs/review-log.md`, `docs/feedback-log.md`.
+`docs/feedback-log.md`; `docs/review-log.md` is deprecated (issue #13).
 
 Nothing gates until its line in the stack's shaping-log.md says
 confirmed.

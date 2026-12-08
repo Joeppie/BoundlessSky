@@ -1,5 +1,11 @@
 # Review log
 
+> **Deprecated — do not add entries.** Owner instruction 2026-12-08 (issue #13):
+> "The review log should go. Deprecate that." The entries below are the
+> historical record. The successor for reviewer-finding dispositions is an
+> open owner decision (issue #13, scope item 3). The stack's review protocol
+> still names this file; its update rides standards review + owner merge.
+
 One line per reviewer finding, when we disposition it.
 Format: date | change set | finding | disposition (accepted/rejected) | pattern | degraded review (yes/no)
 
