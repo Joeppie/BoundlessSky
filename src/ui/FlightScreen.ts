@@ -5819,9 +5819,13 @@ export class FlightScreen {
       this.engageStop();
       return true;
     }
-    // The reference's jump key is 'j' (keys.txt "Initiate hyperspace jump");
-    // Space and R stay as alternates.
-    if (event.key === ' ' || canonical === 'j' || event.key === 'r' || event.key === 'R') {
+    // The reference's jump key is 'j' (keys.txt:14 "Initiate hyperspace
+    // jump" 106) — and only 'j': keys.txt binds nothing to Space (no
+    // SDLK_SPACE entry), so Space is inert in the flight view as in the
+    // reference (issue #10, SPEC-0006). R's reference command is "Select
+    // nearest hostile ship" (keys.txt:16, 114), which the port does not
+    // model; R stays inert rather than jump.
+    if (canonical === 'j') {
       event.preventDefault();
       this.engageJump();
       return true;

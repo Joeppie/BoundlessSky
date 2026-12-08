@@ -64,11 +64,11 @@ the facing-nearest neighbor (issue #10's "unclear what is happening").
 
 ## Tasks
 
-- [ ] FlightScreen.ts handleKey: drop Space and R from the jump binding —
+- [x] FlightScreen.ts handleKey: drop Space and R from the jump binding —
   J only (REQ-0006.1, REQ-0006.2, REQ-0006.3).
-- [ ] e2e `flight.spec.ts`: the Space/R-inert + J-engages test
+- [x] e2e `flight.spec.ts`: the Space/R-inert + J-engages test
   (REQ-0006.1, REQ-0006.2, REQ-0006.3).
-- [ ] DESIGN.md §10's entry and docs/LIMITS.md's "Jumping": the jump key
+- [x] DESIGN.md §10's entry and docs/LIMITS.md's "Jumping": the jump key
   is J or the Jump button — no Space/R.
 - [ ] docs/feedback-log.md: record the mutation-gate note — the changed
   hunk is DOM-bound key dispatch; the e2e test pins it and the vitest
