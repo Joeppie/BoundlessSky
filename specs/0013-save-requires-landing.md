@@ -1,8 +1,8 @@
 # SPEC-0013 — Saving is refused while the ship is not landed
 
-Status: proposed — issue #29 (owner, 2026-12-08) reports the deviation and asks
-for the reference's rule: no saves in flight, no precise in-system state. The
-status flips at merge per the template.
+Status: accepted — the owner merged 2026-12-09 (queue-resolution session).
+Issue #29 (owner, 2026-12-08) reports the deviation and asks for the
+reference's rule: no saves in flight, no precise in-system state.
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin; specs/TEMPLATE.md).
 
 Parity rows: docs/PARITY.md carries no save-gate row — the blob's substance is
