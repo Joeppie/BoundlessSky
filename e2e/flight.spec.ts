@@ -38,16 +38,29 @@ async function startPilotAndBuyShip(page: Page) {
   await expect(page.locator('.shipyard-screen')).toBeVisible();
   await page.locator('.shipyard-leave').click();
 
-  // Accept the first quest — walk the choices in order.
+  // Accept the first quest — walk the conversation: [done] visible → click
+  // it, else click the first choice. The offered quest is random per pilot
+  // and quests differ in conversation length, so the walk polls instead of
+  // counting a fixed three (issue #44 — a fixed-count loop runs out on a
+  // longer quest and the conversation waits for input forever). The bounded
+  // iteration count is only a backstop against an endless walk.
   await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
-  await page.locator('.conversation-choice').first().click();
-  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
-  await page.locator('.conversation-choice').first().click();
-  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
-  await page.locator('.conversation-choice').first().click();
-  await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
-  await page.locator('.conversation-done').click();
+  let finished = false;
+  for (let i = 0; i < 20 && !finished; i += 1) {
+    const done = page.locator('.conversation-done').first();
+    if (await done.isVisible().catch(() => false)) {
+      await done.click();
+      finished = true;
+      break;
+    }
+    const choice = page.locator('.conversation-choice').first();
+    if (await choice.isVisible().catch(() => false)) {
+      await choice.click();
+      continue;
+    }
+    await page.waitForTimeout(150); // neither is up yet — the next node has not rendered
+  }
+  expect(finished, 'the quest conversation never reached [done]').toBe(true);
 
   // Back on the planet menu — no splash: the player never left the planet.
   await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
