@@ -1,6 +1,7 @@
 # SPEC-0012 — Options screen: customizable key bindings
 
-Status: proposed
+Status: accepted — the owner accepted the documented defaults and merged
+2026-12-09 (queue-resolution session; issue #27).
 Pin: 14240c0 (agentic-stack, docs/STACK.md)
 
 Parity rows: PARITY.md "Flight movement + commands" (the dispatch side —
@@ -70,7 +71,10 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
 
 1. Screen placement: main menu only. The reference reaches Preferences from
    the main menu; the flight view keeps its Menu-button path to the menu. No
-   new flight-view key opens the screen.
+   new flight-view key opens the screen. The main menu's Options button
+   carries the port's 'O'/'o' key and its 'O' keycap hint — a port-side
+   addition the reference does not have (its Preferences is a menu button,
+   bound to no key); recorded here per the review finding (PR #34).
 2. Scope: an options screen whose first (and today only) page is Controls —
    keys only. No placeholder settings pages: the port models no other
    settings yet, and dead placeholders would be UI with nothing behind them.
