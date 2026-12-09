@@ -77,17 +77,21 @@ async function stopShip(page: Page) {
   await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
 }
 
-// Issue #42: the flight phase produces two conversation forms, and a test
-// that waits on a flight outcome must walk whichever one appears — the
+// Issue #42: two conversation forms appear during the flight phase, and a
+// test that waits on a flight outcome must walk whichever one appears — the
 // reference's panel push before the action's half runs (MissionAction.cpp:
 // 319-354). (1) The landing-time mission offer: a full screen replacement
-// (Game's offerMission → showScreen — the flight screen is gone underneath,
-// the conversation carries `.screen.conversation-screen.is-visible`). (2)
-// The flight view's hosted timer-fire overlay (FlightScreen.showNextTimer-
-// Fire — a ConversationScreen or DialogScreen appended to the flight element,
-// which never carries `.is-visible`). One step per call: the done button
-// when it shows (the dialog's OK carries it too), otherwise the first
-// choice; the caller polls, so a multi-step conversation advances.
+// (Game's offerMission → showScreen — the flight screen is gone underneath).
+// (2) The flight view's hosted timer-fire overlay (FlightScreen.
+// showNextTimerFire — a ConversationScreen or DialogScreen appended to the
+// flight element). Both carry `.is-visible` via mount/playEnter — the hosted
+// one a frame later (rAF) — and `.screen` is pointer-events:none without it,
+// so the helper matches any visible conversation/dialog screen
+// class-agnostically and retries each poll: during that frame gap a click
+// can fail the receives-events check, and the next poll lands it. One step
+// per call — the done button when it shows (the dialog's OK carries it too),
+// otherwise the first choice; the caller polls, so a multi-step conversation
+// advances.
 async function dismissVisibleConversation(page: Page): Promise<void> {
   for (const sel of ['.conversation-screen', '.dialog-screen']) {
     const screens = page.locator(sel);
@@ -103,11 +107,6 @@ async function dismissVisibleConversation(page: Page): Promise<void> {
       const choices = screen.locator('.conversation-choice');
       if ((await choices.count()) > 0) {
         await choices.first().click();
-        return;
-      }
-      const ok = screen.locator('.dialog-ok');
-      if ((await ok.count()) > 0) {
-        await ok.first().click();
         return;
       }
     }
