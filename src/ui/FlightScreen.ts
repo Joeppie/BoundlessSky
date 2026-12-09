@@ -25,6 +25,17 @@
 //     jump starts when IsReadyToJump() (Ship.cpp DoInitializeMovement);
 //   - any manual thrust/turn key cancels the autopilot (the reference's
 //     ShouldCancelAutopilot) — the target stays.
+// The ship orders (issue #26 / SPEC-0018): with a ship targeted, the HUD's
+// orders cluster offers Destroy / Incapacitate / Board — the ship's AI flies
+// the order (the owner: "make my current ship behave like an AI"; the
+// reference never auto-flies the player's ship in combat). Destroy pursues
+// and fires until the target is destroyed (the FIGHT order's finish-off
+// semantics, AI.cpp:608-612); Incapacitate fires until the target is
+// disabled, then holds; Board carries CanBoard's gate (AI.cpp:95-105) and
+// the reference's docking maneuver (Ship.cpp:5662-5700) — the friendly arm
+// repairs (Ship.cpp:2424-2430), the enemy arm's outcome is stubbed (issue
+// #31 sequences the parley after this lands). Any manual maneuver input
+// cancels the order, as it cancels the autopilot.
 // The pointer scheme (the owner-reported defects 3+4): a press on the map
 // (off a planet, ship or asteroid) is a pending tap until the hold threshold
 // (~220 ms) passes or the pointer drags — a tap is a click (target/select),
@@ -170,6 +181,22 @@ import {
   type CombatantView,
   type TrafficCombatState,
 } from '../game/TrafficCombat';
+import {
+  BOARD_APPROACH_RADIUS,
+  BOARD_APPROACH_SLOW,
+  type ShipOrder,
+  type ShipOrderKind,
+  type ShipOrderPhase,
+  attackOrderAim,
+  attackOrderStep,
+  boardDockStep,
+  boardGate,
+  canBoardTarget,
+  initialOrderPhase,
+  orderFireGate,
+  orderStatusText,
+  repairFriendlyTarget,
+} from '../game/ShipOrders';
 import { Personality } from '../game/Personality';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadPhrases } from '../data/PhraseData';
@@ -760,7 +787,7 @@ export function flightHelpGroups(): [string, string][] {
     ['flying', `${K('forward')} thrust — ${K('reverse')} reverse (stops the fastest way, then backs up) — ${K('left')} / ${K('right')} turn — ${K('stop')} stop`],
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
-    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — click an asteroid to select it`],
+    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — click an asteroid to select it`],
     ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
 }
@@ -832,6 +859,12 @@ export function warpStretch(pct: number): WarpStretch {
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
 type Autopilot = 'stop' | 'land' | 'jump' | null;
+
+// The active ship order (issue #26 / SPEC-0018), typed with the view's full
+// TrafficShip target: the order logic reads the OrderTarget subset (state,
+// dead, disabled), while the view reads the name, the government and the hull
+// values the order's outcomes write.
+type ActiveShipOrder = ShipOrder & { target: TrafficShip };
 
 // The hyperspace phases — the reference's DoHyperspaceLogic: 100 steps of
 // entry (the ship accelerates along its heading, HYPER_A/step), the system
@@ -913,6 +946,17 @@ export class FlightScreen {
   private timerOverlay: Panel | null = null;
   // The active autopilot mode (STOP / LAND / JUMP), or null.
   private autopilot: Autopilot = null;
+  // The active ship order (issue #26 / SPEC-0018) — Destroy / Incapacitate /
+  // Board against the targeted ship, flown by the AI without manual input.
+  // Mutually exclusive with the autopilot (REQ-0018.10); any manual maneuver
+  // input cancels it (REQ-0018.8). Null while no order runs.
+  private order: ActiveShipOrder | null = null;
+  // The last order's ending, for the e2e's outcome reads
+  // (debugLastOrderOutcome): the kind, the target's name and how it ended —
+  // 'destroyed' / 'lost' / 'cancelled' (manual input or a replaced order),
+  // 'repaired' (the friendly board) / 'boarded' (the enemy board, whose
+  // outcome is stubbed — SPEC-0018's Deviations).
+  private lastOrderOutcome: { kind: ShipOrderKind; targetName: string; detail: string } | null = null;
   // The takeoff grace (the owner-reported "ships taking off instantly land",
   // part ii): false until the ship has left the departure planet's radius —
   // the departure planet cannot be landed on before that (takeoffGraceActive).
@@ -976,6 +1020,17 @@ export class FlightScreen {
   // The transient message line (reference game messages, AI.cpp:4934+).
   private messageText: HTMLElement | null = null;
   private messageTimer: number | null = null;
+  // The ship-orders cluster (issue #26 / SPEC-0018): the targeted ship's
+  // readout and the three AI command buttons, beside the status cluster.
+  // Hidden while no ship is targeted (refreshOrdersHud).
+  private ordersCluster: HTMLElement | null = null;
+  private ordersTargetText: HTMLElement | null = null;
+  private destroyOrderButton: HTMLButtonElement | null = null;
+  private incapacitateOrderButton: HTMLButtonElement | null = null;
+  private boardOrderButton: HTMLButtonElement | null = null;
+  private lastOrdersHidden: boolean | null = null;
+  private lastOrdersLabel = '';
+  private lastOrderButtonsKey = '';
 
   // --- weapons and effects (src/game/Weapons.ts, src/render/EffectsLayer.ts) ---
   // The shader-drawn effects layer over the map (beams, bolts, impacts).
@@ -1277,6 +1332,31 @@ export class FlightScreen {
     // line, then the transient message.
     statusCluster.append(status, nav, message);
 
+    // The ship-orders cluster (issue #26 / SPEC-0018) — the target readout
+    // and the AI command buttons beside it: with a ship targeted, Destroy /
+    // Incapacitate / Board hand the ship to its AI (the owner: "if I target a
+    // vessel and click destroy/incapacitate/enter/board then I want this to
+    // work, without my necessarily needing to make all the movements
+    // myself"). Hidden while no ship is targeted (refreshOrdersHud).
+    const orders = document.createElement('div');
+    orders.className = 'flight-hud-cluster flight-hud-cluster--orders';
+    orders.style.display = 'none';
+    this.ordersCluster = orders;
+    const ordersTarget = document.createElement('div');
+    ordersTarget.className = 'flight-orders-target';
+    this.ordersTargetText = ordersTarget;
+    const ordersRow = document.createElement('div');
+    ordersRow.className = 'flight-orders-row';
+    this.destroyOrderButton = this.makeOrderButton('destroy', 'Destroy');
+    this.incapacitateOrderButton = this.makeOrderButton('incapacitate', 'Incapacitate');
+    this.boardOrderButton = this.makeOrderButton('board', 'Board');
+    ordersRow.append(
+      this.destroyOrderButton,
+      this.incapacitateOrderButton,
+      this.boardOrderButton,
+    );
+    orders.append(ordersTarget, ordersRow);
+
     // The meters cluster — speed and max speed as numbers, shields and hull
     // as the reference's levels.shields/hull with a bar under each (the
     // status-as-bars direction; the corner HUD's rings stay decorative 100%,
@@ -1393,7 +1473,7 @@ export class FlightScreen {
     }
     helpPanel.appendChild(hint);
 
-    hud.append(statusCluster, meters, armament, commands, helpPanel);
+    hud.append(statusCluster, orders, meters, armament, commands, helpPanel);
 
     const inner = document.createElement('div');
     inner.className = 'flight-inner';
@@ -1661,6 +1741,20 @@ export class FlightScreen {
     } else {
       button.textContent = label;
     }
+    return button;
+  }
+
+  // One ship-order button (issue #26 / SPEC-0018): the label carries no
+  // keycap — the orders are buttons-only, and the reference's B ("Board
+  // selected ship") rides with the key-bindings parity issue (issue #26's UI
+  // note: "Keys optional").
+  private makeOrderButton(kind: ShipOrderKind, label: string): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `flight-button flight-button--${kind}`;
+    button.textContent = label;
+    button.addEventListener('mouseenter', () => this.audio.play('soft'));
+    button.addEventListener('click', () => this.engageShipOrder(kind));
     return button;
   }
 
@@ -3452,6 +3546,150 @@ export class FlightScreen {
     return spawned;
   }
 
+  // --- the ship-order debug surface (e2e ship-orders.spec.ts) -----------------
+  // The order tests spawn their targets and read the order's state through
+  // these hooks (the quest-line debug hooks' pattern — Game.ts passes them
+  // through to window.__boundlessSky); they add no game-facing feature.
+
+  // Spawn one armed hull of `government` 450 behind the player, with the
+  // "staying" personality: it holds its ground instead of roaming, so the
+  // test's target stays in-system for the test's window (an ordinary traffic
+  // ship roams and may jump out mid-test). The options seed the combat
+  // adapter: `disabled` latches the disabled state (the board tests' target),
+  // `hullFraction` sets the hull to that fraction of the max with the shields
+  // dropped (the destroy/incapacitate tests' time-to-kill), `shields` drops
+  // them on their own. Returns the ship's unique given name, or null while
+  // the catalog has not loaded or the view is gone.
+  debugSpawnOrderTarget(
+    government: string,
+    opts: { disabled?: boolean; hullFraction?: number; shields?: number } = {},
+  ): string | null {
+    if (this.destroyed) return null;
+    const tick = this.trafficFleet;
+    if (!tick?.catalog) return null;
+    // The first armed hull in the catalog — the swarm's pool rule, so the
+    // spawn is deterministic per build.
+    const pool = [...tick.catalog.values()].filter((model) =>
+      model.outfits.some((o) => this.weaponInfos?.get(o.name)?.spec),
+    );
+    if (pool.length === 0) return null;
+    const model = pool[0];
+    const installed: InstalledOutfit[] = [];
+    for (const entry of model.outfits) {
+      const outfit = tick.outfitCatalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
+    }
+    // 450 behind the player, facing AWAY from the player (the makeSwarmShip
+    // geometry, single slot): a "staying" hull never turns (the hold branch
+    // commands no rotation), so facing away keeps its combat AI's aim error
+    // at ~180° — the target holds ground and never shoots, and the test
+    // measures the player's order, not a gunfight.
+    const facingRad = (stepsToDegrees(this.state.facing) * Math.PI) / 180;
+    const backX = -Math.sin(facingRad);
+    const backY = Math.cos(facingRad);
+    const radius = 450;
+    let givenName = model.name;
+    let suffix = 2;
+    while (this.traffic.some((s) => s.givenName === givenName)) {
+      givenName = `${model.name} ${suffix}`;
+      suffix += 1;
+    }
+    const ship = assembleTrafficShip(
+      model,
+      installed,
+      government,
+      ['staying'],
+      this.state.x + backX * radius,
+      this.state.y + backY * radius,
+      this.state.vx,
+      this.state.vy,
+      stepsToDegrees(this.state.facing) + 180,
+      0,
+      null,
+    );
+    ship.givenName = givenName;
+    if (opts.disabled) ship.disabled = true;
+    this.traffic.push(ship);
+    // The options read the combat adapter (built lazily from the catalog —
+    // force it here so the seed lands before the first weapon step).
+    const entry = this.trafficCombatant(ship);
+    if (entry) {
+      if (opts.shields !== undefined) entry.combat.shields = opts.shields;
+      if (opts.hullFraction !== undefined) {
+        entry.combat.shields = 0;
+        entry.combat.hull = Math.max(
+          1,
+          Math.floor(entry.combat.maxHull * opts.hullFraction),
+        );
+      }
+      if (opts.disabled) entry.combat.hull = Math.max(0, ship.minimumHull - 1);
+    }
+    return givenName;
+  }
+
+  // Target the ship by the given name debugSpawnOrderTarget returned (the
+  // e2e's deterministic target pick — the nearest-ship paths depend on the
+  // sky's contents).
+  debugTargetShipByName(name: string): boolean {
+    const ship = this.traffic.find((s) => s.givenName === name && !s.dead);
+    if (!ship) return false;
+    this.applyShipTarget(ship, `Targeted: ${ship.givenName}. H to hail.`);
+    return true;
+  }
+
+  // The active order's state — the e2e's assertions read it (the order's
+  // kind and phase, and the target's name, latches and hull).
+  orderState(): {
+    kind: ShipOrderKind;
+    phase: ShipOrderPhase;
+    targetName: string;
+    targetDead: boolean;
+    targetDisabled: boolean;
+    targetHull: number;
+    targetMaxHull: number;
+  } | null {
+    const order = this.order;
+    if (!order) return null;
+    const entry = this.trafficCombat.get(order.target);
+    return {
+      kind: order.kind,
+      phase: order.phase,
+      targetName: order.target.givenName,
+      targetDead: order.target.dead,
+      targetDisabled: order.target.disabled,
+      targetHull: entry?.combat.hull ?? -1,
+      targetMaxHull: entry?.combat.maxHull ?? -1,
+    };
+  }
+
+  // The last order's ending (see lastOrderOutcome): the e2e reads the
+  // detail — 'destroyed' / 'lost' / 'cancelled' / 'repaired' / 'boarded'.
+  debugLastOrderOutcome(): { kind: ShipOrderKind; targetName: string; detail: string } | null {
+    return this.lastOrderOutcome;
+  }
+
+  // One ship's live state by its given name — the e2e reads the repaired
+  // friendly's hull and disabled flag after the board order ended (the
+  // order's own state is gone by then).
+  debugShipState(name: string): {
+    disabled: boolean;
+    dead: boolean;
+    hull: number;
+    maxHull: number;
+    minimumHull: number;
+  } | null {
+    const ship = this.traffic.find((s) => s.givenName === name);
+    if (!ship) return null;
+    const entry = this.trafficCombat.get(ship);
+    return {
+      disabled: ship.disabled,
+      dead: ship.dead,
+      hull: entry?.combat.hull ?? -1,
+      maxHull: entry?.combat.maxHull ?? -1,
+      minimumHull: ship.minimumHull,
+    };
+  }
+
   // The performance harness's window into the view (scripts/perf-swarm.mjs).
   debugStats(): {
     traffic: number;
@@ -3562,33 +3800,47 @@ export class FlightScreen {
         facing: stepsToDegrees(this.state.facing),
       },
       // The fire command: Tab held (keys.txt:7), blocked while the star map
-      // or a fired action's panel takes the keyboard.
-      firing: this.firingHeld && !this.mapOpen && !this.timerOverlay,
+      // or a fired action's panel takes the keyboard — or an attack order
+      // (issue #26 / SPEC-0018) whose aim gate is open (REQ-0018.2/.3): the
+      // orders fire the ship's weapons automatically.
+      firing: (this.firingHeld || this.orderAutoFireReady())
+        && !this.mapOpen && !this.timerOverlay,
       // The turret aim target: the current target ship (T / the click / the
       // targeting row) — the reference's AimTurrets target (AI.cpp:3830-
-      // 3864). Null when no ship is targeted: the turrets swing back to
-      // facing forward (the focused branch, AI.cpp:3892-3903).
-      turretTarget: this.targetShip && !this.targetShip.dead
-        ? {
-          x: this.targetShip.state.x,
-          y: this.targetShip.state.y,
-          vx: this.targetShip.state.vx,
-          vy: this.targetShip.state.vy,
-        }
-        : null,
+      // 3864). While a ship order runs, the order's target leads: the ship
+      // fires at what its order fires at. Null when no ship is targeted: the
+      // turrets swing back to facing forward (the focused branch,
+      // AI.cpp:3892-3903).
+      turretTarget: (() => {
+        const aimShip = this.order && !this.order.target.dead
+          ? this.order.target
+          : (this.targetShip && !this.targetShip.dead ? this.targetShip : null);
+        return aimShip
+          ? {
+            x: aimShip.state.x,
+            y: aimShip.state.y,
+            vx: aimShip.state.vx,
+            vy: aimShip.state.vy,
+          }
+          : null;
+      })(),
       targets,
       asteroids,
       // The reference's government filter (CollisionSet.cpp:184-187): a
       // projectile hits a ship when that ship is an enemy of the shooter's
       // government or is the shooter's current target — friendly hulls let the
-      // shot pass through unless targeted (T/click). Before the politics data
-      // loads, everything is hittable (the reference always has governments).
+      // shot pass through unless targeted (T/click). An active ship order's
+      // target reads as the current target: the order IS the targeting while
+      // it runs (issue #26). Before the politics data loads, everything is
+      // hittable (the reference always has governments).
       hittable: (c) => {
         const entry = this.trafficCombatById.get(c.id);
         if (!entry) return false;
         const politics = this.trafficFleet?.politics ?? null;
         if (!politics) return true;
-        return politics.isEnemy(PLAYER_GOVERNMENT, entry.ship.government) || this.targetShip === entry.ship;
+        return politics.isEnemy(PLAYER_GOVERNMENT, entry.ship.government)
+          || this.targetShip === entry.ship
+          || (this.order !== null && this.order.target === entry.ship);
       },
       rand: Math.random,
     });
@@ -3731,6 +3983,7 @@ export class FlightScreen {
   private onPlayerDestroyed(): void {
     this.gameOver = true;
     this.autopilot = null;
+    this.order = null;
     this.firingHeld = false;
     const pc = this.playerCombat;
     if (pc) this.effects?.addExplosion(pc.x, pc.y, 2);
@@ -5032,6 +5285,9 @@ export class FlightScreen {
       exitV: hyperspaceExitVelocity(this.physics),
     };
     this.autopilot = null;
+    // The handover ends any active ship order (REQ-0018.8's target-lost arm
+    // would end it on arrival; the jump ends it now).
+    this.order = null;
     // The reference's departure sound the moment the flagship begins entering
     // hyperspace (Engine.cpp:1801-1820): "hyperdrive" for a hyperdrive ship.
     // The flagship plays no arrival sound — the reference's "hyperdrive in" is
@@ -5106,6 +5362,8 @@ export class FlightScreen {
       total,
     };
     this.autopilot = null;
+    // The handover ends any active ship order (as beginJump does).
+    this.order = null;
   }
 
   private stepLanding(): void {
@@ -5186,8 +5444,15 @@ export class FlightScreen {
       || steer !== null || this.touchThrust;
     if (manual) {
       this.autopilot = null;
+      // REQ-0018.8: the ship order's cancel rides the autopilot's rule — the
+      // same raw-input read; the target stays selected.
+      this.cancelShipOrder();
       return keyboard;
     }
+    // The active ship order's movement (REQ-0018.2/.3/.5) — orders and
+    // autopilots are mutually exclusive (REQ-0018.10), so the order branch
+    // runs before the autopilot's.
+    if (this.order) return this.orderInput();
     if (!this.autopilot) return keyboard;
 
     if (this.autopilot === 'stop') {
@@ -5270,6 +5535,9 @@ export class FlightScreen {
   // any speed while over the radius.
   private engageLand(): void {
     if (!this.physics || this.landing || this.hyperspace) return;
+    // REQ-0018.10: the command slot is one — issuing LAND cancels an active
+    // ship order (the reference's autopilot-cancel rule, AI.cpp:64-77).
+    this.cancelShipOrder();
     if (!this.targetPlanet) {
       // A bare L with nothing targeted lands on the nearest planet instead of
       // only posting a hint.
@@ -5345,6 +5613,8 @@ export class FlightScreen {
   // with the FAILURE sound.
   private engageJump(): void {
     if (!this.physics || this.hyperspace) return;
+    // REQ-0018.10: issuing JUMP cancels an active ship order.
+    this.cancelShipOrder();
     if (this.landing) {
       this.setStatusMessage('You cannot jump while landing.');
       this.audio.play('failure');
@@ -5372,7 +5642,217 @@ export class FlightScreen {
   // The STOP command (Shift+S): the reference's Stop order runs until stopped.
   private engageStop(): void {
     if (!this.physics || this.landing || this.hyperspace) return;
+    // REQ-0018.10: issuing STOP cancels an active ship order.
+    this.cancelShipOrder();
     this.autopilot = 'stop';
+  }
+
+  // --- ship orders (issue #26 / SPEC-0018) ------------------------------------
+
+  // The AI command buttons' engage gates (REQ-0018.1/.4): the ship must be
+  // flyable (not landing, not in hyperspace, not destroyed) and a living ship
+  // targeted; Board additionally carries the reference's CanBoard gate — the
+  // target disabled (the stranded arm has no model: no fuel/energy model
+  // here, SPEC-0018's Deviations). A refusal posts the status message with
+  // the FAILURE sound, the way the other command failures do.
+  //
+  // The reference never auto-flies the player's ship in combat (issue #26's
+  // premise — the owner: "make my current ship behave like an AI"); the
+  // pursuit reuses the traffic attack AI's steering (src/game/TrafficCombat.ts)
+  // and the reference's FIGHT order's finish-off semantics for a disabled
+  // target (AI.cpp:608-612). Boarding follows the reference's board order
+  // (AI.cpp:2054's MoveTo + Command::BOARD) and its docking maneuver
+  // (Ship.cpp:5662-5700); the enemy boarding outcome is stubbed at initiation
+  // — boarding combat and issue #31's parley are not modeled (SPEC-0018's
+  // Deviations).
+  private engageShipOrder(kind: ShipOrderKind): void {
+    if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
+    const target = this.targetShip;
+    if (!target || target.dead) {
+      this.setStatusMessage('Target a ship first (T), then issue the order.');
+      this.audio.play('failure');
+      return;
+    }
+    if (kind === 'board' && !canBoardTarget(target)) {
+      this.setStatusMessage(`${target.givenName} cannot be boarded — it is not disabled.`);
+      this.audio.play('failure');
+      return;
+    }
+    this.audio.play('soft');
+    // One command slot (REQ-0018.10): the order cancels any active autopilot,
+    // as the reference's BOARD/maneuver commands cancel the autopilot actions
+    // (AI.cpp:64-77).
+    this.autopilot = null;
+    this.lastOrderOutcome = null;
+    this.order = { kind, phase: initialOrderPhase(kind, target), target };
+    const message = kind === 'destroy' ? `Destroying ${target.givenName}.`
+      : kind === 'incapacitate' ? `Incapacitating ${target.givenName}.`
+        : `Boarding ${target.givenName}.`;
+    this.setStatusMessage(message);
+    this.refreshOrdersHud();
+  }
+
+  // The order's cancel (REQ-0018.8): manual maneuver input ends the order —
+  // the reference's ShouldCancelAutopilot rule, the same raw-input read; the
+  // target stays selected. The autopilot engagements cancel it too
+  // (REQ-0018.10). Silent, as the reference's cancels are.
+  private cancelShipOrder(): void {
+    if (!this.order) return;
+    this.lastOrderOutcome = {
+      kind: this.order.kind,
+      targetName: this.order.target.givenName,
+      detail: 'cancelled',
+    };
+    this.order = null;
+  }
+
+  // One step of the active order's movement (REQ-0018.2/.3/.5). The automatic
+  // fire rides stepWeapons (orderAutoFireReady); the manual cancel rides
+  // commandInput's raw-input rule.
+  private orderInput(): FlightInput {
+    const order = this.order;
+    if (!order || !this.physics) return { ...NO_INPUT };
+    const target = order.target;
+    // The target lost — destroyed or left the system (REQ-0018.8): the order
+    // ends. The destroyed detail reads the combat adapter's hull (the
+    // destruction condition); a ship that jumped out or settled carries none.
+    if (target.dead || !this.traffic.includes(target)) {
+      const hull = this.trafficCombat.get(target)?.combat.hull;
+      this.lastOrderOutcome = {
+        kind: order.kind,
+        targetName: target.givenName,
+        detail: hull !== undefined && hull < 0 ? 'destroyed' : 'lost',
+      };
+      this.order = null;
+      return { ...NO_INPUT };
+    }
+    if (order.kind === 'destroy') {
+      // Pursue and fire until destroyed (REQ-0018.2) — the finish-off arm: a
+      // disabled target is still fired on (AI.cpp:608-612).
+      const reach = this.playerWeaponReach();
+      return attackOrderStep(this.state, this.physics, target, reach.projectileSpeed).input;
+    }
+    if (order.kind === 'incapacitate') {
+      if (order.phase === 'attack' && target.disabled) {
+        // The disable crossed (REQ-0018.3): cease fire, stop and hold.
+        order.phase = 'hold';
+        this.setStatusMessage(`${target.givenName} disabled — holding.`);
+      }
+      if (order.phase === 'hold') {
+        // The hold: the reference's Stop order runs until stopped, then the
+        // ship holds where it is (no commands; the order stays active for the
+        // status readout until it is cancelled).
+        const result = stopCommand(this.state, this.physics);
+        return result.done ? { ...NO_INPUT } : result.input;
+      }
+      const reach = this.playerWeaponReach();
+      return attackOrderStep(this.state, this.physics, target, reach.projectileSpeed).input;
+    }
+    // Board: the approach leg, then the docking maneuver.
+    const gate = boardGate(this.state, target.state);
+    if (!gate.closed) {
+      order.phase = 'close';
+      // The approach — the reference's MoveTo (40, 0.8) toward the target
+      // (AI.cpp:2054), stationary-point reduced (a boardable target is
+      // disabled, and a disabled ship drifts to a stop — ShipOrders' header).
+      return flyTo(
+        this.state,
+        this.physics,
+        target.state.x,
+        target.state.y,
+        BOARD_APPROACH_RADIUS,
+        BOARD_APPROACH_SLOW,
+      ).input;
+    }
+    order.phase = 'lock';
+    // The docking maneuver (Ship.cpp:5666-5698) replaces the step's thrust:
+    // the nudge moves the ship, and stepFlight integrates the matched
+    // velocity around it (the reference's DoMovement).
+    const dock = boardDockStep(this.state, target.state, this.physics.turnRate);
+    if (dock.initiated) this.initiateBoarding(target);
+    return { ...NO_INPUT };
+  }
+
+  // The boarding initiation (REQ-0018.6/.7) — Ship::Board's two arms
+  // (Ship.cpp:2415-2507): the friendly arm repairs the target (the hull
+  // raised to min(max(hull, minimumHull × 1.5), maxHull) and the disabled
+  // flag cleared; the fuel/energy transfer has no model — no fuel/energy
+  // model here, SPEC-0018's Deviations); the enemy arm's outcome (boarding
+  // combat, and issue #31's parley/demand surface) is not modeled — the
+  // order ends at initiation and reports the boarding.
+  private initiateBoarding(target: TrafficShip): void {
+    const politics = this.trafficFleet?.politics ?? null;
+    const enemy = politics ? politics.isEnemy(PLAYER_GOVERNMENT, target.government) : false;
+    this.order = null;
+    if (!enemy) {
+      const entry = this.trafficCombatant(target);
+      if (entry) {
+        const repair = repairFriendlyTarget({
+          hull: entry.combat.hull,
+          maxHull: entry.combat.maxHull,
+          minimumHull: target.minimumHull,
+          disabled: target.disabled,
+        });
+        entry.combat.hull = repair.hull;
+      }
+      target.disabled = false;
+      this.lastOrderOutcome = {
+        kind: 'board',
+        targetName: target.givenName,
+        detail: 'repaired',
+      };
+      // The reference posts no message for the hull repair itself (its
+      // friendly-arm messages cover the fuel/energy transfers); this line is
+      // the milestone's feedback, like "<name> destroyed."
+      this.setStatusMessage(`${target.givenName} repaired.`);
+    } else {
+      this.lastOrderOutcome = {
+        kind: 'board',
+        targetName: target.givenName,
+        detail: 'boarded',
+      };
+      this.setStatusMessage(`${target.givenName} boarded.`);
+    }
+    this.audio.play('normal');
+  }
+
+  // The player's weapon reach for the orders' fire gate — the same reads
+  // ensureTrafficCombat runs over the traffic mounts (the longest range, the
+  // fastest projectile for the lead estimate).
+  private playerWeaponReach(): { maxRange: number; projectileSpeed: number } {
+    let maxRange = 0;
+    let projectileSpeed = 0;
+    for (const mount of this.weaponSystem?.mounts ?? []) {
+      maxRange = Math.max(maxRange, mount.spec.range);
+      projectileSpeed = Math.max(
+        projectileSpeed,
+        mount.spec.velocity + mount.spec.randomVelocity / 2,
+      );
+    }
+    return { maxRange, projectileSpeed };
+  }
+
+  // The automatic fire gate (REQ-0018.2/.3): the attack orders fire without
+  // the fire key — the same facing-based stand-in the traffic combat AI's
+  // aimOk runs (TrafficCombat.ts's header): aimed inside the tolerance and
+  // the target inside weapon reach. The hold phase and the board order never
+  // fire (REQ-0018.3's cease-fire; boarding carries no guns).
+  private orderAutoFireReady(): boolean {
+    const order = this.order;
+    if (!order || !this.physics || !this.weaponSystem) return false;
+    if (order.kind !== 'destroy' && order.kind !== 'incapacitate') return false;
+    if (order.phase !== 'attack') return false;
+    const target = order.target;
+    if (target.dead) return false;
+    const { maxRange, projectileSpeed } = this.playerWeaponReach();
+    if (maxRange <= 0) return false;
+    const aim = attackOrderAim(this.state, target, projectileSpeed);
+    return orderFireGate(
+      stepsToDegrees(this.state.facing),
+      aim.aimDeg,
+      aim.dist,
+      maxRange,
+    );
   }
 
   private lastShipTransform = '';
@@ -5601,6 +6081,7 @@ export class FlightScreen {
     this.refreshStatus();
     this.refreshNav();
     this.refreshControls();
+    this.refreshOrdersHud();
     this.updateWarpStreaks();
   }
 
@@ -5645,6 +6126,10 @@ export class FlightScreen {
       text = this.hyperspace.phase === 'entering' ? 'entering hyperspace…' : 'exiting hyperspace…';
     } else if (this.landing) {
       text = 'landing…';
+    } else if (this.order) {
+      // The active ship order's readout (REQ-0018.9) — the kind and the
+      // target's name; the hold state for Incapacitate.
+      text = orderStatusText(this.order, this.order.target.givenName);
     } else if (this.autopilot === 'stop') {
       text = 'stopping…';
     } else if (this.autopilot === 'land' && this.targetPlanet) {
@@ -5739,6 +6224,56 @@ export class FlightScreen {
         this.lastLandDisabled = engageable;
         this.lastLandTitle = title;
       }
+    }
+  }
+
+  // The ship-orders cluster's refresh (issue #26 / SPEC-0018, REQ-0018.1):
+  // visible while a ship is targeted, with the target readout and the three
+  // order buttons' gates. Change-detected like the rest of the HUD — the loop
+  // runs 60×/sec and these writes land once per change.
+  private refreshOrdersHud(): void {
+    if (!this.ordersCluster || !this.ordersTargetText) return;
+    const ship = this.targetShip && !this.targetShip.dead ? this.targetShip : null;
+    const hidden = !ship;
+    if (hidden !== this.lastOrdersHidden) {
+      this.ordersCluster.style.display = hidden ? 'none' : '';
+      this.lastOrdersHidden = hidden;
+    }
+    if (!ship) return;
+    const label = `Target: ${ship.givenName}`;
+    if (label !== this.lastOrdersLabel) {
+      this.ordersTargetText.textContent = label;
+      this.lastOrdersLabel = label;
+    }
+    // The gates: Destroy/Incapacitate need a flyable ship and a living
+    // target; Board carries CanBoard's disabled gate (REQ-0018.4). The
+    // active order's button lights up (the status readout names it too).
+    const engageable = !!this.physics && !this.landing && !this.hyperspace && !this.gameOver;
+    const boardable = engageable && canBoardTarget(ship);
+    const activeKind = this.order?.kind ?? '';
+    // The ship's name rides the key: the button titles name the target, and
+    // a re-target with the same gates must still refresh them.
+    const key = `${engageable}|${boardable}|${activeKind}|${ship.givenName}`;
+    if (key === this.lastOrderButtonsKey) return;
+    this.lastOrderButtonsKey = key;
+    const busy = !engageable
+      ? (this.gameOver ? 'destroyed' : 'The ship is not flyable right now')
+      : '';
+    if (this.destroyOrderButton) {
+      this.destroyOrderButton.disabled = !engageable;
+      this.destroyOrderButton.title = busy || `Destroy ${ship.givenName}`;
+      this.destroyOrderButton.classList.toggle('is-active', activeKind === 'destroy');
+    }
+    if (this.incapacitateOrderButton) {
+      this.incapacitateOrderButton.disabled = !engageable;
+      this.incapacitateOrderButton.title = busy || `Incapacitate ${ship.givenName}`;
+      this.incapacitateOrderButton.classList.toggle('is-active', activeKind === 'incapacitate');
+    }
+    if (this.boardOrderButton) {
+      this.boardOrderButton.disabled = !boardable;
+      this.boardOrderButton.title = busy
+        || (boardable ? `Board ${ship.givenName}` : `${ship.givenName} must be disabled to board`);
+      this.boardOrderButton.classList.toggle('is-active', activeKind === 'board');
     }
   }
 
