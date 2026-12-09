@@ -3132,8 +3132,8 @@ button { font-family: inherit; }
 .flight-button--land:hover { border-color: rgba(143, 217, 143, 0.8); color: #bfe9bf; }
 .flight-button--land:disabled { background: var(--bg-panel-deep); border-color: var(--border-soft); color: var(--text-dim); }
 
-.flight-button--abort { color: var(--text-dim); border-color: var(--border-soft); }
-.flight-button--abort:hover { color: var(--text); border-color: var(--border); }
+.flight-button--ships { color: var(--text-dim); border-color: var(--border-soft); }
+.flight-button--ships:hover { color: var(--text); border-color: var(--border); }
 
 .flight-button--zoom { min-width: 2.2rem; padding: 0.45rem 0.6rem; }
 

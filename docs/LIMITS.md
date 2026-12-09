@@ -318,6 +318,14 @@ orbital positions, animated asteroids.
 - **No outfit installation** — outfits are resolved against the real outfit catalog
   and shown grouped by category, but there is no Buy/Install button (not modeled yet).
 - **No damage, no resources** — same as the corner HUD.
+- **The in-flight ships menu is viewing-only** — Escape in flight (and the
+  Esc button on the ship's HUD) opens this panel as a paused overlay over the
+  flight view (issue #28 / SPEC-0015 — the owner's choice of the Esc
+  destination, not the reference's main menu; the flight state is intact on
+  close). The fleet-cargo door is not offered in flight (the footer carries
+  Done alone; the planet-side panel keeps its cargo entry), and there is no
+  in-flight configuration — the warp interlude (issue #30) wants that
+  surface later.
 
 ## The Outfitter
 

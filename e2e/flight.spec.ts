@@ -383,3 +383,57 @@ test('sprite placeholders: the stand-ins swap out once the sprites load', async 
   await expect(page.locator('.flight-map circle.flight-placeholder')).toHaveCount(0, { timeout: 30_000 });
   await expect(page.locator('.flight-ship .flight-glow')).toHaveCount(0, { timeout: 30_000 });
 });
+
+// Escape in flight opens the ships menu — paused, over the flight view,
+// state intact on close (issue #28 / SPEC-0015). The reference binds Esc
+// to its main menu; the owner chose the ships menu (issue #28) — the
+// journey pins the port's behaviour.
+test('Escape in flight opens the ships menu, paused; closing returns to the same flight', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
+
+  // Coast with momentum: thrust past the takeoff drift, release.
+  await page.keyboard.down('w');
+  await page.waitForTimeout(1200);
+  await page.keyboard.up('w');
+  const coastSpeed = await speedReadout(page);
+  expect(coastSpeed).toBeGreaterThan(0);
+  await expect(page.locator('.flight-status')).toHaveText('coasting');
+
+  // Escape — the ships menu opens over the flight view: the flight screen
+  // stays mounted, and the planet menu (the pre-fix destination) never
+  // appears.
+  await page.keyboard.press('Escape');
+  const menu = page.locator('.flight-screen .playerinfo-screen');
+  await expect(menu).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('.planet-menu-screen')).toHaveCount(0);
+
+  // Paused: the coasting ship holds still — position and speed both frozen
+  // while the menu is open (the coast would move the ship; the HUD holds).
+  const ship = page.locator('.flight-ship');
+  const frozen = await ship.getAttribute('transform');
+  await page.waitForTimeout(1200);
+  expect(await ship.getAttribute('transform')).toBe(frozen);
+  expect(await speedReadout(page)).toBe(coastSpeed);
+
+  // Escape closes the menu — the overlay takes the keyboard.
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+
+  // The same flight resumes: no catch-up burst — the speed is the pause
+  // speed, the ship moves again (the coast resumed), and the controls
+  // respond.
+  expect(Math.abs((await speedReadout(page)) - coastSpeed)).toBeLessThanOrEqual(2);
+  await page.waitForTimeout(600);
+  expect(await ship.getAttribute('transform')).not.toBe(frozen);
+
+  // The on-screen Esc button mirrors the key; Done closes the menu. No
+  // cargo door in flight — the footer carries Done alone.
+  await page.locator('.flight-button--ships').click();
+  await expect(menu).toBeVisible({ timeout: 10_000 });
+  await expect(menu.locator('.playerinfo-cargo')).toHaveCount(0);
+  await page.locator('.playerinfo-done').click();
+  await expect(menu).toBeHidden();
+  await expect(page.locator('.flight-screen')).toBeVisible();
+});

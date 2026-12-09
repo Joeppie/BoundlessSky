@@ -719,7 +719,8 @@ export class Game {
         // from the lists built here.
         void this.runInFlightOffers({ facingDeg, targetPlanetName: planetName, speed });
       },
-      onAbort: () => this.enterPlanetMenu(),
+      // Esc in flight has no Game-level destination: FlightScreen opens the
+      // paused ships-menu overlay itself (issue #28 / SPEC-0015).
       onMenu: () => this.showScreen(this.menuScreen()),
     });
     this.flightView = screen;
