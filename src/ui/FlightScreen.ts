@@ -98,6 +98,7 @@
 
 import { createScreen, playEnter, type Panel } from './Panel';
 import { MapScreen } from './MapScreen';
+import { PlayerInfoScreen } from './PlayerInfoScreen';
 import {
   type CommandId,
   bindingMatches,
@@ -346,7 +347,6 @@ export interface FlightScreenOptions {
   // was plotted on the star map and no travel destination was picked, the
   // ship's facing and speed at the moment of the jump).
   onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
-  onAbort: () => void;
   onMenu: () => void;
   // Whether the ship is launching from a planet (the reference's takeoff:
   // velocity 1 u/step in a random heading).
@@ -853,7 +853,6 @@ export class FlightScreen {
   private getMissionMarkers: (() => Promise<MapMissionMarker[]> | MapMissionMarker[]) | undefined;
   private onLand: (spec: Planet, system: System) => void;
   private onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
-  private onAbort: () => void;
   private onMenu: () => void;
   private launchedFromPlanet: boolean;
   private arrival: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
@@ -891,6 +890,14 @@ export class FlightScreen {
   // space view) — open with 'm'.
   private mapScreen: MapScreen | null = null;
   private mapOpen = false;
+  // The ships menu overlay (issue #28 — the Esc destination): the
+  // PlayerInfoScreen surface over the flight view, open with Escape or the
+  // Esc button. Unlike the map, the game pauses while it is open (the tick
+  // gate in startLoop) — the owner's "pressing escape pauses the game"
+  // (issue #28) — and closing returns to this same instance: the flight
+  // state is intact (REQ-0015.3).
+  private shipsMenu: PlayerInfoScreen | null = null;
+  private shipsMenuOpen = false;
   // The fired action's display overlay (the reference's ConversationPanel /
   // DialogPanel::Info pushed over the space view, MissionAction.cpp:
   // 319-351) — the panel takes the keyboard and the flight step while it is
@@ -1161,7 +1168,6 @@ export class FlightScreen {
     this.resolveTimerFire = options.resolveTimerFire;
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
-    this.onAbort = options.onAbort;
     this.onMenu = options.onMenu;
     this.launchedFromPlanet = options.launchedFromPlanet !== false;
     this.arrival = options.arrival ?? null;
@@ -1628,11 +1634,15 @@ export class FlightScreen {
     this.warpButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.warpButton.addEventListener('click', () => this.engageJump());
 
-    const abort = this.makeKeyButton('flight-button flight-button--abort', 'abort', 'Abort');
-    abort.addEventListener('mouseenter', () => this.audio.play('soft'));
-    abort.addEventListener('click', () => { this.audio.play('normal'); this.onAbort(); });
+    // The Esc button — the Escape key's on-screen mirror (issue #28): it
+    // opens the ships menu the key opens, like the Land/Jump buttons
+    // mirror their keys. The keycap reads the live 'abort' binding — the
+    // command the key belongs to (SPEC-0012).
+    const shipsButton = this.makeKeyButton('flight-button flight-button--ships', 'abort', 'Ships');
+    shipsButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    shipsButton.addEventListener('click', () => { this.audio.play('normal'); this.openShipsMenu(); });
 
-    controls.append(zoomRow, this.landButton, this.warpButton, abort);
+    controls.append(zoomRow, this.landButton, this.warpButton, shipsButton);
   }
 
   // A command button whose keycap reads the live binding: "<keys> Label",
@@ -4709,6 +4719,14 @@ export class FlightScreen {
     this.accumulator = 0;
     const tick = (timestamp: number) => {
       if (this.destroyed) return;
+      // The ships menu pauses the game (issue #28, REQ-0015.2): nothing
+      // simulates or redraws while it is open, and the clock stays
+      // aligned so the resume takes no catch-up steps.
+      if (this.shipsMenuOpen) {
+        this.lastTimestamp = timestamp;
+        this.animationFrame = requestAnimationFrame(tick);
+        return;
+      }
       const dt = Math.min(0.1, Math.max(0, (timestamp - this.lastTimestamp) / 1000));
       this.lastTimestamp = timestamp;
       this.accumulator += dt;
@@ -5761,6 +5779,49 @@ export class FlightScreen {
     this.mapScreen = null;
   }
 
+  // --- the ships menu (issue #28 — the Esc destination) ---
+
+  // Open the ships/fleet menu over the flight view — the owner's chosen
+  // Esc destination (issue #28: "we should instead go to our ships
+  // menu"): the reference binds Esc to its main menu (keys.txt "Show main
+  // menu" = 27); this build opens the paused PlayerInfoScreen surface
+  // over the flight view. The shape is the star map's overlay, but the
+  // game pauses while it is open (the tick gate in startLoop) rather
+  // than simulating underneath. Closing returns to this same instance —
+  // the flight state (position, velocity, traffic, phase) is intact, and
+  // the in-flight offer state is untouched (the old planet-menu
+  // destination dropped it: enterPlanetMenu's invalidateInFlight).
+  private openShipsMenu(): void {
+    if (this.shipsMenuOpen || this.destroyed) return;
+    this.shipsMenuOpen = true;
+    // A gesture left mid-air must not keep steering underneath (as the
+    // map does); the touch controls hide under the overlay as they do
+    // under the map.
+    this.cancelGesturePointers();
+    this.touchControls?.setMapOpen(true);
+    this.shipsMenu = new PlayerInfoScreen({
+      audio: this.audio,
+      player: this.player,
+      loadCatalog: () => loadOutfitCatalog((m) => console.warn(m)),
+      // No cargo door in flight — viewing only (issue #28's decision 3,
+      // taken conservatively; the warp-interlude issue #30 wants this
+      // surface for in-flight configuration later). The planet-side info
+      // panel keeps its cargo entry; the footer here carries Done alone.
+      onDone: () => this.closeShipsMenu(),
+    });
+    this.element.appendChild(this.shipsMenu.element);
+    this.shipsMenu.mount();
+  }
+
+  private closeShipsMenu(): void {
+    if (!this.shipsMenuOpen) return;
+    this.shipsMenuOpen = false;
+    this.touchControls?.setMapOpen(false);
+    this.shipsMenu?.unmount();
+    this.shipsMenu?.element.remove();
+    this.shipsMenu = null;
+  }
+
   // The system the flagship is jumping to right now — the map's blue
   // jump-in-progress segment (MapPanel.cpp:1457).
   private isJumpingTarget(): string | null {
@@ -6061,6 +6122,12 @@ export class FlightScreen {
     if (this.timerOverlay) {
       return this.timerOverlay.handleKey(event);
     }
+    // The ships menu takes the keyboard while it is open (the overlay is
+    // the top surface, as the map and the fired action's panel are):
+    // Escape closes it; the flight keys do not reach the ship underneath.
+    if (this.shipsMenuOpen) {
+      return this.shipsMenu ? this.shipsMenu.handleKey(event) : true;
+    }
 
     // The dispatch reads the live bindings (src/game/KeyBindings.ts,
     // SPEC-0012): the defaults are the port's hardcoded keys — the
@@ -6087,7 +6154,11 @@ export class FlightScreen {
     if (bindingMatches('abort', event)) {
       event.preventDefault();
       this.audio.play('normal');
-      this.onAbort();
+      // The owner's destination for Esc in flight (issue #28): the ships
+      // menu, paused over the flight view — not the reference's main
+      // menu (keys.txt "Show main menu" = 27), and not the planet menu
+      // of a planet the ship is no longer at.
+      this.openShipsMenu();
       return true;
     }
     // Shift+S / Shift+Down — the reference's STOP command (shift+BACK): the
@@ -6171,6 +6242,7 @@ export class FlightScreen {
     this.timerOverlay?.unmount();
     this.timerOverlay = null;
     this.timerFireQueue = [];
+    this.closeShipsMenu();
     this.effects?.destroy();
     this.effects = null;
     this.element.classList.remove('is-visible');
