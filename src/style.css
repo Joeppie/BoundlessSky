@@ -3175,6 +3175,64 @@ button { font-family: inherit; }
 /* The running order's button lights up (the status readout names it too). */
 .flight-button.is-active { border-color: var(--accent); color: var(--accent-bright); box-shadow: 0 0 12px rgba(127, 212, 255, 0.25); }
 
+/* The boarding parley (issue #31 / SPEC-0020) — a full-view scrim over the
+   flight view with the panel centred, the map overlay's shape: the surface
+   takes the clicks and the keyboard from the flight underneath, and the game
+   pauses while it is open (the tick gate). */
+.flight-parley {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 4, 9, 0.72);
+}
+
+.flight-parley-panel {
+  max-width: 30rem;
+  margin: 1rem;
+  background: rgba(4, 8, 16, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.flight-parley-title {
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-size: 0.8rem;
+}
+
+.flight-parley-situation,
+.flight-parley-allies {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.flight-parley-outcome {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.flight-parley-outcome:empty { display: none; }
+
+.flight-parley-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.25rem;
+}
+
 .flight-button--zoom { min-width: 2.2rem; padding: 0.45rem 0.6rem; }
 
 .flight-zoom-row { display: flex; align-items: center; gap: 0.35rem; }

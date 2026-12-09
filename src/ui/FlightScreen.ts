@@ -198,6 +198,11 @@ import {
   repairFriendlyTarget,
 } from '../game/ShipOrders';
 import { Personality } from '../game/Personality';
+import {
+  alliesPresent,
+  resolveParley,
+  type ParleyDemand,
+} from '../game/Parley';
 import { loadFleetDefinitions, loadShipCatalog } from '../data/FleetData';
 import { loadPhrases } from '../data/PhraseData';
 import { loadOutfitCatalog } from '../data/OutfitterData';
@@ -954,9 +959,26 @@ export class FlightScreen {
   // The last order's ending, for the e2e's outcome reads
   // (debugLastOrderOutcome): the kind, the target's name and how it ended —
   // 'destroyed' / 'lost' / 'cancelled' (manual input or a replaced order),
-  // 'repaired' (the friendly board) / 'boarded' (the enemy board, whose
-  // outcome is stubbed — SPEC-0018's Deviations).
+  // 'repaired' (the friendly board) / 'boarded' (the enemy board, which
+  // opens the parley below — issue #31 / SPEC-0020).
   private lastOrderOutcome: { kind: ShipOrderKind; targetName: string; detail: string } | null = null;
+  // The boarding parley (issue #31 / SPEC-0020): open against a boarded
+  // enemy when the board order initiates — the player demands tribute, the
+  // target acquiesces (lone) or refuses (allies alive and well in the
+  // system). Paused over the flight view (the tick gate, the ships-menu
+  // pattern); one demand per parley; leaving closes without a demand. Null
+  // while no parley is open.
+  private parley: {
+    target: TrafficShip;
+    // The target government's display name (the situation line reads it).
+    governmentName: string;
+    alliesPresent: boolean;
+    resolved: 'acquiesced' | 'refused' | null;
+    demand: ParleyDemand | null;
+  } | null = null;
+  private parleyElement: HTMLElement | null = null;
+  private parleyDemandButton: HTMLButtonElement | null = null;
+  private parleyOutcome: HTMLElement | null = null;
   // The takeoff grace (the owner-reported "ships taking off instantly land",
   // part ii): false until the ship has left the departure planet's radius —
   // the departure planet cannot be landed on before that (takeoffGraceActive).
@@ -3690,6 +3712,31 @@ export class FlightScreen {
     };
   }
 
+  // The parley's live state (issue #31 / SPEC-0020) — the e2e reads the
+  // opening and the resolution; null while no parley is open.
+  debugParley(): {
+    targetName: string;
+    governmentName: string;
+    alliesPresent: boolean;
+    resolved: 'acquiesced' | 'refused' | null;
+    demand: { kind: string; amount: number; crewCount: number } | null;
+  } | null {
+    const parley = this.parley;
+    if (!parley) return null;
+    return {
+      targetName: parley.target.givenName,
+      governmentName: parley.governmentName,
+      alliesPresent: parley.alliesPresent,
+      resolved: parley.resolved,
+      demand: parley.demand ? { ...parley.demand } : null,
+    };
+  }
+
+  // The player's credits — the e2e reads the tribute landing (REQ-0020.6).
+  debugCredits(): number {
+    return this.player.account.credits;
+  }
+
   // The performance harness's window into the view (scripts/perf-swarm.mjs).
   debugStats(): {
     traffic: number;
@@ -4972,10 +5019,12 @@ export class FlightScreen {
     this.accumulator = 0;
     const tick = (timestamp: number) => {
       if (this.destroyed) return;
-      // The ships menu pauses the game (issue #28, REQ-0015.2): nothing
-      // simulates or redraws while it is open, and the clock stays
-      // aligned so the resume takes no catch-up steps.
-      if (this.shipsMenuOpen) {
+      // The ships menu pauses the game (issue #28, REQ-0015.2), and so does
+      // the boarding parley (issue #31 / SPEC-0020's deviation — the
+      // surface is paused over the flight view, the ships-menu pattern):
+      // nothing simulates or redraws while either is open, and the clock
+      // stays aligned so the resume takes no catch-up steps.
+      if (this.shipsMenuOpen || this.parley) {
         this.lastTimestamp = timestamp;
         this.animationFrame = requestAnimationFrame(tick);
         return;
@@ -5773,13 +5822,14 @@ export class FlightScreen {
     return { ...NO_INPUT };
   }
 
-  // The boarding initiation (REQ-0018.6/.7) — Ship::Board's two arms
-  // (Ship.cpp:2415-2507): the friendly arm repairs the target (the hull
+  // The boarding initiation (REQ-0018.6/.7, REQ-0020.1) — Ship::Board's two
+  // arms (Ship.cpp:2415-2507): the friendly arm repairs the target (the hull
   // raised to min(max(hull, minimumHull × 1.5), maxHull) and the disabled
   // flag cleared; the fuel/energy transfer has no model — no fuel/energy
-  // model here, SPEC-0018's Deviations); the enemy arm's outcome (boarding
-  // combat, and issue #31's parley/demand surface) is not modeled — the
-  // order ends at initiation and reports the boarding.
+  // model here, SPEC-0018's Deviations); the enemy arm ends the order at
+  // initiation, reports the boarding, and opens the parley (issue #31 /
+  // SPEC-0020 — the reference's own enemy outcome is the siphon/plunder and
+  // the combat outside Ship::Board, which this build does not model).
   private initiateBoarding(target: TrafficShip): void {
     const politics = this.trafficFleet?.politics ?? null;
     const enemy = politics ? politics.isEnemy(PLAYER_GOVERNMENT, target.government) : false;
@@ -5812,8 +5862,182 @@ export class FlightScreen {
         detail: 'boarded',
       };
       this.setStatusMessage(`${target.givenName} boarded.`);
+      // The parley opens over the flight view (REQ-0020.1) — the order has
+      // ended; the surface carries the demand from here.
+      this.openParley(target);
     }
     this.audio.play('normal');
+  }
+
+  // --- the boarding parley (issue #31 / SPEC-0020) --------------------------
+
+  // The parley's opening (REQ-0020.1-2): the enemy board's initiation opens
+  // the surface over the flight view — paused (the tick gate, the ships-menu
+  // pattern) — with the target's situation (disabled; whether allies of its
+  // government are alive and well in the system) and the demand action. One
+  // parley at a time: a second initiation while the surface is open reads
+  // nothing (the order has ended; the surface is the top one).
+  private openParley(target: TrafficShip): void {
+    if (this.parley) return;
+    // The parley is the top surface: the star map closes under it (the
+    // review's stacking edge — the map overlay's z-30 sits above the
+    // scrim's z-25, and a board order completing while the map is open
+    // would open the parley beneath the map). One surface on screen;
+    // the map reopens with one keypress once the parley resolves.
+    if (this.mapOpen) this.closeMap();
+    const politics = this.trafficFleet?.politics ?? null;
+    this.parley = {
+      target,
+      governmentName: politics?.displayName(target.government) ?? target.government,
+      // The ally scan reads the system's other traffic (REQ-0020.3).
+      alliesPresent: alliesPresent(
+        { government: target.government },
+        this.traffic.filter((ship) => ship !== target),
+        politics,
+      ),
+      resolved: null,
+      demand: null,
+    };
+    // The reference's rule at boarding: stop targeting the boarded ship,
+    // "so you will not board it again right away" (Ship.cpp:2503-2505) —
+    // the tribute cannot be farmed by re-clicking Board. Re-targeting and
+    // boarding again stays possible (the reference's rule covers the
+    // immediate re-click only; recorded for the owner, SPEC-0020).
+    this.applyShipTarget(null, '');
+    this.buildParleyElement();
+  }
+
+  // The surface's DOM (REQ-0020.2): a full-view scrim with the panel — the
+  // map overlay's shape — taking the clicks and the keyboard from the flight
+  // view underneath.
+  private buildParleyElement(): void {
+    const parley = this.parley;
+    if (!parley) return;
+    const scrim = document.createElement('div');
+    scrim.className = 'flight-parley';
+    const panel = document.createElement('div');
+    panel.className = 'flight-parley-panel';
+    const title = document.createElement('div');
+    title.className = 'flight-parley-title';
+    title.textContent = `Parley — ${parley.target.givenName}`;
+    const situation = document.createElement('div');
+    situation.className = 'flight-parley-situation';
+    situation.textContent = `${parley.target.givenName} is disabled and adrift.`;
+    const allies = document.createElement('div');
+    allies.className = 'flight-parley-allies';
+    allies.textContent = parley.alliesPresent
+      ? `Allies of ${parley.governmentName} are alive and well in the system.`
+      : `No allies of ${parley.governmentName} are alive and well in the system.`;
+    const outcome = document.createElement('div');
+    outcome.className = 'flight-parley-outcome';
+    this.parleyOutcome = outcome;
+    const actions = document.createElement('div');
+    actions.className = 'flight-parley-actions';
+    const demand = document.createElement('button');
+    demand.type = 'button';
+    demand.className = 'flight-button flight-parley-demand';
+    demand.textContent = 'Demand tribute';
+    demand.title = 'Demand tribute in exchange for leaving them alone.';
+    demand.addEventListener('click', () => this.demandTribute());
+    this.parleyDemandButton = demand;
+    const leave = document.createElement('button');
+    leave.type = 'button';
+    leave.className = 'flight-button';
+    leave.textContent = 'Leave them alone';
+    leave.addEventListener('click', () => this.closeParley());
+    actions.append(demand, leave);
+    panel.append(title, situation, allies, outcome, actions);
+    scrim.append(panel);
+    this.parleyElement = scrim;
+    this.element.appendChild(scrim);
+  }
+
+  // The demand (REQ-0020.3-8): resolve once — refusal by allies alive and
+  // well, else the randomised tribute — and land it on the player. The
+  // target is left alone either way (REQ-0020.9): not destroyed, its
+  // disabled state unchanged.
+  private demandTribute(): void {
+    const parley = this.parley;
+    if (!parley || parley.resolved) return;
+    const target = parley.target;
+    const politics = this.trafficFleet?.politics ?? null;
+    const resolution = resolveParley({
+      alliesPresent: parley.alliesPresent,
+      // The traffic hold only ever carries harvested flotsam
+      // (src/game/Harvest.ts) — an empty hold is common (REQ-0020.7's
+      // fallback).
+      holdEmpty: target.hold.cargo.size === 0,
+      rand: Math.random,
+      cost: target.cost,
+      reputation: politics ? politics.reputation(target.government) : 0,
+      // The crew arm's count: the hull's required crew — the only crew
+      // number this build carries (REQ-0020.8's deviation).
+      crewCount: this.trafficFleet?.catalog.get(target.name)?.requiredCrew ?? 0,
+    });
+    parley.resolved = resolution.resolved;
+    parley.demand = resolution.demand;
+    let outcome: string;
+    if (resolution.resolved === 'refused' || !resolution.demand) {
+      outcome = `${target.givenName} refuses — their allies are alive and well. They will not pay.`;
+      this.audio.play('failure');
+    } else {
+      const demand = resolution.demand;
+      if (demand.kind === 'credits') {
+        // REQ-0020.6: the amount lands on the account.
+        this.player.account.credits += demand.amount;
+        outcome = `They pay ${demand.amount.toLocaleString('en-US')} credits.`;
+      } else if (demand.kind === 'goods') {
+        // REQ-0020.7: the hold contents move to the player's hold through
+        // the harvested-outfit path, clamped to the free space — what fits
+        // moves, the rest stays with the target (the reference's
+        // TransferAll, CargoHold.cpp:431-476).
+        outcome = this.landGoodsTribute(target);
+      } else {
+        // REQ-0020.8: the crew arm reports the handover — this build models
+        // no crew to receive them (SPEC-0020's Deviations).
+        outcome = `They hand over ${demand.crewCount} crew.`;
+      }
+      this.audio.play('normal');
+    }
+    if (this.parleyOutcome) this.parleyOutcome.textContent = outcome;
+    if (this.parleyDemandButton) this.parleyDemandButton.disabled = true;
+    this.setStatusMessage(outcome);
+  }
+
+  // The goods arm's landing: move the target's hold contents to the player
+  // (what fits), subtract the moved units from the target's hold, and read
+  // the outcome line.
+  private landGoodsTribute(target: TrafficShip): string {
+    const parts: string[] = [];
+    let moved = 0;
+    for (const [name, count] of [...target.hold.cargo]) {
+      const fitted = this.player.addHarvestedOutfit(name, count);
+      if (fitted <= 0) continue;
+      moved += fitted;
+      parts.push(`${fitted} × ${name}`);
+      // The reference's victim side: the transferred units leave the hold
+      // (CargoHold.cpp:411-428's Remove half).
+      const mass = this.player.outfitMassOf?.(name) ?? 0;
+      const remaining = count - fitted;
+      if (remaining > 0) target.hold.cargo.set(name, remaining);
+      else target.hold.cargo.delete(name);
+      target.hold.used -= fitted * mass;
+    }
+    if (moved === 0) {
+      return `${target.givenName} offers their goods, but your hold has no room for them.`;
+    }
+    return `They hand over ${parts.join(', ')}.`;
+  }
+
+  // The leave action (REQ-0020.10): close the surface — without a demand
+  // the target is left alone and pays nothing.
+  private closeParley(): void {
+    if (!this.parley) return;
+    this.parley = null;
+    this.parleyDemandButton = null;
+    this.parleyOutcome = null;
+    this.parleyElement?.remove();
+    this.parleyElement = null;
   }
 
   // The player's weapon reach for the orders' fire gate — the same reads
@@ -6290,7 +6514,10 @@ export class FlightScreen {
     this.touchControls?.setMapOpen(true);
     this.audio.play('normal');
     loadUniverse((m) => console.warn(m)).then((universe) => {
-      if (this.destroyed) return;
+      // The map may have closed while the universe load was in flight
+      // (openParley closes it when the parley opens) — a late mount must
+      // not orphan the overlay.
+      if (this.destroyed || !this.mapOpen) return;
       this.mapScreen = new MapScreen({
         audio: this.audio,
         player: this.player,
@@ -6662,6 +6889,13 @@ export class FlightScreen {
     // Escape closes it; the flight keys do not reach the ship underneath.
     if (this.shipsMenuOpen) {
       return this.shipsMenu ? this.shipsMenu.handleKey(event) : true;
+    }
+    // The parley takes the keyboard while it is open (the scrim is the top
+    // surface, REQ-0020.10): Escape is the leave action; the flight keys do
+    // not reach the ship underneath.
+    if (this.parley) {
+      if (event.key === 'Escape') this.closeParley();
+      return true;
     }
 
     // The dispatch reads the live bindings (src/game/KeyBindings.ts,

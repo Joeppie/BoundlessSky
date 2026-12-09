@@ -157,18 +157,21 @@ test('Board: the gate refuses a live target; a disabled friendly is boarded and 
   expect(ship!.hull).toBeLessThanOrEqual(ship!.maxHull);
 });
 
-test('Board: against a disabled enemy the order initiates and ends — the outcome is stubbed (issue #31)', async ({ page }) => {
+test('Board: against a disabled enemy the order initiates, ends, and opens the parley (issue #31)', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { disabled: true });
 
   await page.locator('.flight-button--board').click();
-  // The boarding outcome (combat, and issue #31's parley) is not modeled —
-  // the order ends at initiation and reports the boarding (REQ-0018.7).
+  // The order ends at initiation and reports the boarding (SPEC-0018's
+  // REQ-0018.7 semantics); issue #31 / SPEC-0020 now opens the parley
+  // surface over it — the demand and its resolution ride
+  // e2e/boarding-parley.spec.ts.
   await expect
     .poll(async () => lastOutcome(page), { timeout: 60_000, message: 'the enemy board initiates' })
     .toBe('boarded');
   expect(await orderState(page)).toBeNull();
-  // The stub leaves the target untouched: alive, still disabled.
+  await page.locator('.flight-parley').waitFor({ timeout: 10_000 });
+  // Without a demand the target is left untouched: alive, still disabled.
   const ship = await page.evaluate(
     (n) => (window as never as { __boundlessSky: { debugShipState(n: string): { disabled: boolean; dead: boolean } | null } }).__boundlessSky.debugShipState(n),
     name,
@@ -176,4 +179,5 @@ test('Board: against a disabled enemy the order initiates and ends — the outco
   expect(ship).not.toBeNull();
   expect(ship!.dead).toBe(false);
   expect(ship!.disabled).toBe(true);
+  await page.locator('.flight-parley button', { hasText: 'Leave them alone' }).click();
 });

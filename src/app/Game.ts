@@ -764,6 +764,17 @@ export class Game {
     return this.flightView?.debugShipState(name) ?? null;
   }
 
+  // The parley debug hooks (e2e boarding-parley.spec.ts, issue #31): the
+  // parley's live state and the player's credits (FlightScreen's debug
+  // surface — no game-facing feature).
+  debugParley(): ReturnType<import('../ui/FlightScreen').FlightScreen['debugParley']> | null {
+    return this.flightView?.debugParley() ?? null;
+  }
+
+  debugCredits(): number | null {
+    return this.flightView?.debugCredits() ?? null;
+  }
+
   // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
   // scripts/perf harness read these — the quest line is testable beyond the
   // UI without adding game-facing features) ---
