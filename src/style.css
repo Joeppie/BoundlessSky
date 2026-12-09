@@ -4051,6 +4051,104 @@ button { font-family: inherit; }
   }
 }
 
+/* The corner HUD (issue #50, SPEC-0022): the reference's player-status block
+   (interfaces.txt "hud" :1198 — anchor top right) never had any CSS. The
+   element Game.ts appends to the body sat in flow below #app, grew body's
+   scrollable range once a ship was owned, and every scroll-into-view dragged
+   the whole app (the mobile layout drag). Fixed, out of flow, top-right —
+   and never taking a pointer: the reference draws its hud into the canvas. */
+.corner-hud {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 0.55rem);
+  right: calc(env(safe-area-inset-right, 0px) + 0.55rem);
+  /* Above the app screens (#app, 10); below everything that covers the
+     flight view — parley 25, map overlay 30, mission toast 40, scanlines
+     60, the fullscreen button 200 and its hint 201 (Panel.cpp:569-574:
+     panels stacked over the space view cover its hud). */
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.45rem;
+  max-width: 9rem;
+  pointer-events: none;
+  text-align: right;
+  font-family: var(--font-ui);
+  color: var(--text-muted);
+  text-shadow: 0 1px 2px rgba(2, 4, 9, 0.9);
+}
+
+/* The status lines — the reference's location/date/credits stack
+   (interfaces.txt:1206-1219), all "medium" → --text-muted; the system line
+   caps and truncates at the back as location does (width 140, truncate
+   back, :1210-1211). */
+.corner-hud-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.12rem;
+  font-size: 0.78rem;
+  line-height: 1.25;
+  letter-spacing: 0.06em;
+}
+
+.corner-hud-system,
+.corner-hud-date,
+.corner-hud-credits {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The flagship glyph inside the integrity rings — the reference's player
+   sprite within the shields/hull rings (interfaces.txt:1226-1238). The
+   component's 84-unit viewBox sizes the box; the rings keep the reference's
+   colors (interfaces.txt:60-61 — shields blue, hull olive/tan). */
+.corner-hud-glyph {
+  position: relative;
+  width: 5.25rem;
+  height: 5.25rem;
+}
+
+.corner-hud-rings {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.corner-hud-ring {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.corner-hud-ring--shield { stroke: rgba(110, 140, 217, 0.8); }
+.corner-hud-ring--hull { stroke: rgba(179, 158, 110, 0.75); }
+
+.corner-hud-ship {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 55%;
+  height: 55%;
+  transform: translate(-50%, -50%);
+  object-fit: contain;
+}
+
+/* The corner-reservation pattern (.fs-button below): on touch the fullscreen
+   button keeps the corner — the HUD steps below it. */
+@media (pointer: coarse) {
+  .corner-hud { top: calc(env(safe-area-inset-top, 0px) + 3.2rem); }
+}
+body.touch-forced .corner-hud { top: calc(env(safe-area-inset-top, 0px) + 3.2rem); }
+
+/* ...and on a viewport where the HUD stays in the corner, the flight header
+   reserves it, so its Menu button never sits under the status lines. The
+   touch reservations further down override this where the HUD steps below
+   the header instead. */
+.flight-header { padding-right: 10rem; }
+
 /* The global fullscreen switch — fixed top-right, touch devices only. */
 .fs-button {
   position: fixed;
