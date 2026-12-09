@@ -124,8 +124,11 @@ triage prints the conflict map every run), or its base has drifted far
 enough that the diff no longer applies.
 
 **Who rebases.** The session that owns the branch, or a build task
-dispatched for it. The issue timer never touches branches — its grants
-are read-only, and a branch is not its own to rewrite.
+dispatched for it. The issue timer — the scheduled automation agent for
+this repo (`~/.config/opencode/agents/timer.md`) — never touches
+branches: its triage entry point is a single fixed read-only script, per
+the owner direction recorded in `~/.config/opencode/logs/timer-grants.log`,
+and a branch is not its own to rewrite.
 
 **Resolution rule, per conflict:**
 
@@ -159,14 +162,14 @@ semantics (the branch's hand-built innerHTML button would break main's
 text-nodes-only invariant); the key dispatch — main's `bindingMatches`
 structure carrying the branch's ships-menu keyboard gate and Esc
 destination (the hardcoded key checks lost to the live bindings, rule 1).
-The PR stayed meaningful — main has no ships menu — so it was rebased,
-not rejected. Disclosed behaviour delta: the ships menu now follows the
-live 'abort' binding (SPEC-0012); rebinding 'abort' moves the key,
-clearing it leaves the key inert.
+The PR stayed meaningful — main had no ships menu at the time — so it
+was rebased, not rejected. Disclosed behaviour delta: the ships menu now
+follows the live 'abort' binding (SPEC-0012); rebinding 'abort' moves the
+key, clearing it leaves the key inert.
 
 ## Known gaps kept deliberately
 
 - No weapons / ammo / mining — Milestone 3+.
-- No full main-menu panel on Escape — `Escape` aborts the flight view back to
-  the planet menu (the reference pushes a MenuPanel; that is a later milestone).
+- No full main-menu panel on Escape — `Escape` in flight opens the ships
+  menu (SPEC-0015); the reference's full MenuPanel remains a later milestone.
 - Real-GPU performance still unmeasured; headless numbers only.
