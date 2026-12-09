@@ -1,9 +1,9 @@
 # SPEC-0018 — AI command buttons: destroy / incapacitate / board a targeted ship
 
-Status: proposed — issue #26 (owner, 2026-12-08) asks for the AI command
+Status: accepted — issue #26 (owner, 2026-12-08) asks for the AI command
 buttons ("make my current ship behave like an AI"); the issue's open questions
 are decided conservatively in the Deviations and flagged for the owner as an
-issue comment. The status flips at review per the template.
+issue comment. The review approve (PR #51 verdict, 2026-12-09) flips it per the template.
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin).
 
 Parity rows: docs/PARITY.md's "Flight movement + commands" row (the player's
