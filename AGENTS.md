@@ -27,6 +27,13 @@ and the same nature of change (conformance R8 prints the critical-path
 areas a diff touches; R11 warns on a second active change branch).
 When in doubt, separate PRs.
 
+The repo is not held under a lock — there is no concurrent actor to wait for. If
+the base moves between reading and writing, work by **optimistic concurrency**,
+not by freezing: branch off the latest main, make the change, and treat the push
+as the version check. On a rejected push, fetch, rebase onto the new main, re-run
+the gates (typecheck, tests, conformance), and push again. Never defer work on
+the theory that someone else holds the repo.
+
 ## Hard rules
 
 - **Credential sweep before committing.** Nothing that shouldn't be committed
