@@ -134,6 +134,6 @@ executes it. Human review time goes to this section, not the code.
   on the Shuttle) decays the perpendicular one), and a Stop order that
   never completes is player-facing whatever the reference does. The
   override fires only in the reference's frozen states — everywhere else
-  the port stays bit-identical (REQ-0022.3). Who confirmed: pending — the
-  owner, at review (the parity question rides in the PR: keep the
-  reference's freeze, or keep this fix).
+  the port stays bit-identical (REQ-0022.3). Who confirmed: the owner —
+  keep this fix (PR #54 decision, 2026-12-09; option 1 of the decision
+  section); the deviation is recorded per DESIGN §10.
