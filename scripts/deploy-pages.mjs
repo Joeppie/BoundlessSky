@@ -13,7 +13,8 @@
 //   node scripts/deploy-pages.mjs --no-push  build and commit, push nothing
 
 import { execSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const CONTENT_BASE = 'https://cdn.jsdelivr.net/gh/endless-sky/endless-sky@v0.11.4';
 const BRANCH = 'release';
@@ -37,7 +38,12 @@ const source = git('rev-parse --short HEAD');
 //    are never touched.
 writeFileSync('dist/.nojekyll', ''); // belt-and-braces: no Jekyll processing
 const emptyTree = git('hash-object -t tree /dev/null');
-const env = { ...process.env, GIT_INDEX_FILE: '.git/deploy-index' };
+// The index path comes from `git rev-parse --absolute-git-dir`, a directory
+// in a regular checkout and in a linked worktree alike — there `.git` is a
+// gitdir pointer file, not a directory, so a hardcoded `.git/deploy-index`
+// cannot be written there.
+const deployIndex = join(git('rev-parse --absolute-git-dir'), 'deploy-index');
+const env = { ...process.env, GIT_INDEX_FILE: deployIndex };
 const run = (cmd) => execSync(cmd, { stdio: 'inherit', env, encoding: 'utf8' });
 run(`git read-tree ${emptyTree}`);
 const files = execSync('find dist -type f', { encoding: 'utf8' })
@@ -54,7 +60,7 @@ const tree = git('write-tree', { env });
 const message = `Pages release build of ${source}`;
 const commit = git(`commit-tree ${tree} -m ${JSON.stringify(message)}`, { env });
 git(`update-ref refs/heads/${BRANCH} ${commit}`);
-execSync('rm -f .git/deploy-index');
+rmSync(deployIndex, { force: true });
 console.log(`release branch now at ${commit.slice(0, 7)} (${message})`);
 
 // 4. Publish. The branch is rewritten each deploy, so the push is forced.
