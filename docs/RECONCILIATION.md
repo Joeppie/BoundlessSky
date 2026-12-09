@@ -110,9 +110,66 @@ architecture that then needs a 60-file reconciliation. If a branch cannot
 merge cleanly, either re-implement the useful bits on main (this document's
 method) or, at minimum, stop and ask. Do not silently force-merge.
 
+## Rebasing a PR branch that conflicts with main — standing rule (2026-12-09)
+
+Owner decision of 2026-12-09, after PR #40 went CONFLICTING against main
+and froze the issue queue: the timer's conflict rule is file-scoped —
+while #40's files are in flight, nothing else may be dispatched onto
+them — and no run owned the rebase that would have unfrozen it. The rule
+below is standing: a conflicting PR is rebased, and the resolution
+decisions are mechanical — not escalations.
+
+**Trigger.** An open PR reports `CONFLICTING` against main (the timer's
+triage prints the conflict map every run), or its base has drifted far
+enough that the diff no longer applies.
+
+**Who rebases.** The session that owns the branch, or a build task
+dispatched for it. The issue timer — the scheduled automation agent for
+this repo (`~/.config/opencode/agents/timer.md`) — never touches
+branches: its triage entry point is a single fixed read-only script, per
+the owner direction recorded in `~/.config/opencode/logs/timer-grants.log`,
+and a branch is not its own to rewrite.
+
+**Resolution rule, per conflict:**
+
+1. **Conceptual duplication — both sides did the same thing — take
+   main's approach**, unless there is a good reason not to. Main defines
+   the architecture the branch must now speak.
+2. **Orthogonal changes to the same region — keep both intents**, the
+   branch's expressed through main's mechanism: main's mechanism wins the
+   form, the branch wins its own purpose.
+3. **A PR the rebase leaves meaningless — reject it.** When main already
+   does what the PR asked, or an owner decision on main contradicts the
+   PR's purpose, close the PR and record the rejection on the issue.
+   This is routine — automated, not escalated.
+
+The only escalation: a conflict needing a design decision beyond this
+rule — two changes genuinely incompatible in intent, where neither
+main's approach nor keeping both yields something coherent.
+
+**After the rebase.** Re-run the gates (typecheck, unit tests,
+conformance, e2e), push with `--force-with-lease`, and record on the PR:
+what was rebased onto what, how each conflict resolved, the gate results,
+and any behaviour delta the rebase introduced. A review that predates the
+rebase is noted as such on the PR.
+
+**Worked example — PR #40 (issue #28, escape → ships menu) vs main's #27
+(key bindings, PR #34).** Both rewrote the same three regions of
+`src/ui/FlightScreen.ts`. Resolutions: the import block — keep both
+(different imports, both needed); the control-button construction —
+main's `makeKeyButton` mechanism carrying the branch's Ships-button
+semantics (the branch's hand-built innerHTML button would break main's
+text-nodes-only invariant); the key dispatch — main's `bindingMatches`
+structure carrying the branch's ships-menu keyboard gate and Esc
+destination (the hardcoded key checks lost to the live bindings, rule 1).
+The PR stayed meaningful — main had no ships menu at the time — so it
+was rebased, not rejected. Disclosed behaviour delta: the ships menu now
+follows the live 'abort' binding (SPEC-0012); rebinding 'abort' moves the
+key, clearing it leaves the key inert.
+
 ## Known gaps kept deliberately
 
 - No weapons / ammo / mining — Milestone 3+.
-- No full main-menu panel on Escape — `Escape` aborts the flight view back to
-  the planet menu (the reference pushes a MenuPanel; that is a later milestone).
+- No full main-menu panel on Escape — `Escape` in flight opens the ships
+  menu (SPEC-0015); the reference's full MenuPanel remains a later milestone.
 - Real-GPU performance still unmeasured; headless numbers only.

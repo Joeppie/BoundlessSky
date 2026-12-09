@@ -34,6 +34,15 @@ as the version check. On a rejected push, fetch, rebase onto the new main, re-ru
 the gates (typecheck, tests, conformance), and push again. Never defer work on
 the theory that someone else holds the repo.
 
+An open PR that goes CONFLICTING against main is rebased onto main by the
+session owning the branch, or a build task dispatched for it — the issue timer
+flags it but never touches branches. Resolution is mechanical, per the standing
+rule in `docs/RECONCILIATION.md` § "Rebasing a PR branch that conflicts with
+main": conceptual duplication takes main's approach, orthogonal changes keep
+both intents in main's mechanism, and a PR the rebase leaves meaningless is
+closed without escalation. Only a genuine design decision beyond that rule
+escalates.
+
 ## Hard rules
 
 - **Credential sweep before committing.** Nothing that shouldn't be committed
