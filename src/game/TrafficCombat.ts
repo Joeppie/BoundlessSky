@@ -537,11 +537,12 @@ export function stepTrafficCombatAI(
 
 // One intercept estimate (the labeled stand-in for the reference's iterative
 // TargetAim): where the target will be when a projectile of this speed gets
-// there.
+// there. The target reads as the position/velocity subset, so the ship orders
+// (ShipOrders.ts) can pass a bare view.
 export function leadPoint(
   sx: number,
   sy: number,
-  target: CombatantView,
+  target: { x: number; y: number; vx: number; vy: number },
   projectileSpeed: number,
 ): { x: number; y: number } {
   const dist = Math.hypot(target.x - sx, target.y - sy);
@@ -553,11 +554,12 @@ export function leadPoint(
 // aim; thrust when roughly facing the target and far enough that accelerating
 // would not overshoot (the reference's turning-radius diameter), or when the
 // ship is moving away while facing mostly toward it; reverse thrusters when
-// the target is behind and the hull has them.
+// the target is behind and the hull has them. The target reads as the
+// position subset, so the ship orders (ShipOrders.ts) can pass a bare view.
 export function attackMoveInput(
   state: FlightState,
   physics: ShipPhysics,
-  target: CombatantView,
+  target: { x: number; y: number },
   aimDeg: number,
 ): FlightInput {
   const dx = target.x - state.x;

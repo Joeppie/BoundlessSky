@@ -457,6 +457,16 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     }
   });
 
+  it('the weapons group names the ship orders (SPEC-0018)', () => {
+    // Issue #26: the orders cluster (Destroy / Incapacitate / Board) rides
+    // beside the target readout; the help line names the three buttons so
+    // the player learns what they do without clicking one first. The group
+    // names stay pinned by the test above.
+    const weapons = flightHelpGroups().find(([name]) => name === 'weapons');
+    const line = weapons?.[1] ?? '';
+    expect(line).toContain('Destroy / Incapacitate / Board');
+  });
+
   it('the lines read the live bindings, not hardcoded strings (REQ-0012.9)', () => {
     // Rebind jump J → K and map M → N: the help follows.
     setKeyBinding('jump', { key: 'k' });

@@ -79,6 +79,29 @@ orbital positions, animated asteroids.
   target stays. Not modeled: AUTOSTEER (auto-turn toward the target) and the
   map-panel travel-destination flow (the reference sets travel destinations
   from the star map; here the orbit-view click sets the target directly).
+- **Ship orders (the AI command buttons, issue #26 / SPEC-0018)** — with a
+  ship targeted, the HUD's orders cluster offers **Destroy**,
+  **Incapacitate** and **Board**: the ship's AI flies the order without
+  manual input (any maneuver input cancels it, the autopilot's cancel rule).
+  Destroy pursues and fires automatically until the target is destroyed (the
+  reference's FIGHT order's finish-off semantics for a disabled target,
+  AI.cpp:608-612); Incapacitate fires until the target is disabled, then
+  ceases fire and holds; Board carries the reference's CanBoard gate
+  (AI.cpp:95-105) reduced to what this build models, flies to the target
+  (the board order's MoveTo, AI.cpp:2054), runs the reference's docking
+  maneuver inside distance 50 / relative speed 1 and initiates inside
+  distance 10 (Ship.cpp:5662-5700). Beyond the reference (it never
+  auto-flies the player's ship in combat — the owner's feature, issue #26):
+  the pursuit reuses this port's traffic attack AI (src/game/TrafficCombat.ts
+  — lead point, MoveToAttack, the facing-based fire gate). Not modeled:
+  CanBoard's "stranded" arm (NeedsFuel || NeedsEnergy — no fuel/energy model,
+  so the gate reads "disabled"); the friendly board's fuel/energy transfer
+  (Ship.cpp:2431-2456 — the hull repair and the disabled clear are,
+  Ship.cpp:2424-2430); and the enemy board's outcome — the order ends at
+  initiation and reports the boarding, because boarding combat is not
+  modeled and issue #31 sequences the parley/demand surface after this
+  command lands. The orders are buttons-only: the reference's B ("Board
+  selected ship", keys.txt) rides with the key-bindings parity issue.
 - **Landing animation** — the reference eases the ship toward the planet
   center (`.97 × position + .03 × target` per step) while the view zooms in
   by `landingSpeed` (the "landing speed" attribute, default 0.02) per step.

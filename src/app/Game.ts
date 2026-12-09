@@ -738,6 +738,32 @@ export class Game {
     return this.flightView?.debugStats() ?? null;
   }
 
+  // The ship-order debug hooks (e2e ship-orders.spec.ts, issue #26): spawn an
+  // order target, target it by name, read the active order and its last
+  // ending (FlightScreen's debug surface — no game-facing feature).
+  debugSpawnOrderTarget(
+    government: string,
+    opts?: { disabled?: boolean; hullFraction?: number; shields?: number },
+  ): string | null {
+    return this.flightView?.debugSpawnOrderTarget(government, opts) ?? null;
+  }
+
+  debugTargetShipByName(name: string): boolean {
+    return this.flightView?.debugTargetShipByName(name) ?? false;
+  }
+
+  orderState(): ReturnType<import('../ui/FlightScreen').FlightScreen['orderState']> | null {
+    return this.flightView?.orderState() ?? null;
+  }
+
+  debugLastOrderOutcome(): ReturnType<import('../ui/FlightScreen').FlightScreen['debugLastOrderOutcome']> | null {
+    return this.flightView?.debugLastOrderOutcome() ?? null;
+  }
+
+  debugShipState(name: string): ReturnType<import('../ui/FlightScreen').FlightScreen['debugShipState']> | null {
+    return this.flightView?.debugShipState(name) ?? null;
+  }
+
   // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
   // scripts/perf harness read these — the quest line is testable beyond the
   // UI without adding game-facing features) ---

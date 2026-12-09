@@ -1380,18 +1380,15 @@ function stepMining(
 
   // The approach — MoveToAttack on the asteroid target (AI.cpp:3355): the
   // same attack command the combat AI runs (TrafficCombat.attackMoveInput,
-  // a port of AI.cpp:3014-3044), aimed at the minable.
+  // a port of AI.cpp:3014-3044), aimed at the minable. The aim reads the
+  // position subset the command takes.
   const aimDeg = facingToward(ship.state.x, ship.state.y, target.x, target.y);
-  const input = attackMoveInput(ship.state, ship.physics, {
-    id: `minable-${target.index}`,
-    x: target.x,
-    y: target.y,
-    vx: 0,
-    vy: 0,
-    radius: 0,
-    government: '',
-    dead: false,
-  }, aimDeg);
+  const input = attackMoveInput(
+    ship.state,
+    ship.physics,
+    { x: target.x, y: target.y },
+    aimDeg,
+  );
   stepFlight(ship.state, input, ship.physics);
   return true;
 }
