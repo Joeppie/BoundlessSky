@@ -428,8 +428,11 @@ test('Escape in flight opens the ships menu, paused; closing returns to the same
   await page.waitForTimeout(600);
   expect(await ship.getAttribute('transform')).not.toBe(frozen);
 
-  // The on-screen Esc button mirrors the key; Done closes the menu. No
-  // cargo door in flight — the footer carries Done alone.
+  // The on-screen Esc button mirrors the key; Done closes the menu. The
+  // label states the destination (the relabel off "Abort" — the old label
+  // described the old planet-menu destination). No cargo door in flight —
+  // the footer carries Done alone.
+  await expect(page.locator('.flight-button--ships')).toContainText('Ships');
   await page.locator('.flight-button--ships').click();
   await expect(menu).toBeVisible({ timeout: 10_000 });
   await expect(menu.locator('.playerinfo-cargo')).toHaveCount(0);
