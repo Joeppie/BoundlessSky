@@ -77,6 +77,42 @@ async function stopShip(page: Page) {
   await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
 }
 
+// Issue #42: two conversation forms appear during the flight phase, and a
+// test that waits on a flight outcome must walk whichever one appears — the
+// reference's panel push before the action's half runs (MissionAction.cpp:
+// 319-354). (1) The landing-time mission offer: a full screen replacement
+// (Game's offerMission → showScreen — the flight screen is gone underneath).
+// (2) The flight view's hosted timer-fire overlay (FlightScreen.
+// showNextTimerFire — a ConversationScreen or DialogScreen appended to the
+// flight element). Both carry `.is-visible` via mount/playEnter — the hosted
+// one a frame later (rAF) — and `.screen` is pointer-events:none without it,
+// so the helper matches any visible conversation/dialog screen
+// class-agnostically and retries each poll: during that frame gap a click
+// can fail the receives-events check, and the next poll lands it. One step
+// per call — the done button when it shows (the dialog's OK carries it too),
+// otherwise the first choice; the caller polls, so a multi-step conversation
+// advances.
+async function dismissVisibleConversation(page: Page): Promise<void> {
+  for (const sel of ['.conversation-screen', '.dialog-screen']) {
+    const screens = page.locator(sel);
+    const count = await screens.count();
+    for (let i = 0; i < count; i += 1) {
+      const screen = screens.nth(i);
+      if (!(await screen.isVisible().catch(() => false))) continue;
+      const done = screen.locator('.conversation-done');
+      if ((await done.count()) > 0 && (await done.last().isVisible().catch(() => false))) {
+        await done.last().click();
+        return;
+      }
+      const choices = screen.locator('.conversation-choice');
+      if ((await choices.count()) > 0) {
+        await choices.first().click();
+        return;
+      }
+    }
+  }
+}
+
 test('manual flight: thrust accelerates, releasing coasts at constant speed', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -159,7 +195,16 @@ test('click a planet to target it; L flies there and lands', async ({ page }) =>
   await page.keyboard.press('l');
 
   // The landing sequence runs and the planet menu opens at New Boston.
-  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 60_000 });
+  // An offer conversation can pop up mid-approach and block the menu until
+  // dismissed (issue #42) — walk it while waiting, the buyAndFly idiom from
+  // mobile.spec; the assertions below are unchanged.
+  const landingDeadline = Date.now() + 60_000;
+  while (!(await page.locator('.planet-menu-screen:not(.is-leaving)').isVisible().catch(() => false))) {
+    if (Date.now() > landingDeadline) break;
+    await dismissVisibleConversation(page);
+    await page.waitForTimeout(250);
+  }
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.planet-menu-screen:not(.is-leaving) .planet-menu-title')).toHaveText('New Boston');
 });
 
