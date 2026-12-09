@@ -1,4 +1,4 @@
-# SPEC-0020 — the Stop order always completes (the reference's idle-gate freeze)
+# SPEC-0022 — the Stop order always completes (the reference's idle-gate freeze)
 
 Status: proposed — issue #43 ("flight view: the Stop order can hang — status
 stuck at 'stopping…'", owner, 2026-12-09) dispatched the investigation; this
@@ -35,7 +35,7 @@ Each requirement is one sentence, EARS-style (WHEN ... THE SYSTEM SHALL
 IDs. IDs are never reused; a withdrawn requirement keeps its ID with a
 withdrawn note; it is never deleted.
 
-- REQ-0020.1 WHEN a full Stop order is running (the shift+S autopilot, the
+- REQ-0022.1 WHEN a full Stop order is running (the shift+S autopilot, the
   held reverse key's smart deceleration, or the Incapacitate order's hold
   phase) and the reference's command for the step would be idle — the turn
   zeroed by `TurnToward`'s close window (the ship faces retrograde within
@@ -44,13 +44,13 @@ withdrawn note; it is never deleted.
   left the ship at) — and the ship still moves above the done threshold,
   THE SYSTEM SHALL command the withheld thrust/reverse anyway, so the stop
   order can never idle.
-- REQ-0020.2 WHILE a full stop runs, THE SYSTEM SHALL reach the done
+- REQ-0022.2 WHILE a full stop runs, THE SYSTEM SHALL reach the done
   threshold (speed ≤ VELOCITY_ZERO) from any initial velocity and facing —
   no state in which neither the turn nor the thrust changes the ship's
-  motion may persist; the override of REQ-0020.1 completes the stop through
+  motion may persist; the override of REQ-0022.1 completes the stop through
   the reference's own STOP fudge (Ship.cpp:5626), in at most two steps from
   the frozen state.
-- REQ-0020.3 THE SYSTEM SHALL keep the reference's behaviour bit-identical
+- REQ-0022.3 THE SYSTEM SHALL keep the reference's behaviour bit-identical
   outside the idle-gate disagreement states: the override fires only where
   the reference's own command is idle (turn zero AND gate withheld) on a
   full stop — the partial-stop paths (maxSpeed > 0, the jump approach) and
@@ -61,7 +61,7 @@ withdrawn note; it is never deleted.
 Each scenario is GIVEN-WHEN-THEN, cites a requirement ID and the test that
 executes it. Human review time goes to this section, not the code.
 
-- Scenario: the traced freeze geometry completes (REQ-0020.1, REQ-0020.2;
+- Scenario: the traced freeze geometry completes (REQ-0022.1, REQ-0022.2;
   test src/game/FlightSim.test.ts)
   GIVEN the Shuttle's e2e landing-test flow — takeoff at a random heading,
   thrust held until the takeoff grace lifts, then the Stop order — whose
@@ -74,7 +74,7 @@ executes it. Human review time goes to this section, not the code.
   parallel velocity, the next step reports done) — the status never sticks
   at "stopping…".
 
-- Scenario: no initial state hangs (REQ-0020.2; test
+- Scenario: no initial state hangs (REQ-0022.2; test
   src/game/FlightSim.test.ts)
   GIVEN a grid of initial states — speeds across the freeze band and beyond,
   facings at every angle to the velocity — on ships with and without
@@ -85,7 +85,7 @@ executes it. Human review time goes to this section, not the code.
   that found the bug: 102 of 468 takeoff-flow states, 22 of 644 grid
   states).
 
-- Scenario: the e2e victim passes (REQ-0020.1–.3; test e2e/flight.spec.ts)
+- Scenario: the e2e victim passes (REQ-0022.1–.3; test e2e/flight.spec.ts)
   GIVEN the landing test's stop phase — the flow the issue's two 2026-12-09
   hangs and the 2026-12-09 60-run instrumented batch (2 hangs, 3.3%) hit
   WHEN Shift+S stops the ship
@@ -95,13 +95,13 @@ executes it. Human review time goes to this section, not the code.
 ## Tasks
 
 - [ ] FlightSim.stopCommand: the idle-gate override on the full-stop paths
-  (REQ-0020.1, REQ-0020.3).
+  (REQ-0022.1, REQ-0022.3).
 - [ ] FlightSim.test.ts: the traced-geometry regression, the grid scan over
-  both thruster classes, and the idle-command pin (REQ-0020.1, REQ-0020.2).
+  both thruster classes, and the idle-command pin (REQ-0022.1, REQ-0022.2).
 - [ ] docs/DESIGN.md §10 deviation line; docs/PARITY.md "Flight movement +
-  commands" row note (REQ-0020.3).
+  commands" row note (REQ-0022.3).
 - [ ] e2e verification batch on the landing test's stop phase (the
-  instrumented repro spec, run out-of-tree) (REQ-0020.1–.2).
+  instrumented repro spec, run out-of-tree) (REQ-0022.1–.2).
 
 ## Tests
 
@@ -109,13 +109,13 @@ executes it. Human review time goes to this section, not the code.
   freeze geometry completes, the (speed, facing-angle) grid completes on
   ships with and without reverse thrusters, the idle state commands thrust
   instead of idling, and the partial-stop path (maxSpeed > 0) keeps the
-  reference's command exactly (REQ-0020.1–.3).
+  reference's command exactly (REQ-0022.1–.3).
 - e2e/flight.spec.ts — the landing test's stop phase is the victim flow
   (stopShip's 20 s budget); no e2e change needed — the fix makes the
   existing assertions hold. The instrumented repro harness
   (e2e/stop-hang-repro.spec.ts, investigation-only, not committed) ran the
   pre-fix batch: 58/60 completed, 2 hangs with the frozen-state dump
-  matching REQ-0020.1's geometry exactly.
+  matching REQ-0022.1's geometry exactly.
 
 ## Deviations
 
@@ -134,6 +134,6 @@ executes it. Human review time goes to this section, not the code.
   on the Shuttle) decays the perpendicular one), and a Stop order that
   never completes is player-facing whatever the reference does. The
   override fires only in the reference's frozen states — everywhere else
-  the port stays bit-identical (REQ-0020.3). Who confirmed: pending — the
+  the port stays bit-identical (REQ-0022.3). Who confirmed: pending — the
   owner, at review (the parity question rides in the PR: keep the
   reference's freeze, or keep this fix).

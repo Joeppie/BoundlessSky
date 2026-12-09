@@ -551,7 +551,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(full.input.stop).toBe(true);
   });
 
-  // Issue #43 / SPEC-0020 — the idle-gate freeze. The reference's two fudges
+  // Issue #43 / SPEC-0022 — the idle-gate freeze. The reference's two fudges
   // disagree: TurnToward's close window (precision 0.9999) zeroes the turn
   // within arccos(√0.9999) ≈ 0.573° of retrograde, while the limit gate
   // withholds the thrust until the alignment is tighter — and at low speed
@@ -594,7 +594,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     return false;
   }
 
-  it('completes the traced freeze geometry — the e2e hang (REQ-0020.1)', () => {
+  it('completes the traced freeze geometry — the e2e hang (REQ-0022.1)', () => {
     // The 2026-12-09 trace: takeoff at heading 0, thrust held 100 steps
     // (grace lift), Stop order. The deceleration landed the ship at 0.0083
     // u/step facing 0.4° off retrograde — inside the close window (turn 0),
@@ -611,7 +611,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(speedOf(state)).toBeLessThanOrEqual(0.001);
   });
 
-  it('commands the thrust where the reference idles (REQ-0020.1)', () => {
+  it('commands the thrust where the reference idles (REQ-0022.1)', () => {
     // The freeze geometry directly: speed 0.0083, facing 0.4° off
     // retrograde — |facingDot| = 0.99998 ≥ 0.99995 (close: turn 0) but below
     // the limit (≈ 1.0 at this speed: gate withheld).
@@ -627,7 +627,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(runStop(state, physics, 10)).toBe(true);
   });
 
-  it('commands the reverse where the reverse path idles (REQ-0020.1)', () => {
+  it('commands the reverse where the reverse path idles (REQ-0022.1)', () => {
     // The same disagreement on the reverse-thruster path (the Hauler): the
     // ship faces along its velocity within the close window, the limit gate
     // withholds the reverse — the reference's command is idle.
@@ -639,7 +639,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(runStop(state, haulerPhysics, 500)).toBe(true);
   });
 
-  it('no (speed, facing) state hangs — the grid scan (REQ-0020.2)', () => {
+  it('no (speed, facing) state hangs — the grid scan (REQ-0022.2)', () => {
     // The scan that found the bug hung 102 of 468 takeoff-flow states and
     // 22 of 644 grid cells (speeds across the freeze band, angles at every
     // 5°). After the fix every cell completes within the budget — on the
@@ -658,7 +658,7 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(hung, `hung states: ${hung.slice(0, 10).join(', ')}`).toEqual([]);
   });
 
-  it('keeps the reference command on the partial stop (REQ-0020.3)', () => {
+  it('keeps the reference command on the partial stop (REQ-0022.3)', () => {
     // maxSpeed > 0 (the jump approach): the override is off — the reference
     // idles there and so does the port (the fudge is off with it: the
     // thrust would overshoot the partial-stop threshold).

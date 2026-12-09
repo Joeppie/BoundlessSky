@@ -587,7 +587,7 @@ export function stopCommand(
 
     if (reverseTime < forwardTime) {
       const turn = turnToward(state, state.vx, state.vy, physics);
-      // The idle-gate override (issue #43 / SPEC-0020): on a full stop, a
+      // The idle-gate override (issue #43 / SPEC-0022): on a full stop, a
       // command that turns nothing and reverses nothing is a freeze — see
       // the forward path's comment below for the mechanism; the same
       // disagreement applies to this path (the close window zeroes the turn
@@ -601,7 +601,7 @@ export function stopCommand(
   }
 
   const turn = turnToward(state, -state.vx, -state.vy, physics);
-  // The idle-gate override (issue #43 / SPEC-0020). The reference's two
+  // The idle-gate override (issue #43 / SPEC-0022). The reference's two
   // fudges can disagree into a permanent freeze: TurnToward's close window
   // (AI.cpp:2583, precision 0.9999) zeroes the turn once the ship faces
   // retrograde within arccos(√0.9999) ≈ 0.573°, while the limit gate above
@@ -628,7 +628,7 @@ export function stopCommand(
   // within two steps, with no overshoot (the fudge is precisely the
   // anti-overshoot mechanism; the limit gate is its alignment belt). The
   // reference — v0.11.4 and upstream master alike — has no such override
-  // and freezes; the port deviates only in those frozen states (SPEC-0020,
+  // and freezes; the port deviates only in those frozen states (SPEC-0022,
   // DESIGN.md §10 — owner confirmation pending at review). The partial
   // stop (maxSpeed > 0, the jump approach) keeps the reference's command
   // exactly: its done threshold is maxSpeed, and the fudge is off there.
