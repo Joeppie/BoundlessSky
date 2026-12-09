@@ -1,11 +1,12 @@
 # SPEC-0014 — A stray Space does not re-press a pointer-activated button
 
-Status: proposed — issue #24 (owner, 2026-12-08) reports the re-fire
+Status: accepted — the owner merged 2026-12-09 (queue-resolution session).
+Issue #24 (owner, 2026-12-08) reports the re-fire
 ("presing space, random things happen") and proposes the pointer-activation
 blur as one of two fix options ("Either (or both)"); this change set takes
 the first option, the centralised blur, because the second (intercepting
 Space in the game views) would touch screens the issue's constraint keeps
-out of this fix. The status flips at merge per the template.
+out of this fix.
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin; templates/spec.md
 verified identical to specs/TEMPLATE.md on the stack's current HEAD
 6eff31d).
