@@ -77,7 +77,7 @@ import {
   type PhysicsInputs,
 } from './FlightSim';
 import { physicsInputs, aggregateShipAttributes, type InstalledOutfit } from './ShipInfo';
-import type { Ship } from './Ship';
+import { BAY_CATEGORIES, type Ship } from './Ship';
 import type { Outfit } from './Outfit';
 import type { FleetDefinition } from '../data/FleetData';
 import {
@@ -620,10 +620,97 @@ function instantiate(
   return ship;
 }
 
-// The hull categories that can be carried — Ship::CanBeCarried (Ship.cpp
-// :1166, :3917): the ship's category is a "bay type" (categories.txt).
-const BAY_CATEGORIES = new Set(['Drone', 'Fighter', 'Unclassified Minor']);
+// Spawn one intent's ships the reference's way (Fleet::Enter's PlaceFighter
+// pass + the placement skip, Fleet.cpp:296-298/:351; Fleet::Place's carry
+// arm, :404-405): the carriable hulls with an open matching bay ride in the
+// parent's bay and are not spawned (resolveCarriedHulls); the rest
+// instantiate as independent ships. The three traffic spawn paths (the
+// system-entry seeding, the raiding parties, the arrival rolls) all route
+// through here — every one is a Fleet::Place / Fleet::Enter call in the
+// reference, and the reference's raid spawns ride Fleet::Place with
+// `carried` defaulting true (Engine.cpp:1582-1595, Fleet.h:65-68).
+function spawnIntentShips(
+  intent: FleetSpawnIntent,
+  ctx: TrafficStepContext,
+  ships: TrafficShip[],
+): void {
+  // Without the tick there is no catalog — instantiate spawns nothing for
+  // any hull, and no carry resolves either.
+  const carried = ctx.tick ? resolveCarriedHulls(intent.hulls, ctx.tick.catalog) : [];
+  let index = 0;
+  for (const hull of intent.hulls) {
+    for (let c = 0; c < hull.count; c += 1) {
+      const rides = carried[index] ?? false;
+      index += 1;
+      if (rides) continue;
+      const ship = instantiate(intent, ctx, hull.name);
+      if (ship) ships.push(ship);
+    }
+  }
+}
 
+// The reference's carry resolution over one fleet's instantiated hull list
+// (Fleet.cpp:296-298's PlaceFighter pass; Ship::Carry, Ship.cpp:3924-3944):
+// a carriable hull (its category a "bay type", Ship.cpp:1166) that finds an
+// open bay of its category on a placed parent rides in that bay and is not
+// spawned as an in-system ship; a hull whose carry fails spawns as an
+// ordinary ship (PlaceFighter's false, Fleet.cpp:543-553 — a drive-less one
+// keeps the star hover's fly-on behaviour, SPEC-0011, AI.cpp:2157-2163).
+// The parent scan is the whole placed list in order — a hull listed later is
+// a valid parent (Fleet.cpp:546-550) — and bay occupancy carries over as the
+// list is walked, as Carry fills the bay before the next fighter asks.
+// Returns one flag per expanded hull instance, in the order the spawn loops
+// expand them (hull order × count).
+//
+// Reductions (SPEC-0021's deviations): Carry's IsDisabled gate has no model
+// (nothing is disabled at spawn — Fleet::Place disables derelicts after the
+// carry pass, Fleet.cpp:404-413; Enter refuses derelict fleets, :193), and
+// Carry's cargo/fuel/ammo side effects (:3938-3960) are not ported. The
+// parent scan includes the hull itself (Carry has no self-guard); no
+// carriable hull in the served data declares a bay (measured 2026-12-09),
+// so that arm never fires.
+export function resolveCarriedHulls(
+  hulls: { name: string; count: number }[],
+  catalog: Map<string, Ship>,
+): boolean[] {
+  const mask: boolean[] = [];
+  // The placed instances (the reference's Instantiate filters models the
+  // catalog does not know out of the placed list, Fleet.cpp:513-518 — an
+  // unknown hull is neither parent nor carried; its mask slot stays false
+  // and instantiate spawns nothing for it either).
+  const placed: { category: string; free: Map<string, number> }[] = [];
+  const maskOf: number[] = [];
+  for (const hull of hulls) {
+    for (let c = 0; c < hull.count; c += 1) {
+      const model = catalog.get(hull.name);
+      const at = mask.length;
+      mask.push(false);
+      if (!model) continue;
+      maskOf.push(at);
+      const free = new Map<string, number>();
+      for (const bay of model.bays) free.set(bay, (free.get(bay) ?? 0) + 1);
+      placed.push({ category: model.category, free });
+    }
+  }
+  // The PlaceFighter pass: every hull in list order tries to ride, the
+  // first parent with an open matching bay taking it.
+  for (let i = 0; i < placed.length; i += 1) {
+    const candidate = placed[i];
+    if (!BAY_CATEGORIES.has(candidate.category)) continue;
+    for (let j = 0; j < placed.length; j += 1) {
+      const open = placed[j].free.get(candidate.category) ?? 0;
+      if (open <= 0) continue;
+      placed[j].free.set(candidate.category, open - 1);
+      mask[maskOf[i]] = true;
+      break;
+    }
+  }
+  return mask;
+}
+
+// The hull categories that can be carried — Ship::CanBeCarried (Ship.cpp
+// :1166, :3917): the ship's category is a "bay type" (categories.txt; the
+// set lives with the bay parse in src/game/Ship.ts — SPEC-0021).
 export function isCarriableHull(model: Ship): boolean {
   return BAY_CATEGORIES.has(model.category);
 }
@@ -791,14 +878,8 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     // inhabited planets (Engine.cpp:1552-1580).
     if (!tick.seeded) {
       tick.seeded = true;
-      for (const intent of rollSeededFleets(tick.events, tick.defs, tick.catalog, world, rand)) {
-        for (const hull of intent.hulls) {
-          for (let c = 0; c < hull.count; c += 1) {
-            const ship = instantiate(intent, ctx, hull.name);
-            if (ship) ships.push(ship);
-          }
-        }
-      }
+      for (const intent of rollSeededFleets(tick.events, tick.defs, tick.catalog, world, rand))
+        spawnIntentShips(intent, ctx, ships);
       // Raiding parties on entry (Engine.cpp:1582-1595): each raid fleet
       // rolls ten times at its attraction; a fired roll places the party
       // around a planet and the engine tells the player their fleet drew it
@@ -814,12 +895,7 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
             if (!def) continue;
             const intent = placeIntent(def, tick.catalog, world, rand);
             if (!intent) continue;
-            for (const hull of intent.hulls) {
-              for (let c = 0; c < hull.count; c += 1) {
-                const ship = instantiate(intent, ctx, hull.name);
-                if (ship) ships.push(ship);
-              }
-            }
+            spawnIntentShips(intent, ctx, ships);
             const displayName = tick.governments?.get(def.government)?.displayName ?? def.government;
             tick.onRaid?.(displayName);
           }
@@ -835,14 +911,8 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     // SpawnFleets runs (Engine.cpp:1759/:1871), so they are computed from
     // the ships this step starts with.
     const cap = fleetStrengthCap(ships, tick.playerStrength?.() ?? null, tick.politics);
-    for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, tick.outfitCatalog, world, rand, cap)) {
-      for (const hull of intent.hulls) {
-        for (let c = 0; c < hull.count; c += 1) {
-          const ship = instantiate(intent, ctx, hull.name);
-          if (ship) ships.push(ship);
-        }
-      }
-    }
+    for (const intent of rollArrivalFleets(tick.events, tick.defs, tick.catalog, tick.outfitCatalog, world, rand, cap))
+      spawnIntentShips(intent, ctx, ships);
   }
 
   // The concurrent-miner count for this step (the reference's minerCount,
