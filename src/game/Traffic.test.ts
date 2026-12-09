@@ -18,6 +18,7 @@ import type { InstalledOutfit } from './ShipInfo.ts';
 import {
   assembleTrafficShip,
   isCarriableHull,
+  jumpEntryFacing,
   stepTraffic,
   trafficGivenName,
   type TrafficFleetTick,
@@ -26,6 +27,7 @@ import {
   type TrafficVisual,
 } from './Traffic.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
+import { degreesToSteps, HYPERSPACE_EXIT_DISTANCE } from './FlightSim.ts';
 
 const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
 const NAMES_FILE = 'endless-sky/data/human/names.txt';
@@ -549,6 +551,252 @@ describe('the arrival roll runs every step (Engine.cpp:1871/:2057-2058)', () => 
     expect(ships.length).toBeGreaterThanOrEqual(2);
     expect(ships.length).toBeLessThanOrEqual(14);
   });
+
+  // SPEC-0011: the hyperspace entry leaves hyperspace at the arrival distance
+  // (the base + the system's extra) — not a stationary pop-in inside a
+  // 1000-unit ring — on the side its facing points away from. The facing is
+  // the fleet's (REQ-0011.3): the reference faces every hull at the entered
+  // system from the neighbour it stages the ship in (Fleet.cpp:366). The
+  // ship carries the entry-ramp velocity along it (Ship.cpp:5354) and runs
+  // the exit deceleration (REQ-0011.1). The warp-in visual marks the entry
+  // point, so it pins the spawn position exactly.
+  it('the jump entry exits at the arrival distance on the neighbour side, facing the centre', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    // base 11000 + the extra arrival distance (SPEC-0005: habitable 625).
+    stepCtx.entryDistance = 11625;
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    // The intent's source is the link "There" at (1, 0) — east of the
+    // centre: the reference's facing points from the neighbour toward the
+    // centre, (-1, 0) = -90°, so the ship exits on the neighbour's side at
+    // (11625, 0), facing back at the centre.
+    const entry = stepCtx.visuals.find(v => v.kind === 'warp-in');
+    expect(entry).toBeDefined();
+    expect(entry!.x).toBeCloseTo(11625, 6);
+    expect(entry!.y).toBeCloseTo(0, 6);
+    // The spawn step already ran the exit deceleration once (the ramp
+    // velocity HYPER_A × HYPER_C = 200 along the facing is down to 198),
+    // the ship closed on the centre (11625 → 11427), and the facing did
+    // not turn — the deceleration phase does not steer.
+    expect(ships[0].state.facing).toBe(degreesToSteps(-90));
+    expect(ships[0].state.vx).toBeCloseTo(-198, 6);
+    expect(ships[0].state.vy).toBeCloseTo(0, 6);
+    expect(Math.hypot(ships[0].state.x, ships[0].state.y)).toBeCloseTo(11427, 6);
+  });
+
+  // The fleet's shared facing (REQ-0011.3): every hull of one fleet leaves
+  // hyperspace together at one point on the neighbour's side — "Have all
+  // ships exit hyperspace at the same distance so that your escorts always
+  // stay with you" (Ship.cpp:5345-5346) — not scattered around the ring.
+  it('the fleet shares the neighbour facing — every hull exits at one point', () => {
+    const { tick, ships } = arrivalTick(600);
+    tick.defs.get('Rate Test')!.variants[0].ships = [{ name: 'Shuttle', count: 2 }];
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    stepCtx.entryDistance = 11625;
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(2);
+    const entries = stepCtx.visuals.filter(v => v.kind === 'warp-in');
+    expect(entries.length).toBe(2);
+    expect(entries[0].x).toBeCloseTo(entries[1].x, 6);
+    expect(entries[0].y).toBeCloseTo(entries[1].y, 6);
+    expect(entries[0].x).toBeCloseTo(11625, 6);
+    expect(entries[0].y).toBeCloseTo(0, 6);
+  });
+
+  it('jumpEntryFacing: the neighbour direction, else a random fallback', () => {
+    const links = [{ name: 'There', dx: 1, dy: 0, government: '' }];
+    // The reference's facing (Fleet.cpp:366): from the neighbour toward the
+    // centre — the link's direction negated: (1, 0) east → (-1, 0) west.
+    expect(jumpEntryFacing('There', links, () => 0.9)).toBeCloseTo(-90, 6);
+    // Links with a non-zero dy pin the negation's second component:
+    // (0, 1) south → (0, -1) north = 0°; (-1, 0) west → (1, 0) east = 90°.
+    const mixed = [
+      { name: 'Down', dx: 0, dy: 1, government: '' },
+      { name: 'Left', dx: -1, dy: 0, government: '' },
+    ];
+    expect(jumpEntryFacing('Down', mixed, () => 0.9)).toBeCloseTo(0, 6);
+    expect(jumpEntryFacing('Left', mixed, () => 0.9)).toBeCloseTo(90, 6);
+    // No source, or a source the context does not carry: the defensive
+    // per-ship random facing.
+    expect(jumpEntryFacing(null, links, () => 0.5)).toBeCloseTo(180, 6);
+    expect(jumpEntryFacing('Nowhere', links, () => 0.25)).toBeCloseTo(90, 6);
+  });
+
+  it('the jump entry falls back to the base exit distance when none is stated', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    // no entryDistance — the headless context's fallback to the base.
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    const entry = stepCtx.visuals.find(v => v.kind === 'warp-in');
+    expect(entry).toBeDefined();
+    expect(Math.hypot(entry!.x, entry!.y)).toBeCloseTo(HYPERSPACE_EXIT_DISTANCE, 6);
+  });
+
+  // The exit deceleration (REQ-0011.1, Ship.cpp:5356-5385): the velocity
+  // falls by HYPER_A per step along the facing; at or below the exit
+  // velocity it is set to that velocity and the phase ends — the ship
+  // resumes at the exit velocity ~1000-1800 from the centre, not cruising
+  // in at terminal speed from 11625.
+  it('the exit deceleration runs to the exit velocity and ends the phase', () => {
+    const { tick, ships } = arrivalTick(600);
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    stepCtx.entryDistance = 11625;
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    // The arrival roll fires every step at rand=0 — drop the tick so the
+    // deceleration runs on the one ship without new spawns joining.
+    stepCtx.tick = null;
+    // 50 steps ran: the ramp velocity 200 is down to 200 − 2×50 = 100, and
+    // the counter has counted down to 50.
+    for (let i = 0; i < 49; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships[0].exitingHyperspace).toBe(true);
+    expect(ships[0].state.speed).toBeCloseTo(100, 6);
+    expect(ships[0].hyperspaceCount).toBe(50);
+    // The synthetic hull states no engines: no thrust, no drag — the exit
+    // velocity is the base HYPER_A (max(HYPER_A, MaxVelocity) with the
+    // stopping-distance algebra degenerate). 200 → 2 at 2 per step ends
+    // the phase at step 99.
+    for (let i = 0; i < 49; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships[0].exitingHyperspace).toBe(false);
+    expect(ships[0].hyperspaceCount).toBe(0);
+    expect(ships[0].state.speed).toBeCloseTo(2, 6);
+    // The deceleration covered ~10100 of the 11625: the ship resumed at
+    // the exit velocity ~1500 from the centre (the reference ends it ~1000
+    // out — Ship.cpp:5356-5385's stopping-distance algebra). The hull has
+    // no thrust or turn rate, so nothing can change its speed afterwards.
+    for (let i = 0; i < 21; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships[0].state.speed).toBeCloseTo(2, 6);
+    expect(Math.hypot(ships[0].state.x, ships[0].state.y)).toBeLessThan(3000);
+  });
+
+  // The deceleration with a non-zero velocity component (the west-facing
+  // pin above carries vy = 0): the link "There" pointing south — the fleet
+  // faces north (0°), the exit stands on the south side, and the y
+  // component carries the deceleration, the clamp and the integration.
+  it('the exit deceleration runs for a north-facing entry (south link)', () => {
+    const { tick, ships } = arrivalTick(600);
+    tick.links = [{ name: 'There', dx: 0, dy: 1, government: '' }];
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    stepCtx.entryDistance = 11625;
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    // Facing north (0°), unit (0, -1): the exit at (0, 11625) — the south
+    // side, where "There" is — facing back at the centre; the ramp velocity
+    // (0, -200), decelerated once to (0, -198).
+    const entry = stepCtx.visuals.find(v => v.kind === 'warp-in');
+    expect(entry).toBeDefined();
+    expect(entry!.x).toBeCloseTo(0, 6);
+    expect(entry!.y).toBeCloseTo(11625, 6);
+    expect(ships[0].state.vx).toBeCloseTo(0, 6);
+    expect(ships[0].state.vy).toBeCloseTo(-198, 6);
+    stepCtx.tick = null;
+    for (let i = 0; i < 49; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships[0].hyperspaceCount).toBe(50);
+    expect(ships[0].state.speed).toBeCloseTo(100, 6);
+    for (let i = 0; i < 49; i += 1) stepTraffic(ships, stepCtx);
+    expect(ships[0].exitingHyperspace).toBe(false);
+    expect(ships[0].state.speed).toBeCloseTo(2, 6);
+    expect(Math.hypot(ships[0].state.x, ships[0].state.y)).toBeLessThan(3000);
+    // The clamped velocity is observed after the phase: the ship drifts at
+    // the exit velocity along the facing — 2 units/step toward the centre
+    // (the hull has no thrust, so nothing changes its velocity).
+    const yBefore = ships[0].state.y;
+    for (let i = 0; i < 5; i += 1) stepTraffic(ships, stepCtx);
+    expect(yBefore - ships[0].state.y).toBeCloseTo(10, 6);
+  });
+
+  // The exit phase is the jump entry's (REQ-0011.1): a takeoff spawn runs
+  // the takeoff ramp instead — no hyperspace counter, no deceleration.
+  it('a takeoff spawn does not enter the exit phase', () => {
+    const { tick, ships } = arrivalTick(600);
+    // No links: the entry choice can only take off — from the one
+    // inhabited planet.
+    tick.links = [];
+    const stepCtx = ctx(() => 0.0);
+    stepCtx.tick = tick;
+    stepCtx.planets = [{
+      name: 'Home', x: 500, y: 0, radius: 50,
+      inhabited: true, government: 'Republic',
+    }];
+    stepTraffic(ships, stepCtx);
+    expect(ships.length).toBe(1);
+    // The takeoff ramp ran (one step at the default landing speed) — the
+    // ship is rising from the planet, not decelerating from hyperspace.
+    expect(ships[0].takeoffZoom).toBeCloseTo(0.02, 6);
+    expect(ships[0].hyperspaceCount).toBe(0);
+    expect(ships[0].exitingHyperspace).toBe(false);
+  });
+});
+
+// --- the hover fallback (SPEC-0011 REQ-0011.4) --------------------------------
+// A ship with nowhere to land and nowhere to jump flies the system's first
+// object — the reference's Objects().front(), the star (AI.cpp:2157-2163) —
+// and keeps flying: within 100 of it the target clears (AI.cpp:2222-2223)
+// and the next step re-chooses. The parked standstill this replaced is what
+// the owner's Menkalinan screenshot showed (2026-12-08): drive-less hulls
+// stopped at the system centre while arrivals kept coming.
+
+describe('the hover fallback flies the star and keeps flying', () => {
+  // A drive-less hull (no drive in the aggregate) with plain movement
+  // attributes — the physics the hover flight reads.
+  function plainShip(y: number): TrafficShip {
+    const plain = new Ship();
+    plain.name = 'Plain';
+    plain.attributes = { thrust: 200, drag: 20, turn: 400, mass: 100 };
+    return assembleTrafficShip(plain, [], 'Republic', [], 0, y, 0, 0, 0, 0, null);
+  }
+
+  it('flies the star, not the centre, and never holds station', () => {
+    const ship = plainShip(-7000);
+    expect(ship.jumps).toBe(0);
+    const stepCtx: TrafficStepContext = {
+      planets: [],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick: null,
+      visuals: [],
+      rand: () => 0.0,
+    };
+    // The star 1000 above the ship, 8000 above the centre: a ship parked
+    // at the centre would sit ~8000 from the star.
+    stepCtx.starPoint = { x: 0, y: -8000 };
+    const ships = [ship];
+    for (let i = 0; i < 400; i += 1) stepTraffic(ships, stepCtx);
+    const toStar = Math.hypot(ship.state.x, ship.state.y + 8000);
+    expect(toStar).toBeLessThan(1500);
+    // It is still flying: over the last two simulated seconds the position
+    // moved (a parked ship's does not) — the clear-and-re-choose cycle
+    // keeps it circling the star.
+    const before = { x: ship.state.x, y: ship.state.y };
+    for (let i = 0; i < 120; i += 1) stepTraffic(ships, stepCtx);
+    const moved = Math.hypot(ship.state.x - before.x, ship.state.y - before.y);
+    expect(moved).toBeGreaterThan(5);
+  });
+
+  it('falls back to the centre when no first-object position is carried', () => {
+    const ship = plainShip(3000);
+    const stepCtx: TrafficStepContext = {
+      planets: [],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick: null,
+      visuals: [],
+      rand: () => 0.0,
+    };
+    // no starPoint — the headless fallback: the hover flies the centre.
+    const ships = [ship];
+    for (let i = 0; i < 200; i += 1) stepTraffic(ships, stepCtx);
+    expect(Math.hypot(ship.state.x, ship.state.y)).toBeLessThan(2000);
+  });
 });
 
 describe('Rutilicus: the real map data at the fixed rate', () => {
@@ -675,12 +923,13 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
       rand: seededRand(77),
     };
     for (let i = 0; i < 3600; i += 1) stepTraffic(merchantShips, merchantCtx);
-    // The seeded outcome at this pin — it moved with the departure rework
-    // (the reference's ring-and-entry departure keeps each leaving ship in
-    // the system a few seconds longer than the old cruise-past-the-boundary,
-    // and the spawn/roam rolls read the shared RNG stream, so the whole
-    // seeded outcome shifts). The rate sanity is the bounds below.
-    expect(merchantShips.length).toBe(10);
+    // The seeded outcome at this pin — it moved with the traffic hyperspace
+    // entry rework (SPEC-0011: the jump entry now faces the fleet's shared
+    // neighbour direction off no roll instead of one facing roll per ship,
+    // and the ships arrive at the reference's exit deceleration, so the
+    // shared RNG stream and the ship lifetimes both shift). The rate sanity
+    // is the bounds below.
+    expect(merchantShips.length).toBe(15);
     expect(merchantShips.length).toBeGreaterThan(0);
     expect(merchantShips.length).toBeGreaterThanOrEqual(3);
     expect(merchantShips.length).toBeLessThanOrEqual(20);
@@ -700,9 +949,13 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
       rand: seededRand(99),
     };
     for (let i = 0; i < 3600; i += 1) stepTraffic(allShips, allCtx);
-    // The seeded outcome at this pin — it moved with the departure rework
-    // (the shared RNG stream shifts with the ships' step timing).
-    expect(allShips.length).toBe(24);
+    // The seeded outcome at this pin — it moved with the traffic hyperspace
+    // entry rework (SPEC-0011: the jump entry now leaves hyperspace at the
+    // arrival distance off the fleet's shared neighbour facing — no per-ship
+    // roll — and decelerates at the reference's exit rate, so the shared
+    // RNG stream and the ship lifetimes shift). The rate sanity is the
+    // bounds.
+    expect(allShips.length).toBe(27);
     expect(allShips.length).toBeGreaterThan(0);
     expect(allShips.length).toBeGreaterThanOrEqual(5);
     expect(allShips.length).toBeLessThanOrEqual(30);
