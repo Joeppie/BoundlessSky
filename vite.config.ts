@@ -68,7 +68,9 @@ export default defineConfig({
   plugins: [contentPlugin()],
   test: {
     // e2e/ is driven by Playwright (npx playwright test), not Vitest.
-    exclude: ['e2e/**', 'node_modules/**', 'endless-sky/**'],
+    // .stryker-tmp/ holds the mutation tool's sandbox copies of the tree
+    // (including node_modules test files) — they are not this repo's tests.
+    exclude: ['e2e/**', 'node_modules/**', 'endless-sky/**', '.stryker-tmp/**'],
   },
   server: {
     fs: {

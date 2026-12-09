@@ -28,6 +28,26 @@ import { contentUrl } from '../util/content';
 
 const FORBIDDEN_CHARS = new Set(['/', '\\', '?', '*', ':', '|', '"', '<', '>', '~']);
 
+// The one-shot done guard (issue #46 / SPEC-0016). The reference pops the
+// conversation panel the moment its done button is activated
+// (ConversationPanel.cpp:491-495), so the button cannot be activated twice.
+// The port's accept path is async — the endpoint handler awaits before the
+// screen is replaced — and the button stays live through the await, so a
+// fast double-click re-runs the accept (timers/NPCs re-instantiate, log
+// entries duplicate). The latch reports the endpoint exactly once per
+// conversation screen; every later activation — mouse or keyboard — is
+// ignored. A new conversation is a new screen with its own latch.
+export class DoneLatch {
+  private fired = false;
+
+  // True on the first call, false on every later call.
+  claim(): boolean {
+    if (this.fired) return false;
+    this.fired = true;
+    return true;
+  }
+}
+
 const INTRO_KICKER = 'Intro';
 const MISSION_KICKER = 'Quest';
 
@@ -93,6 +113,8 @@ export class ConversationScreen {
   private currentScene: string | null = null;
   private destroyed = false;
   private onDone: (endpoint: number) => void;
+  // Issue #46 / SPEC-0016: the done endpoint fires once per conversation.
+  private readonly doneLatch = new DoneLatch();
 
   // DOM
   private sceneWrap: HTMLElement;
@@ -615,6 +637,13 @@ export class ConversationScreen {
   }
 
   private finish(): void {
+    // Issue #46 / SPEC-0016: claim the one-shot latch first — the accept
+    // endpoint's handler is async and the button stays on screen while it
+    // runs, so a second click (or keyboard activation) must not report
+    // again. Disable the button before reporting: it is dead for the rest
+    // of this conversation's life.
+    if (!this.doneLatch.claim()) return;
+    this.doneButton.disabled = true;
     this.audio.play('soft');
     this.onDone(this.endpoint);
   }
