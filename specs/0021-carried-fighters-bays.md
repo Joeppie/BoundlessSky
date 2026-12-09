@@ -1,6 +1,8 @@
 # SPEC-0021 — Carried fighters ride in bays instead of warping in as independents (issue #23)
 
-Status: proposed
+Status: accepted — the round-2 re-review's clean approve (formal review
+2026-12-09T18:32:28Z) and the owner's merge decision (2026-12-09) flip it per
+the template
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin; specs/TEMPLATE.md
 verified identical to the stack's templates/spec.md at that pin, 2026-12-09).
 
