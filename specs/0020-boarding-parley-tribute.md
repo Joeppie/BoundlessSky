@@ -88,6 +88,9 @@ Each requirement is one sentence, EARS-style, with its own ID.
   keyboard from the flight view, and the leave action (Escape or the
   button) SHALL close the surface; without a demand the target is left
   alone and pays nothing.
+- REQ-0020.11 WHEN the parley opens THE SYSTEM SHALL clear the ship target
+  — the reference's rule at boarding, "so you will not board it again right
+  away" (Ship.cpp:2503-2505).
 
 ## Scenarios
 
@@ -127,28 +130,28 @@ Each scenario cites a requirement ID and the test that executes it.
 
 ## Tasks
 
-- [ ] specs/0020-boarding-parley-tribute.md: this spec (REQ-0020.1-10).
-- [ ] src/game/Parley.ts: the parley logic as pure functions — the
+- [x] specs/0020-boarding-parley-tribute.md: this spec (REQ-0020.1-11).
+- [x] src/game/Parley.ts: the parley logic as pure functions — the
   ally-presence assessment, the demand resolution (refusal by allies, the
   acquiescing randomised kind, the reputation-weighted amount), and the
   outcome shapes the view lands (REQ-0020.3-5, REQ-0020.8).
-- [ ] src/ui/FlightScreen.ts: the wiring — the enemy board initiation opens
+- [x] src/ui/FlightScreen.ts: the wiring — the enemy board initiation opens
   the parley, the paused overlay surface with the demand and leave actions,
   the tribute landing on the player (the account credits, the
-  harvested-outfit transfer), the tick gate, the keyboard gate, and the
-  debug hooks (debugParley, debugCredits) (REQ-0020.1-2, REQ-0020.6-7,
-  REQ-0020.9-10).
-- [ ] src/app/Game.ts: the debug-hook passthroughs for the e2e
-  (REQ-0020.1-10 verification).
-- [ ] e2e/boarding-parley.spec.ts: the acquiesce and resist paths through
+  harvested-outfit transfer), the target clear at the opening, the tick
+  gate, the keyboard gate, and the debug hooks (debugParley, debugCredits)
+  (REQ-0020.1-2, REQ-0020.6-7, REQ-0020.9-11).
+- [x] src/app/Game.ts: the debug-hook passthroughs for the e2e
+  (REQ-0020.1-11 verification).
+- [x] e2e/boarding-parley.spec.ts: the acquiesce and resist paths through
   the real surface, on debug-spawned targets (the ship-orders.spec.ts
   pattern) (REQ-0020.1-4, REQ-0020.9-10).
-- [ ] e2e/ship-orders.spec.ts: the stubbed enemy-board test updated — the
+- [x] e2e/ship-orders.spec.ts: the stubbed enemy-board test updated — the
   parley opens at initiation; the order still ends 'boarded' and the target
   stays untouched without a demand (REQ-0020.1).
-- [ ] docs/LIMITS.md: the boarding-outcome gap entry updated — the outcome
+- [x] docs/LIMITS.md: the boarding-outcome gap entry updated — the outcome
   is the parley now; the crew arm's receiving gap recorded (REQ-0020.8).
-- [ ] docs/PARITY.md: the flight-movement row — the enemy board's outcome
+- [x] docs/PARITY.md: the flight-movement row — the enemy board's outcome
   closed by SPEC-0020.
 
 ## Tests
@@ -159,11 +162,12 @@ Each scenario cites a requirement ID and the test that executes it.
   acquiescence randomisation (the kind coverage, the amount band, the
   reputation multiplier's clamps), and the credits/goods/crew outcome
   shapes.
-- `e2e/boarding-parley.spec.ts` (REQ-0020.1-4, REQ-0020.9-10): the
-  acquiesce and resist paths through the real surface. What these do NOT
-  measure: the exact random kind (the unit tests hold the distribution);
-  the e2e holds the wiring (spawn → board → surface → demand → outcome →
-  landing).
+- `e2e/boarding-parley.spec.ts` (REQ-0020.1-4, REQ-0020.9-11): the
+  acquiesce, resist and leave paths through the real surface; the leave
+  path's hidden-orders-cluster assertion pins the target clear (the
+  parley's opening clears the ship target). What these do NOT measure:
+  the exact random kind (the unit tests hold the distribution); the e2e
+  holds the wiring (spawn → board → surface → demand → outcome → landing).
 - `e2e/ship-orders.spec.ts` (REQ-0020.1): the enemy board's initiation now
   opens the parley; the friendly repair path is unchanged.
 
@@ -208,3 +212,9 @@ Each scenario cites a requirement ID and the test that executes it.
   pause choice) rather than simulating underneath (the reference's dialogs
   do not pause). Who confirmed: flagged for the owner at review.
   When: 2026-12-09.
+- The parley opening clears the ship target (REQ-0020.11, the reference's
+  Ship.cpp:2503-2505 rule) — the immediate Board re-click cannot farm the
+  tribute, but re-targeting and boarding again stays possible; the
+  reference's rule covers the immediate re-click only, and a per-ship
+  "parleyed" memory would need save integration the issue does not ask
+  for. Who confirmed: flagged for the owner at review. When: 2026-12-09.

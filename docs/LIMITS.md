@@ -97,11 +97,32 @@ orbital positions, animated asteroids.
   CanBoard's "stranded" arm (NeedsFuel || NeedsEnergy — no fuel/energy model,
   so the gate reads "disabled"); the friendly board's fuel/energy transfer
   (Ship.cpp:2431-2456 — the hull repair and the disabled clear are,
-  Ship.cpp:2424-2430); and the enemy board's outcome — the order ends at
-  initiation and reports the boarding, because boarding combat is not
-  modeled and issue #31 sequences the parley/demand surface after this
-  command lands. The orders are buttons-only: the reference's B ("Board
-  selected ship", keys.txt) rides with the key-bindings parity issue.
+  Ship.cpp:2424-2430); and boarding combat (the reference's enemy-arm
+  outcome after initiation, Ship.cpp:2465-2507 — the order ends at
+  initiation and reports the boarding, and issue #31's parley opens over
+  it, the entry below). The orders are buttons-only: the reference's B
+  ("Board selected ship", keys.txt) rides with the key-bindings parity
+  issue.
+- **Boarding parley (issue #31 / SPEC-0020)** — boarding a disabled enemy
+  opens a parley surface (paused over the flight view): the player demands
+  tribute with the promise to leave the target alone, and the target either
+  acquiesces (lone) or refuses (allies of its government alive and well in
+  the system). This is an original mechanic — the reference has no
+  ransom/parley (boarding is combat; hailing an enemy is a hail) — so its
+  shape is the spec's, not the reference's: the tribute is randomised among
+  credits (the account), crew (reported — **no crew model to receive them**;
+  the hull's required crew is the only crew number this build carries) and
+  goods (the target's hold contents move through the harvested-outfit path;
+  an empty hold — common, the traffic hold only carries flotsam — pays the
+  credits amount instead), the amount weighted by the player's reputation
+  with the target's government. The ally scan reads the current system's
+  traffic (the reference's own strength tally is per-system,
+  AI.cpp:5195-5227): alive, undisabled ships of the target's government or
+  of a government holding a positive attitude toward it. Not modeled: the
+  tribute's credits materialise from nowhere (no NPC credit model — the
+  reference's mission payments do the same); boarding combat remains
+  unmodeled (the parley replaces the reference's enemy-arm outcome); a
+  single demand per parley (no negotiation rounds).
 - **Landing animation** — the reference eases the ship toward the planet
   center (`.97 × position + .03 × target` per step) while the view zooms in
   by `landingSpeed` (the "landing speed" attribute, default 0.02) per step.
