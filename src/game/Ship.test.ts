@@ -280,6 +280,25 @@ describe('bay declarations (Ship.cpp:675-700 — SPEC-0021)', () => {
     expect(variant.bays).toEqual(['Fighter']);
   });
 
+  it('a variant that declares its own bays keeps them — the base\'s never replace (Ship.cpp:949-950)', () => {
+    // Synthetic: the base declares two Fighter bays, the variant one Drone
+    // bay — the variant keeps its own; the inheritance reads only an empty
+    // list (Ship.cpp:949). The served data carries the distinguishable
+    // case: Carrier (Alpha) declares 4×Fighter + 6×Drone against base
+    // Carrier's 8×Fighter + 6×Drone (ships.txt:947-973; wanderers
+    // start.txt:1210).
+    const root = parseData(`ship "Synthetic Carrier"
+	bay "Fighter" 0 0
+	bay "Fighter" 1 1
+ship "Synthetic Carrier" "Synthetic Carrier Alpha"
+	bay "Drone" 2 2
+`);
+    const base = parseShip(root.children[0]);
+    const variant = parseShip(root.children[1]);
+    inheritFromBase(variant, base);
+    expect(variant.bays).toEqual(['Drone']);
+  });
+
   it('the shorthand and bay forms, the Size() gates, and the invalid-category removal', () => {
     const warnings: string[] = [];
     const root = parseData(`ship "Test Carrier"
@@ -299,6 +318,11 @@ describe('bay declarations (Ship.cpp:675-700 — SPEC-0021)', () => {
     // ignored (Ship.cpp:675-676's Size() gates).
     expect(ship.bays).toEqual(['Fighter', 'Drone', 'Unclassified Minor']);
     expect(warnings.some(w => w.includes('invalid bay category "Cargo Pod"'))).toBe(true);
+    // Production onWarn is optional (loadShipCatalog's optional callback):
+    // a parse without one must not throw on an invalid bay category — the
+    // bay drops the same way, the warning simply has nowhere to go.
+    expect(() => parseShip(root.children[0])).not.toThrow();
+    expect(parseShip(root.children[0]).bays).toEqual(['Fighter', 'Drone', 'Unclassified Minor']);
   });
 
   it('the shipyard stock states no bays', () => {

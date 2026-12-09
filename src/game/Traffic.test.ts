@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import type { DataNode } from '../data/DataNode.ts';
 import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
+import type { GovernmentInfo } from '../data/GovernmentData.ts';
 import { LoadedPhraseRegistry, parsePhraseFile } from '../data/PhraseData.ts';
 import { Ship, inheritFromBase, parseShip, parseShips } from './Ship.ts';
 import { parseOutfits, type Outfit } from './Outfit.ts';
@@ -29,6 +30,7 @@ import {
   type TrafficVisual,
 } from './Traffic.ts';
 import { canJump } from './Fleets.ts';
+import { Politics } from './Politics.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
 import { degreesToSteps, HYPERSPACE_EXIT_DISTANCE } from './FlightSim.ts';
 
@@ -385,6 +387,77 @@ describe('the served traffic carries its fighters (SPEC-0021, issue #23)', () =>
     for (const ridden of ['Dropship', 'Lance', 'Combat Drone']) {
       expect(ships.some(s => s.name === ridden), `${ridden} rides in a bay`).toBe(false);
     }
+  });
+});
+
+describe('the raiding parties ride the carry wiring too (stepTraffic raids, Engine.cpp:1582-1595 — SPEC-0021)', () => {
+  it('a raid party spawns on entry and its carriable hulls ride', () => {
+    // REQ-0021.2's third path: the raid rolls at system entry (Engine.cpp:
+    // 1582-1595) place through Fleet::Place with `carried` defaulting true
+    // (Fleet.h:65-68), so a party's carriable hulls ride the parent's bays
+    // exactly like the seeding and arrival paths. A tick with the raid
+    // fleet at attraction > 0 (0.005 * (5 - 0) = 0.025): rand 0 fires all
+    // ten rolls, and every party's two Raid Fighters ride its carrier's
+    // two Fighter bays — no fighter reaches the system.
+    const raidGov: GovernmentInfo = {
+      name: 'Raiders',
+      displayName: 'Raiders',
+      initialPlayerReputation: -10,
+      defaultAttitude: 0,
+      attitudeToward: new Map(),
+      raidFleets: [],
+    };
+    const def: FleetDefinition = {
+      name: 'Test Raiders',
+      government: 'Raiders',
+      variants: [{
+        weight: 1,
+        ships: [{ name: 'Raid Carrier', count: 1 }, { name: 'Raid Fighter', count: 2 }],
+      }],
+      personality: [],
+      namesPhrase: '',
+      fighterNames: '',
+      fighterPersonality: null,
+    };
+    const carrier = new Ship();
+    carrier.name = 'Raid Carrier';
+    carrier.category = 'Heavy Warship';
+    carrier.bays = ['Fighter', 'Fighter'];
+    const fighter = new Ship();
+    fighter.name = 'Raid Fighter';
+    fighter.category = 'Fighter';
+    const tick: TrafficFleetTick = {
+      events: [],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[carrier.name, carrier], [fighter.name, fighter]]),
+      outfitCatalog: new Map(),
+      links: [],
+      minFleetPeriod: 600,
+      seeded: false,
+      politics: new Politics(new Map([[raidGov.name, raidGov]])),
+      governments: null,
+      systemGovernment: raidGov.name,
+      phrases: null,
+      raidFleets: [{ name: def.name, minAttraction: 0, maxAttraction: 0 }],
+      playerAttraction: () => 5,
+    };
+    const raids: string[] = [];
+    tick.onRaid = name => raids.push(name);
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [{ name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' }],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick,
+      visuals: [],
+      rand: () => 0,
+    });
+    // Ten fired rolls: ten parties, each its carrier; the engine told the
+    // player ten times (governments null → the raw government name, the
+    // displayName fallback at Traffic.ts:899).
+    expect(ships.map(s => s.name)).toEqual(Array(10).fill('Raid Carrier'));
+    expect(raids).toEqual(Array(10).fill('Raiders'));
   });
 });
 

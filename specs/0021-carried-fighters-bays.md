@@ -150,8 +150,8 @@ drive).
   variant inheritance (REQ-0021.1)
 - src/game/Traffic.test.ts — resolveCarriedHulls on synthetic lists (carry,
   overflow, no-parent), the real-catalog spawn (Republic Logistics variant
-  19), the Menkalinan census, and the stepTraffic arrival end to end
-  (REQ-0021.2, REQ-0021.3, REQ-0021.5)
+  19), the Menkalinan census, and the stepTraffic arrival and raid-party
+  end to end (REQ-0021.2, REQ-0021.3, REQ-0021.5)
 - src/game/Fleets.test.ts — the npc conversion's fighters as ordinary hulls
   (REQ-0021.4)
 
