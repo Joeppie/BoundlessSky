@@ -643,15 +643,17 @@ export function slotFileName(name: string, date: { day: number; month: number; y
 // The silent-save gate — this build's reading of the reference's CanBeSaved
 // (PlayerInfo.cpp:5621-5624: !isDead && planet && system && !filePath.empty()
 // && !pilot->IsLocked()). The bound slot stands in for the file path; the
-// other three have no faithful counterpart here: this build models no death
-// (no game-over state exists — the dead-player gate reads nothing), the
-// pilot is never locked, and planetName persists past takeoff (it does not
-// mark "landed" — resumeScene does). What the gate reads: a slot is bound,
-// the pilot is loaded, and the player is in a system.
-export function canAutoSave(player: PlayerInfo, slotId: string | null): boolean {
+// dead-player and locked-pilot terms have no faithful counterpart here (no
+// death model, no locked pilot). The reference's `planet` term — no save while
+// not at a planet — is read from the resume scene: planetName persists past
+// takeoff and cannot mark "landed", but resumeScene does ('planet' landed,
+// 'space' flight). What the gate reads: a slot is bound, the pilot is loaded,
+// the player is in a system, and the player is landed.
+export function canAutoSave(player: PlayerInfo, slotId: string | null, scene: SaveScene): boolean {
   if (!slotId) return false;
   if (!player.isLoaded()) return false;
-  return player.systemName !== '';
+  if (player.systemName === '') return false;
+  return scene === 'planet';
 }
 
 // --- serialize ----------------------------------------------------------------

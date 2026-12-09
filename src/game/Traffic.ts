@@ -58,15 +58,21 @@ import {
   FlightState,
   ShipPhysics,
   createFlightState,
+  angleOf,
   facingUnit,
   makeShipPhysics,
   flyTo,
+  speedOf,
   stepFlight,
   stepsToDegrees,
+  degreesToSteps,
   prepareForHyperspace,
   isReadyToJump,
+  hyperspaceExitPosition,
+  hyperspaceExitVelocity,
   HYPERSPACE_ACCEL,
   HYPERSPACE_ENTRY_STEPS,
+  HYPERSPACE_EXIT_DISTANCE,
   type JumpContext,
   type PhysicsInputs,
 } from './FlightSim';
@@ -150,10 +156,13 @@ export interface TrafficShip {
   target: FleetPlanetInfo | null;
   // The linked system the ship flies out to and jumps to (its roam choice).
   targetSystem: string | null;
-  // Seconds of holding station left (a lingering ship after entry, or a ship
-  // that has just arrived at its hover point); 0 = free to roam.
+  // Seconds of holding station left (a lingering ship after entry — the
+  // reference's StayOrLinger, AI.cpp:384-406); 0 = free to roam. The hover
+  // no longer lingers: the reference keeps the hovering ship flying
+  // (AI.cpp:2222-2223's clear-and-re-choose cycle).
   linger: number;
-  // True while flying to the hover point over the star.
+  // True while flying to the hover point — the system's first object (the
+  // reference's Objects().front(), AI.cpp:2157-2163).
   hover: boolean;
   // 'cruise' flying on a course, 'landing' easing into a planet. Mining is a
   // behavior block, not a phase (a mining ship still "cruises" while it flies
@@ -161,12 +170,18 @@ export interface TrafficShip {
   phase: TrafficPhase;
   phaseCount: number;
   phaseTotal: number;
-  // The hyperspace-entry counter (the reference's DoHyperspaceLogic,
-  // Ship.cpp:5247-5400): 0 = not entering; > 0 counts up to
-  // HYPERSPACE_ENTRY_STEPS while the ship accelerates away along its facing
-  // (HYPER_A per step), then it leaves the system. A ship entering does
-  // nothing else (the reference's Update returns early).
+  // The hyperspace counter (the reference's single DoHyperspaceLogic
+  // counter, Ship.cpp:5247-5400 — it runs both directions): 0 = not in
+  // hyperspace; > 0 counts UP to HYPERSPACE_ENTRY_STEPS while a ship
+  // jumping out accelerates away along its facing (HYPER_A per step), then
+  // it leaves the system; or counts DOWN from HYPERSPACE_ENTRY_STEPS while
+  // a ship entering decelerates (exitingHyperspace). A ship in hyperspace
+  // does nothing else (the reference's Update returns early).
   hyperspaceCount: number;
+  // True while the counter above counts down: the ship entered this system
+  // through hyperspace and is running the exit deceleration (REQ-0011.1,
+  // Ship.cpp:5356-5385) instead of the jump-out ramp.
+  exitingHyperspace: boolean;
   // The takeoff ramp (the reference's DoLandingLogic takeoff arm,
   // Ship.cpp:5466-5472): the ship rises from a planet at the landing speed
   // (zoom 0→1) while its position advances at velocity × zoom; 1 = in
@@ -285,6 +300,23 @@ export interface TrafficStepContext {
   // only jump out from beyond it (Ship.cpp:3113-3118). Absent → 0 (the
   // headless tests' systems state none).
   departureDistance?: number;
+  // The hyperspace entry distance from the system centre for a fleet entering
+  // from a linked neighbour (SPEC-0011): the base HYPERSPACE_EXIT_DISTANCE
+  // (11000) plus the system's extra arrival distance (SPEC-0005's
+  // extraHyperArrivalDistance). The entering ship leaves hyperspace at this
+  // distance on the neighbour's side, facing the centre, as the reference's
+  // DoHyperspaceLogic exit does. Absent (the headless contexts) → the base
+  // HYPERSPACE_EXIT_DISTANCE.
+  entryDistance?: number;
+  // The system's first object — the reference's Objects().front(), the
+  // primary star in most shipped systems (AI.cpp:2157-2163's hover target:
+  // "go to the star and hover over it rather than drifting far away"). The
+  // flight view carries the scene's first star, else its first planet — a
+  // handful of shipped systems lead with a brown dwarf or other non-star
+  // object, parsed as a planet — at its live position (the stars orbit).
+  // Absent (the headless contexts) → the hover falls back to the system
+  // centre.
+  starPoint?: { x: number; y: number } | null;
   // Null until the fleet data has loaded — then no ships arrive (the sky is
   // empty, never wrong).
   tick: TrafficFleetTick | null;
@@ -329,11 +361,6 @@ const STEP_SECONDS = 1 / 60;
 const MAX_AGE = 240;
 // Seconds a landed ship takes to settle into the planet (removed after).
 const LAND_SECONDS = 1.2;
-// Seconds a ship holds station at its hover point before roaming again.
-const HOVER_SECONDS = 15;
-// The reference's hyperspace entry ring (Fleet.cpp:460: a random point within
-// 1000 of the system center).
-const ENTRY_RADIUS = 1000;
 
 // --- the traffic mining gates (AI.cpp:1067-1098, AI::DoMining :3316-3362) ---
 // The mining gate's free-cargo bound: Cargo().Free() >= 5 (AI.cpp:1069).
@@ -448,6 +475,26 @@ export function rendezvousTime(
   return NaN;
 }
 
+// The entry facing for a hull of a fleet entering from a linked neighbour
+// (REQ-0011.3): the reference faces every hull at the entered system from
+// the neighbour — `angle = Angle(system.Position() - source->Position())`
+// (Fleet.cpp:366) — so the fleet leaves hyperspace together at one point on
+// the neighbour's side ("Have all ships exit hyperspace at the same
+// distance so that your escorts always stay with you", Ship.cpp:5345-5346).
+// In the entered system's frame that is the direction from the neighbour
+// toward the centre: the link's direction negated. A missing source or link
+// direction falls back to a per-ship random facing — defensive: the
+// production entry always resolves its source against the context's links.
+export function jumpEntryFacing(
+  source: string | null,
+  links: FleetLinkDir[],
+  rand: () => number,
+): number {
+  const link = source ? links.find((l) => l.name === source) : undefined;
+  if (!link) return rand() * 360;
+  return angleOf({ x: -link.dx, y: -link.dy });
+}
+
 // Instantiate the ships of one spawn intent (Fleet::Instantiate + the
 // placement of Fleet::Enter / Fleet::Place): every hull entry of the variant,
 // each `count` times.
@@ -502,13 +549,33 @@ function instantiate(
     facing = angleDeg;
     ctx.visuals.push({ kind: 'takeoff', x, y });
   } else if (intent.mode === 'jump') {
-    // Hyperspace entry: appear stationary at a random point within the
-    // reference's entry ring (Fleet.cpp:459-462).
-    const angle = rand() * Math.PI * 2;
-    const r = rand() * ENTRY_RADIUS;
-    x = ctx.center.x + Math.cos(angle) * r;
-    y = ctx.center.y + Math.sin(angle) * r;
-    facing = rand() * 360;
+    // Hyperspace entry: the ship leaves hyperspace at the reference's exit
+    // distance — the base 11000 plus the system's extra arrival distance
+    // (SPEC-0011 / SPEC-0005, Ship::DoHyperspaceLogic) — from the system
+    // centre, on the side opposite its facing, facing the centre. The
+    // reference stages this ship in the linked neighbour (Fleet.cpp:359-367:
+    // SetSystem(source), Place(pos, Point(), angle)) and it crosses here
+    // through hyperspace; the entered system sees the exit, not a stationary
+    // pop-in inside an entry ring. The facing is the fleet's: every hull
+    // faces the entered system from the neighbour (Fleet.cpp:366), so the
+    // fleet exits together (REQ-0011.3).
+    const facingDeg = jumpEntryFacing(intent.source, ctx.tick?.links ?? [], rand);
+    const facingSteps = degreesToSteps(facingDeg);
+    const distance = ctx.entryDistance ?? HYPERSPACE_EXIT_DISTANCE;
+    const exit = hyperspaceExitPosition(ctx.center.x, ctx.center.y, facingSteps, distance);
+    x = exit.x;
+    y = exit.y;
+    facing = facingDeg;
+    // The reference's exit velocity: the entry-ramp velocity — the ship was
+    // staged at rest and the ramp added HYPER_A per step over HYPER_C steps
+    // (Ship.cpp:5255-5257, :5357), so 200 at the exit, kept along the
+    // facing (`velocity = velocity.Length() * angle.Unit()`, Ship.cpp:5354).
+    // The exit deceleration (stepHyperspaceExit) brings it down to the exit
+    // velocity as the ship closes (REQ-0011.1).
+    const fu = facingUnit(facingSteps);
+    const ramp = HYPERSPACE_ACCEL * HYPERSPACE_ENTRY_STEPS;
+    vx = fu.x * ramp;
+    vy = fu.y * ramp;
     ctx.visuals.push({ kind: 'warp-in', x, y });
   } else {
     // Placed already in action around a planet (Fleet::Place): an annulus
@@ -541,6 +608,13 @@ function instantiate(
   // The takeoff ramp (the reference's Place sets zoom 0 for a ship that was
   // landed on the planet): the ship rises into view over the ramp's steps.
   if (intent.mode === 'takeoff') ship.takeoffZoom = 0;
+  // The exit deceleration phase (the reference's DoHyperspaceLogic exit
+  // arm, Ship.cpp:5356-5385): the counter counts down from HYPER_C while
+  // the velocity decelerates along the facing (stepHyperspaceExit).
+  if (intent.mode === 'jump') {
+    ship.hyperspaceCount = HYPERSPACE_ENTRY_STEPS;
+    ship.exitingHyperspace = true;
+  }
   // The given name (Fleet.cpp:526-528): the fleet's names/fighters phrase.
   ship.givenName = trafficGivenName(def, model, ctx.tick?.phrases ?? null, rand);
   return ship;
@@ -625,6 +699,7 @@ export function assembleTrafficShip(
     phaseCount: 0,
     phaseTotal: 0,
     hyperspaceCount: 0,
+    exitingHyperspace: false,
     takeoffZoom: 1,
     landingSpeed: aggregated.get('landing speed') ?? 0.02,
     mineId: -1,
@@ -793,7 +868,11 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
     // ship disabled mid-jump still completes its entry, and one disabled
     // mid-takeoff still finishes rising.
     if (ship.hyperspaceCount > 0) {
-      stepHyperspaceEntry(ship);
+      // The reference's single counter runs both directions (Ship.cpp:
+      // 5255-5257): up while the ship jumps out (it leaves the system at
+      // the count), down while it enters (the exit deceleration).
+      if (ship.exitingHyperspace) stepHyperspaceExit(ship);
+      else stepHyperspaceEntry(ship);
       continue;
     }
 
@@ -996,11 +1075,20 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       radius = ship.target.radius;
       slow = 1.0;
     } else if (ship.hover) {
-      // Hold over the star rather than drifting away (AI.cpp:2157-2165).
-      destX = ctx.center.x;
-      destY = ctx.center.y;
-      radius = 80;
-      slow = 0.5;
+      // The reference's fallback (AI.cpp:2157-2163): nothing to land on and
+      // nowhere to jump — go to the star (the system's first object,
+      // Objects().front()) and hover over it rather than drift away. The
+      // ship keeps flying: within 100 of it the target clears
+      // (AI.cpp:2222-2223) and the next step re-chooses (the star again).
+      // The fly-to radius is the 100 clear threshold, not the star's sprite
+      // radius (the reference's MoveToPlanet uses the object's radius for
+      // MoveTo's isClose, AI.cpp:2611 — recorded in SPEC-0011's deviations;
+      // the observable cycle is unchanged).
+      const star = ctx.starPoint ?? ctx.center;
+      destX = star.x;
+      destY = star.y;
+      radius = 100;
+      slow = 1.0;
     } else {
       continue;
     }
@@ -1016,15 +1104,48 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
         ship.phaseTotal = LAND_SECONDS;
       }
     } else if (ship.hover) {
-      if (Math.hypot(ship.state.x - ctx.center.x, ship.state.y - ctx.center.y) < 120) {
+      // The reference's clear (AI.cpp:2222-2223): within 100 of the star
+      // the target clears; the next step re-chooses (the star again, for a
+      // ship with nowhere else to go) and the ship flies again — it never
+      // holds station. (The parked standstill this replaced is what the
+      // owner's Menkalinan screenshot showed, 2026-12-08.)
+      const star = ctx.starPoint ?? ctx.center;
+      if (Math.hypot(ship.state.x - star.x, ship.state.y - star.y) < 100) {
         ship.hover = false;
-        ship.linger = HOVER_SECONDS;
       }
     }
   }
 }
 
 // --- the disabled drift, the harvest chase and the mining behavior ----------
+
+// One step of the hyperspace exit deceleration (the reference's
+// DoHyperspaceLogic exit arm, Ship.cpp:5356-5385; the player's exiting
+// phase runs the same math, FlightScreen.stepHyperspace): the velocity
+// decelerates along the facing at HYPER_A per step; once its projection on
+// the facing is at or below the exit velocity, the velocity is set to the
+// exit velocity along the facing and the phase ends (the counter clears).
+// The ship does nothing else while the phase runs — no steering, no AI.
+function stepHyperspaceExit(ship: TrafficShip): void {
+  const exitV = hyperspaceExitVelocity(ship.physics);
+  ship.hyperspaceCount = Math.max(0, ship.hyperspaceCount - 1);
+  const facing = facingUnit(ship.state.facing);
+  ship.state.vx -= HYPERSPACE_ACCEL * facing.x;
+  ship.state.vy -= HYPERSPACE_ACCEL * facing.y;
+  ship.state.speed = speedOf(ship.state);
+  // The reference's completion check (Ship.cpp:5378-5384): at or below the
+  // exit velocity, the velocity is set to it and the hyperspace ends.
+  const alongFacing = ship.state.vx * facing.x + ship.state.vy * facing.y;
+  if (alongFacing <= exitV) {
+    ship.state.vx = facing.x * exitV;
+    ship.state.vy = facing.y * exitV;
+    ship.state.speed = exitV;
+    ship.hyperspaceCount = 0;
+  }
+  ship.exitingHyperspace = ship.hyperspaceCount > 0;
+  ship.state.x += ship.state.vx;
+  ship.state.y += ship.state.vy;
+}
 
 // One step of the hyperspace entry (the reference's DoHyperspaceLogic entry
 // arm, Ship.cpp:5255-5262 + :5355-5358): the ship accelerates along its

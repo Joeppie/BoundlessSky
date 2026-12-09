@@ -36,13 +36,21 @@ describe('the takeoff auto-save (PlanetPanel::TakeOff semantics)', () => {
 
   it('the silent save is gated and writes the current slot', () => {
     // canAutoSave — the reference's CanBeSaved reading (PlayerInfo.cpp:
-    // 5621-5624): no save without a bound slot, a loaded pilot, a system.
-    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot)) return;');
+    // 5621-5624): no save without a bound slot, a loaded pilot, a system, and
+    // a landed player (the resume scene — SPEC-0013, issue #29).
+    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return;');
     // Silent per the reference — the takeoff handler shows no save toast
     // (the reference's TakeOff just calls player.Save()).
     const start = GAME.indexOf('onDepart: () => {');
     const handler = GAME.slice(start, start + 1200);
     expect(handler).not.toContain('Game saved');
+  });
+
+  it('the manual save rides the same gate', () => {
+    // The reference's CanBeSaved gates the manual save too: no save while not
+    // landed (SPEC-0013, issue #29). saveGame routes through canAutoSave with
+    // the resume scene, so an in-flight manual save is refused.
+    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return false;');
   });
 });
 
@@ -134,7 +142,7 @@ describe('the menu wiring', () => {
     expect(GAME).toContain('private openSaveSlots(): void');
     expect(GAME).toContain('new SaveSlotsScreen(');
     // The manual Save stays, alongside the auto-save — the current slot.
-    expect(GAME).toContain('return writeSlot(this.currentSlot, this.player, this.resumeScene, undefined, this.economy?.snapshot());');
+    expect(GAME).toContain('return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());');
   });
 
   it('the slot screen confirms the delete and re-reads the registry', () => {

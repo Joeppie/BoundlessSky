@@ -709,24 +709,53 @@ describe('slotFileName', () => {
 
 describe('canAutoSave — the gate', () => {
   // This build's reading of the reference's CanBeSaved (PlayerInfo.cpp:
-  // 5621-5624): the bound slot stands in for the file path; the dead-player,
-  // locked-pilot and planet gates have no faithful counterpart here (no
-  // death model, no locked pilot, planetName persists past takeoff).
+  // 5621-5624): the bound slot stands in for the file path; the dead-player
+  // and locked-pilot gates have no faithful counterpart here (no death model,
+  // no locked pilot). The reference's planet gate — no save while not landed —
+  // is read from the resume scene: planetName persists past takeoff, so the
+  // scene is the landed marker (SPEC-0013, issue #29).
   it('refuses with no slot bound', () => {
-    expect(canAutoSave(buildPlayer(), null)).toBe(false);
+    expect(canAutoSave(buildPlayer(), null, 'planet')).toBe(false);
   });
 
   it('refuses an unloaded player', () => {
-    expect(canAutoSave(new PlayerInfo(), 'slot-1')).toBe(false);
+    expect(canAutoSave(new PlayerInfo(), 'slot-1', 'planet')).toBe(false);
   });
 
   it('refuses a player not in a system', () => {
     const player = buildPlayer();
     player.systemName = '';
-    expect(canAutoSave(player, 'slot-1')).toBe(false);
+    expect(canAutoSave(player, 'slot-1', 'planet')).toBe(false);
   });
 
-  it('passes for a loaded pilot in a system with a slot', () => {
-    expect(canAutoSave(buildPlayer(), 'slot-1')).toBe(true);
+  it('the gate refuses a save in flight', () => {
+    // The reference's CanBeSaved requires a planet; the port reads "landed"
+    // from the resume scene. A loaded pilot in a system with a slot, but in
+    // flight (scene 'space'), is refused (SPEC-0013, issue #29).
+    expect(canAutoSave(buildPlayer(), 'slot-1', 'space')).toBe(false);
+  });
+
+  it('passes for a landed pilot in a system with a slot', () => {
+    expect(canAutoSave(buildPlayer(), 'slot-1', 'planet')).toBe(true);
+  });
+});
+
+describe('the save blob carries no precise in-system state', () => {
+  // The reference's save carries no traffic and no ship positions — a resume
+  // drops the player into the stored system (SPEC-0013, REQ-0013.5, issue
+  // #29). The guard: the serialized ships carry no position/velocity/facing,
+  // and the blob carries no traffic block.
+  it('the ships carry no positions and the blob carries no traffic', () => {
+    const blob = serializePlayer(buildPlayer(), 'planet');
+    expect(blob.ships.length).toBeGreaterThan(0);
+    for (const ship of blob.ships) {
+      const keys = Object.keys(ship);
+      expect(keys).not.toContain('x');
+      expect(keys).not.toContain('y');
+      expect(keys).not.toContain('position');
+      expect(keys).not.toContain('velocity');
+      expect(keys).not.toContain('facing');
+    }
+    expect(blob).not.toHaveProperty('traffic');
   });
 });
