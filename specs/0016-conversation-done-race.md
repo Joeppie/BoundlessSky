@@ -1,6 +1,6 @@
 # SPEC-0016 — A conversation's done endpoint fires once per conversation
 
-Status: proposed
+Status: accepted — the review approve (PR #47 re-review verdict, 2026-12-09) flips it per the template
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin).
 
 Parity rows: docs/PARITY.md's "Conversations" row (the node grammar and the
