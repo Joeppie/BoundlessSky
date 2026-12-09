@@ -58,8 +58,8 @@ orbital positions, animated asteroids.
   command idle at low speed — no turn, no thrust — and the reference freezes
   there (v0.11.4 and upstream master alike); this build commands the
   withheld thrust/reverse where the reference idles on a full stop,
-  completing through the reference's own STOP fudge. Deviation proposed —
-  DESIGN.md §10, owner confirmation pending. The held **S/Down reverse key runs the
+  completing through the reference's own STOP fudge. Deviation confirmed by
+  the owner 2026-12-09 (keep the fix) — DESIGN.md §10. The held **S/Down reverse key runs the
   same AI::Stop orientation logic while the ship moves** (AI.cpp:2678-2740 —
   the forward vs reverse-thruster timing comparison takes the faster; a ship
   already facing retrograde stops with its forward engine), then latches to

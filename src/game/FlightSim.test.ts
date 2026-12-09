@@ -668,6 +668,43 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(result.input.thrust).toBe(false);
     expect(result.input.stop).toBe(false);
   });
+
+  it('withholds the override where the reference command is not idle (REQ-0022.1, REQ-0022.3)', () => {
+    // The override fires only on an IDLE command (turn zeroed AND gate
+    // withheld) — a full stop still mid-turn keeps the reference's
+    // turn-only command, on both paths. This pin constrains the command
+    // shape directly: dropping the turn-zeroed half of the idle
+    // condition would thrust/reverse on every full stop.
+    // Forward path (the Shuttle has no reverse thrusters): facing 170° —
+    // 10° off retrograde, outside the 0.573° close window (turn ≠ 0), the
+    // limit gate withholding (facingDot ≈ −0.985 against limit ≈ 1).
+    const forward = stateAt(0.008258, 170);
+    const fwd = stopCommand(forward, physics);
+    expect(fwd.done).toBe(false);
+    expect(fwd.input.turn).not.toBe(0);
+    expect(fwd.input.thrust).toBe(false);
+    // Reverse path (the Hauler — reverseTime < forwardTime): facing 5° —
+    // outside the close window toward the velocity (turn ≠ 0), the limit
+    // gate withholding the reverse.
+    const reverse = stateAt(0.008258, 5);
+    const rev = stopCommand(reverse, haulerPhysics);
+    expect(rev.done).toBe(false);
+    expect(rev.input.turn).not.toBe(0);
+    expect(rev.input.reverse).toBe(false);
+  });
+
+  it('reverses where the reference gate says so, mid-turn (REQ-0022.3)', () => {
+    // The reference's reverse-path gate is its own, override or no
+    // override: a Hauler mid-turn toward the velocity at stop speed —
+    // the gate (facingDot > limit: 0.985 > 0.891 at speed 0.5) commands
+    // the reverse while the turn is still on (turn ≠ 0, so the idle
+    // override is off) — exactly as the reference does (AI.cpp:2730).
+    const state = stateAt(0.5, 10);
+    const result = stopCommand(state, haulerPhysics);
+    expect(result.done).toBe(false);
+    expect(result.input.turn).not.toBe(0);
+    expect(result.input.reverse).toBe(true);
+  });
 });
 
 describe('hyperspace (the reference DoHyperspaceLogic constants)', () => {

@@ -48,8 +48,17 @@ withdrawn note; it is never deleted.
   threshold (speed ≤ VELOCITY_ZERO) from any initial velocity and facing —
   no state in which neither the turn nor the thrust changes the ship's
   motion may persist; the override of REQ-0022.1 completes the stop through
-  the reference's own STOP fudge (Ship.cpp:5626), in at most two steps from
-  the frozen state.
+  the reference's own STOP fudge (Ship.cpp:5626) in at most two steps from
+  the frozen state — measured for 73 of the 74 human-catalog models at the
+  sampled worst case; the algebraic bound needs Acceleration ≲ 0.16, and
+  the Dagger (Acceleration 0.2609) measures 36 steps ≈ 0.6 s, fleet-only
+  in the data with no gameplay exposure — otherwise within the turn phase
+  to exact retrograde; completion itself is universal (the 2026-12-09
+  catalog probe: 74 models × 312 states = 23,112, zero hangs). On the
+  reverse path the fudge condition |aNormal| > |vNormal| can fail in a
+  narrow sub-band (ReverseAcceleration < ~0.63 × Acceleration — the
+  Hauler: 0.0264 < 0.0297); completion still holds there, via reverse
+  deceleration plus forward-path recovery.
 - REQ-0022.3 THE SYSTEM SHALL keep the reference's behaviour bit-identical
   outside the idle-gate disagreement states: the override fires only where
   the reference's own command is idle (turn zero AND gate withheld) on a
@@ -94,13 +103,13 @@ executes it. Human review time goes to this section, not the code.
 
 ## Tasks
 
-- [ ] FlightSim.stopCommand: the idle-gate override on the full-stop paths
+- [x] FlightSim.stopCommand: the idle-gate override on the full-stop paths
   (REQ-0022.1, REQ-0022.3).
-- [ ] FlightSim.test.ts: the traced-geometry regression, the grid scan over
+- [x] FlightSim.test.ts: the traced-geometry regression, the grid scan over
   both thruster classes, and the idle-command pin (REQ-0022.1, REQ-0022.2).
-- [ ] docs/DESIGN.md §10 deviation line; docs/PARITY.md "Flight movement +
+- [x] docs/DESIGN.md §10 deviation line; docs/PARITY.md "Flight movement +
   commands" row note (REQ-0022.3).
-- [ ] e2e verification batch on the landing test's stop phase (the
+- [x] e2e verification batch on the landing test's stop phase (the
   instrumented repro spec, run out-of-tree) (REQ-0022.1–.2).
 
 ## Tests
@@ -108,8 +117,10 @@ executes it. Human review time goes to this section, not the code.
 - src/game/FlightSim.test.ts — the stopCommand describe block: the traced
   freeze geometry completes, the (speed, facing-angle) grid completes on
   ships with and without reverse thrusters, the idle state commands thrust
-  instead of idling, and the partial-stop path (maxSpeed > 0) keeps the
-  reference's command exactly (REQ-0022.1–.3).
+  instead of idling, a full stop still mid-turn keeps the reference's
+  turn-only command (the override withholds where the command is not
+  idle), and the partial-stop path (maxSpeed > 0) keeps the reference's
+  command exactly (REQ-0022.1–.3).
 - e2e/flight.spec.ts — the landing test's stop phase is the victim flow
   (stopShip's 20 s budget); no e2e change needed — the fix makes the
   existing assertions hold. The instrumented repro harness

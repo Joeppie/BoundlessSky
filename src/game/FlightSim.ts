@@ -625,11 +625,14 @@ export function stopCommand(
   // the idle band the speed is below Acceleration, so |aNormal| > |vNormal|
   // holds — and cancels the facing-parallel velocity in one step, leaving
   // at most speed × sin(0.573°) ≈ 1% of it: the done threshold follows
-  // within two steps, with no overshoot (the fudge is precisely the
-  // anti-overshoot mechanism; the limit gate is its alignment belt). The
-  // reference — v0.11.4 and upstream master alike — has no such override
-  // and freezes; the port deviates only in those frozen states (SPEC-0022,
-  // DESIGN.md §10 — owner confirmation pending at review). The partial
+  // within two steps wherever the anti-overshoot bound holds (Acceleration
+  // ≲ 0.16 — measured for every human-catalog model but the Dagger, which
+  // measures 36 steps; REQ-0022.2), with no overshoot (the fudge is
+  // precisely the anti-overshoot mechanism; the limit gate is its
+  // alignment belt). The reference — v0.11.4 and upstream master alike —
+  // has no such override and freezes; the port deviates only in those
+  // frozen states (SPEC-0022, DESIGN.md §10 — the owner's keep-fix
+  // decision, 2026-12-09). The partial
   // stop (maxSpeed > 0, the jump approach) keeps the reference's command
   // exactly: its done threshold is maxSpeed, and the fudge is off there.
   const idle = stopFlag && turn === 0;
