@@ -1,0 +1,207 @@
+import { test, expect, type Page } from '@playwright/test';
+
+// The key bindings (issue #27, SPEC-0012) — the issue's acceptance sketch:
+// rebind → honoured in the flight view → persisted across reload → reset
+// restores the defaults. Plus the menu-side interactions: the capture
+// state, the Escape cancel, the menu-key confirmation (the reference's
+// PreferencesPanel.cpp:322-337), the clear control, the conflict marker
+// and the reset control.
+//
+// The flight leg reuses the same start steps as flight.spec.ts (the
+// new-pilot flow + the departure) — copied here so the specs stay
+// independent files.
+
+// The pilot start flow — the same steps flight.spec.ts drives: scenario
+// picker → name → intro conversation → shipyard → buy → quest accept.
+async function startPilotAndBuyShip(page: Page) {
+  await page.goto('/');
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+  await page.locator('.menu-screen .menu-button--primary').click();
+  await expect(page.locator('.startconditions-screen')).toBeVisible();
+  await page.locator('.startconditions-row').first().click();
+  await page.locator('.startconditions-button--start').click();
+
+  await expect(page.locator('.conversation-name-input').first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-name-input').first().fill('Elena');
+  await page.locator('.conversation-name-input').nth(1).fill('Voss');
+  await page.locator('.conversation-name-confirm').click();
+  await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-done').click();
+
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
+  await page.locator('.shipyard-card').first().click();
+  await page.locator('.shipyard-buy').click();
+  await expect(page.locator('.shipyard-name-input')).toBeVisible();
+  await page.locator('.shipyard-name-input').fill('Watchful');
+  await page.locator('.shipyard-name-confirm').click();
+
+  await expect(page.locator('.shipyard-screen')).toBeVisible();
+  await page.locator('.shipyard-leave').click();
+
+  await expect(page.locator('.conversation-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-choice').first().click();
+  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-choice').first().click();
+  await expect(page.locator('.conversation-choice').first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-choice').first().click();
+  await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-done').click();
+
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
+}
+
+// The main menu's Options action — the options screen (SPEC-0012).
+async function openOptions(page: Page) {
+  await page.locator('.menu-button', { hasText: 'Options' }).click();
+  await expect(page.locator('.options-screen')).toBeVisible();
+}
+
+// The row's keycap text (the row's current binding, or the capture/unbound
+// state text).
+async function rowKeys(page: Page, command: string): Promise<string> {
+  return (await page.locator(`.options-row[data-command="${command}"] .options-row-keys`).textContent()) ?? '';
+}
+
+test('the options screen: rows, capture, cancel, clear, conflict, the menu-key confirmation, reset', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+
+  // The Options action opens the screen (the menu's 'o' key rides too).
+  await openOptions(page);
+  await expect(page.locator('.options-title')).toHaveText('CONTROLS');
+
+  // Every modeled command shows its name and current key — the defaults
+  // are the port's hardcoded bindings (REQ-0012.2).
+  await expect(page.locator('.options-row')).toHaveCount(15);
+  expect(await rowKeys(page, 'jump')).toContain('J');
+  expect(await rowKeys(page, 'land')).toContain('L');
+  expect(await rowKeys(page, 'abort')).toContain('Esc');
+  expect(await rowKeys(page, 'forward')).toContain('W');
+  expect(await rowKeys(page, 'forward')).toContain('↑');
+  expect(await rowKeys(page, 'primary')).toContain('Tab');
+  await expect(page.locator('.options-row[data-command="menu"] .options-row-unbound')).toBeVisible();
+
+  // Click a row → the capture state; Escape cancels it, the binding is
+  // unchanged (REQ-0012.3).
+  await page.locator('.options-row[data-command="target"] .options-row-main').click();
+  await expect(page.locator('.options-row[data-command="target"] .options-row-capture')).toContainText('Press a key');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.options-row[data-command="target"] .options-row-capture')).toHaveCount(0);
+  expect(await rowKeys(page, 'target')).toContain('T');
+
+  // Rebind Jump J → K: the next keypress becomes the binding (the old key
+  // goes with it — the reference's one-keycode-per-command model).
+  await page.locator('.options-row[data-command="jump"] .options-row-main').click();
+  await page.keyboard.press('k');
+  await expect(page.locator('.options-row[data-command="jump"] .options-row-capture')).toHaveCount(0);
+  expect(await rowKeys(page, 'jump')).toContain('K');
+  expect(await rowKeys(page, 'jump')).not.toContain('J');
+
+  // One key, several commands: bind Target to K as well — both rows keep
+  // it and both carry the conflict marker (REQ-0012.4).
+  await page.locator('.options-row[data-command="target"] .options-row-main').click();
+  await page.keyboard.press('k');
+  await expect(page.locator('.options-row[data-command="jump"] .options-conflict')).toBeVisible();
+  await expect(page.locator('.options-row[data-command="target"] .options-conflict')).toBeVisible();
+
+  // Clear: the row loses its key; an unbound row's clear is disabled
+  // (REQ-0012.6).
+  await page.locator('.options-row[data-command="land"] .options-row-clear').click();
+  await expect(page.locator('.options-row[data-command="land"] .options-row-unbound')).toBeVisible();
+  await expect(page.locator('.options-row[data-command="land"] .options-row-clear')).toBeDisabled();
+  // The cleared command stays cleared — Jump and Target keep K.
+  expect(await rowKeys(page, 'jump')).toContain('K');
+  expect(await rowKeys(page, 'target')).toContain('K');
+
+  // The menu-key confirmation (REQ-0012.5): the reference's dialog,
+  // verbatim (PreferencesPanel.cpp:330-333); cancel leaves the binding.
+  await page.locator('.options-row[data-command="menu"] .options-row-main').click();
+  await expect(page.locator('.options-confirm')).toBeVisible();
+  await expect(page.locator('.options-confirm-text')).toHaveText(
+    "Rebinding this key will change the keypress you need to access this menu. You really shouldn't rebind this unless needed.",
+  );
+  await page.locator('.options-confirm-cancel').click();
+  await expect(page.locator('.options-confirm')).toHaveCount(0);
+  await expect(page.locator('.options-row[data-command="menu"] .options-row-unbound')).toBeVisible();
+  // The menu row carries no clear control (PreferencesPanel.cpp:313-318).
+  await expect(page.locator('.options-row[data-command="menu"] .options-row-clear')).toHaveCount(0);
+  // Confirm → the capture runs and the binding lands.
+  await page.locator('.options-row[data-command="menu"] .options-row-main').click();
+  await page.locator('.options-confirm-ok').click();
+  await expect(page.locator('.options-row[data-command="menu"] .options-row-capture')).toContainText('Press a key');
+  await page.keyboard.press('p');
+  expect(await rowKeys(page, 'menu')).toContain('P');
+
+  // Reset to defaults (REQ-0012.8): the stored config is discarded.
+  await page.locator('.options-reset').click();
+  await expect(page.locator('.options-status')).toHaveText('Bindings reset to defaults.');
+  expect(await rowKeys(page, 'jump')).toContain('J');
+  expect(await rowKeys(page, 'land')).toContain('L');
+  expect(await rowKeys(page, 'menu')).toContain('Unbound');
+  expect(await page.evaluate(() => localStorage.getItem('boundless-sky:keys'))).toBe(null);
+
+  // Escape closes the screen — back to the main menu; the 'o' key opens
+  // it again.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.menu-screen')).toBeVisible();
+  await page.keyboard.press('o');
+  await expect(page.locator('.options-screen')).toBeVisible();
+});
+
+test('rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto('/');
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+
+  // Rebind Jump J → K on the options screen, then back to the menu.
+  await openOptions(page);
+  await page.locator('.options-row[data-command="jump"] .options-row-main').click();
+  await page.keyboard.press('k');
+  expect(await rowKeys(page, 'jump')).toContain('K');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.menu-screen')).toBeVisible();
+
+  // The pilot and the departure — flight.spec.ts's flow.
+  await startPilotAndBuyShip(page);
+  await page.locator('.planet-menu-depart').click();
+  await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.flight-hud')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+
+  // The button hint and the help text read the live bindings
+  // (REQ-0012.9): the Jump button's keycap is K, the help says "K jumps".
+  await expect(page.locator('.flight-button--warp .menu-key')).toHaveText('K');
+  await page.locator('.flight-help-toggle').click();
+  await expect(page.locator('.flight-help-panel.is-open')).toBeVisible();
+  await expect(page.locator('.flight-help-line', { hasText: 'jumps' }).first()).toContainText('K jumps');
+
+  // J no longer jumps (the issue's acceptance): a stray J engages nothing.
+  const kickerBefore = await page.locator('.flight-kicker').allTextContents();
+  await page.keyboard.press('j');
+  await page.waitForTimeout(1500);
+  await expect(page.locator('.flight-message')).not.toContainText('Engaging autopilot');
+  await expect(page.locator('.map-overlay')).toBeHidden();
+  expect(await page.locator('.flight-kicker').allTextContents()).toEqual(kickerBefore);
+
+  // K jumps: with no course plotted the jump engages the facing-nearest
+  // neighbor (the engage message, AI.cpp:4934 — the system varies with the
+  // takeoff heading, so the assertion is on the message's shape).
+  await page.keyboard.press('k');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the', { timeout: 15_000 });
+
+  // Persisted across reloads (REQ-0012.7): the bindings live in
+  // localStorage — a fresh page still reads K.
+  await page.reload();
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+  await openOptions(page);
+  expect(await rowKeys(page, 'jump')).toContain('K');
+  expect(await page.evaluate(() => localStorage.getItem('boundless-sky:keys'))).toContain('"jump":[{"key":"k"}]');
+
+  // Reset restores the defaults (REQ-0012.8).
+  await page.locator('.options-reset').click();
+  expect(await rowKeys(page, 'jump')).toContain('J');
+  expect(await page.evaluate(() => localStorage.getItem('boundless-sky:keys'))).toBe(null);
+});

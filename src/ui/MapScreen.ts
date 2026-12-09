@@ -27,6 +27,7 @@ import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import { blinkMissionIndicator, type MapMissionMarker } from '../game/MissionMap';
 import { planRoute, type UniverseEntry } from '../data/UniverseData';
+import { bindingMatches, normalizeKey } from '../game/KeyBindings';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -461,17 +462,22 @@ export class MapScreen {
   }
 
   handleKey(event: KeyboardEvent): boolean {
-    const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    if (canonical === 'm' || canonical === 'd' || event.key === 'Escape') {
+    // The map's keys read the live bindings (SPEC-0012): the close set is
+    // the MAP and ABORT bindings plus the reference's hardcoded 'd'
+    // (MapPanel.cpp:775 — the port's Escape role is Abort, so the close
+    // ties to the MAP and ABORT bindings); the zoom keys are the
+    // ZOOM_IN / ZOOM_OUT bindings.
+    const canonical = normalizeKey(event.key);
+    if (bindingMatches('map', event) || bindingMatches('abort', event) || canonical === 'd') {
       this.audio.play('normal');
       this.onClose();
       return true;
     }
-    if (event.key === '+' || event.key === '=' || event.key === 'x' || event.key === 'X') {
+    if (bindingMatches('zoomIn', event)) {
       this.zoomBy(1.5);
       return true;
     }
-    if (event.key === '-' || event.key === 'z' || event.key === 'Z') {
+    if (bindingMatches('zoomOut', event)) {
       this.zoomBy(1 / 1.5);
       return true;
     }

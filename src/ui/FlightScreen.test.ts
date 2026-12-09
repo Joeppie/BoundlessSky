@@ -7,9 +7,9 @@
 // geometry (issue #6 / SPEC-0009). The DOM drawing itself (the rings, the
 // arcs, the flame transforms) needs the owner's eyes — this file pins the
 // math, the selection and the copy the drawing reads.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeEach } from 'vitest';
 import {
-  FLIGHT_HELP_GROUPS,
+  flightHelpGroups,
   MINIMAP_DISPLAY_MODE,
   PLANET_LABEL_GOVERNMENT_FONT,
   PLANET_LABEL_LINE_ANGLES,
@@ -45,6 +45,28 @@ import {
   type SpritePlaceholderKind,
 } from './FlightScreen';
 import { blinkMissionIndicator, MAX_MISSION_POINTERS_DRAWN, type MapMissionMarker } from '../game/MissionMap';
+import {
+  type BindingsStorage,
+  clearKeyBinding,
+  loadKeyBindings,
+  setKeyBinding,
+} from '../game/KeyBindings';
+
+// A Map-backed bindings storage — the help-group tests rebind and clear
+// against an injected store, never the real localStorage (the module runs
+// headless; the same idiom as KeyBindings.test.ts and SaveLoad.test.ts).
+class MapStorage implements BindingsStorage {
+  readonly map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+}
 
 // One marker of the shape the app's resolver hands the view (MissionMap.ts's
 // MapMissionMarker).
@@ -400,14 +422,20 @@ describe('the radar\'s small-viewport scale (the phone layout deviation)', () =>
   });
 });
 
-describe('the flight help panel (issue #9 — the no-course jump is explained)', () => {
+describe('the flight help panel (issue #9 — the no-course jump is explained; SPEC-0012 — the keys read live)', () => {
+  // The help groups read the live bindings (src/game/KeyBindings.ts): the
+  // tests run against the defaults unless they rebind, and reset after.
+  beforeEach(() => {
+    loadKeyBindings(new MapStorage());
+  });
+
   it('the key group carrying the jump states the no-course rule', () => {
     // Issue #9: with no course plotted the jump picks the facing-nearest
     // seen neighbor (AI.cpp:4889-4911) — faithful, but it read as random
     // because nothing told the player the rule (SPEC-0007). The
     // assertions avoid the key wording ("J or Space jump" on main; PR #12
     // narrows it to "J jumps") so the test survives either merge order.
-    const space = FLIGHT_HELP_GROUPS.find(([name]) => name === 'space');
+    const space = flightHelpGroups().find(([name]) => name === 'space');
     expect(space).toBeDefined();
     const line = space?.[1] ?? '';
     expect(line).toContain('with no course plotted the jump picks the neighbor the ship points at');
@@ -421,11 +449,33 @@ describe('the flight help panel (issue #9 — the no-course jump is explained)',
     // renders five named groups; a lost name or an emptied line is a
     // defect. The wording beyond the 'space' line's rule is not pinned —
     // a reword is a copy change, not a behavior change.
-    const names = FLIGHT_HELP_GROUPS.map(([name]) => name);
+    const groups = flightHelpGroups();
+    const names = groups.map(([name]) => name);
     expect(names).toEqual(['flying', 'planets', 'space', 'weapons', 'touch']);
-    for (const [, line] of FLIGHT_HELP_GROUPS) {
+    for (const [, line] of groups) {
       expect(line.length).toBeGreaterThan(0);
     }
+  });
+
+  it('the lines read the live bindings, not hardcoded strings (REQ-0012.9)', () => {
+    // Rebind jump J → K and map M → N: the help follows.
+    setKeyBinding('jump', { key: 'k' });
+    setKeyBinding('map', { key: 'n' });
+    const space = flightHelpGroups().find(([name]) => name === 'space');
+    const line = space?.[1] ?? '';
+    expect(line).toContain('K jumps');
+    expect(line).toContain('plot a course on the map (N) to choose deliberately');
+    expect(line).not.toContain('J jumps');
+    // The land line follows the land binding too.
+    setKeyBinding('land', { key: 'b' });
+    const planets = flightHelpGroups().find(([name]) => name === 'planets');
+    expect(planets?.[1]).toContain('press B to fly there and land');
+  });
+
+  it('an unbound command reads "(unbound)" rather than an empty hole', () => {
+    clearKeyBinding('jump');
+    const space = flightHelpGroups().find(([name]) => name === 'space');
+    expect(space?.[1]).toContain('(unbound) jumps');
   });
 });
 

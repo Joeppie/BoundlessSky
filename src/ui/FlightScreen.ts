@@ -98,6 +98,13 @@
 
 import { createScreen, playEnter, type Panel } from './Panel';
 import { MapScreen } from './MapScreen';
+import {
+  type CommandId,
+  bindingMatches,
+  keyBindings,
+  keyLabels,
+  normalizeKey,
+} from '../game/KeyBindings';
 import { DialogScreen } from './DialogScreen';
 import { ConversationScreen } from './ConversationScreen';
 import { TouchControls } from './TouchControls';
@@ -743,13 +750,20 @@ export function alarmLatch(
 // facing-nearest neighbor, AI.cpp:4889-4911): issue #9 — the choice read
 // as random because nothing told the player (SPEC-0007). Exported so the
 // unit test pins the line.
-export const FLIGHT_HELP_GROUPS: [string, string][] = [
-  ['flying', 'W / ↑ thrust — S / ↓ reverse (stops the fastest way, then backs up) — A / D turn — Shift+S stop'],
-  ['planets', 'click a planet to target it — click it again, double-click it, or press L to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first'],
-  ['space', 'hold off a planet to turn toward the cursor (thrust stays W/Up) — J jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (M) to choose deliberately — Z / X zoom'],
-  ['weapons', 'Tab fires your weapons — turrets track your target — T targets a ship, H hails it — click an asteroid to select it'],
-  ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
-];
+//
+// The key names read the live bindings (SPEC-0012 REQ-0012.9) — the help
+// shows the keys the game actually answers to, not a hardcoded set. An
+// unbound command reads "(unbound)" rather than an empty hole in the line.
+export function flightHelpGroups(): [string, string][] {
+  const K = (command: CommandId): string => keyLabels(command).join(' / ') || '(unbound)';
+  return [
+    ['flying', `${K('forward')} thrust — ${K('reverse')} reverse (stops the fastest way, then backs up) — ${K('left')} / ${K('right')} turn — ${K('stop')} stop`],
+    ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
+    ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
+    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — click an asteroid to select it`],
+    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+  ];
+}
 
 // The stand-in kinds for a sprite that has not loaded yet (issue #6 /
 // SPEC-0009). The reference serves content from local disk, so its sprites
@@ -1354,11 +1368,12 @@ export class FlightScreen {
     });
     commands.appendChild(helpToggle);
 
-    // The help content — the groups live at module level (FLIGHT_HELP_GROUPS)
-    // so the unit test pins them: the same information, HUD register.
+    // The help content — the groups live at module level (flightHelpGroups)
+    // so the unit test pins them, and the key names read the live bindings
+    // (SPEC-0012): the same information, HUD register.
     const hint = document.createElement('div');
     hint.className = 'flight-hint';
-    for (const [name, line] of FLIGHT_HELP_GROUPS) {
+    for (const [name, line] of flightHelpGroups()) {
       const group = document.createElement('div');
       group.className = 'flight-help-group';
       const groupName = document.createElement('span');
@@ -1587,7 +1602,7 @@ export class FlightScreen {
     this.zoomOutButton.type = 'button';
     this.zoomOutButton.className = 'flight-button flight-button--zoom';
     this.zoomOutButton.textContent = '−';
-    this.zoomOutButton.title = 'Zoom out (Z)';
+    this.zoomOutButton.title = this.zoomTitle('zoomOut', 'Zoom out');
     this.zoomOutButton.addEventListener('click', () => this.zoomOut());
     this.zoomReadout = document.createElement('div');
     this.zoomReadout.className = 'flight-zoom-readout';
@@ -1596,36 +1611,54 @@ export class FlightScreen {
     this.zoomInButton.type = 'button';
     this.zoomInButton.className = 'flight-button flight-button--zoom';
     this.zoomInButton.textContent = '+';
-    this.zoomInButton.title = 'Zoom in (X)';
+    this.zoomInButton.title = this.zoomTitle('zoomIn', 'Zoom in');
     this.zoomInButton.addEventListener('click', () => this.zoomIn());
     zoomRow.append(this.zoomOutButton, this.zoomReadout, this.zoomInButton);
 
-    this.landButton = document.createElement('button');
-    this.landButton.type = 'button';
-    this.landButton.className = 'flight-button flight-button--land';
-    // The reference's LAND command key is 'l' (keys.txt "Land on planet /
-    // station").
-    this.landButton.innerHTML = '<span class="menu-key">L</span> Land';
+    // The command buttons' key hints read the live bindings (SPEC-0012
+    // REQ-0012.9): the defaults are the reference's LAND 'l' and JUMP 'j'
+    // (keys.txt) and the port's Abort 'Escape'. The labels come from
+    // storage, so they are built as text nodes — never innerHTML.
+    this.landButton = this.makeKeyButton('flight-button flight-button--land', 'land', 'Land');
     this.landButton.disabled = true;
     this.landButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.landButton.addEventListener('click', () => this.engageLand());
 
-    this.warpButton = document.createElement('button');
-    this.warpButton.type = 'button';
-    this.warpButton.className = 'flight-button flight-button--warp';
-    // The reference's jump key is 'j' (keys.txt "Initiate hyperspace jump").
-    this.warpButton.innerHTML = '<span class="menu-key">J</span> Jump';
+    this.warpButton = this.makeKeyButton('flight-button flight-button--warp', 'jump', 'Jump');
     this.warpButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.warpButton.addEventListener('click', () => this.engageJump());
 
-    const abort = document.createElement('button');
-    abort.type = 'button';
-    abort.className = 'flight-button flight-button--abort';
-    abort.innerHTML = '<span class="menu-key">Esc</span> Abort';
+    const abort = this.makeKeyButton('flight-button flight-button--abort', 'abort', 'Abort');
     abort.addEventListener('mouseenter', () => this.audio.play('soft'));
     abort.addEventListener('click', () => { this.audio.play('normal'); this.onAbort(); });
 
     controls.append(zoomRow, this.landButton, this.warpButton, abort);
+  }
+
+  // A command button whose keycap reads the live binding: "<keys> Label",
+  // or just "Label" while the command is unbound.
+  private makeKeyButton(className: string, command: CommandId, label: string): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    const keys = keyLabels(command);
+    if (keys.length > 0) {
+      const keycap = document.createElement('span');
+      keycap.className = 'menu-key';
+      keycap.textContent = keys.join(' / ');
+      button.appendChild(keycap);
+      button.appendChild(document.createTextNode(` ${label}`));
+    } else {
+      button.textContent = label;
+    }
+    return button;
+  }
+
+  // The zoom buttons' tooltip: the live keys, or the bare name while the
+  // command is unbound.
+  private zoomTitle(command: CommandId, label: string): string {
+    const keys = keyLabels(command);
+    return keys.length > 0 ? `${label} (${keys.join(' / ')})` : label;
   }
 
   private zoomIn(): void {
@@ -5980,20 +6013,31 @@ export class FlightScreen {
   // The set of currently-held control keys — the authority for thrust/reverse/turn.
   private heldControlKeys = new Set<string>();
 
+  // The hold-to-drive commands (SPEC-0012): the control keys dispatch
+  // through the live bindings — the defaults are the port's hardcoded
+  // WASD + arrows.
+  private static readonly CONTROL_COMMANDS: CommandId[] = ['forward', 'reverse', 'left', 'right'];
+
   private refreshInputFromKeys(): void {
-    const keys = this.heldControlKeys;
-    this.input.thrust = keys.has('w') || keys.has('ArrowUp');
-    this.input.reverse = keys.has('s') || keys.has('ArrowDown');
-    const left = keys.has('a') || keys.has('ArrowLeft');
-    const right = keys.has('d') || keys.has('ArrowRight');
+    // The held set is physical keys; which command a held key drives reads
+    // the live bindings (SPEC-0012). One key bound to several commands
+    // drives all of them — the reference's ReadKeyboard ORs every command
+    // whose keycode is held (Command.cpp:126-146).
+    const held = (command: CommandId): boolean =>
+      keyBindings()[command].some(binding => this.heldControlKeys.has(normalizeKey(binding.key)));
+    this.input.thrust = held('forward');
+    this.input.reverse = held('reverse');
+    const left = held('left');
+    const right = held('right');
     this.input.turn = (right ? 1 : 0) - (left ? 1 : 0);
   }
 
   private handleKeyUp(event: KeyboardEvent): void {
-    const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    // The fire command is held while Tab is held (Engine.cpp:2200 keeps
-    // PRIMARY active while the key is down).
-    if (canonical === 'Tab') {
+    const canonical = normalizeKey(event.key);
+    // The fire command is held while its key is held (Engine.cpp:2200 keeps
+    // PRIMARY active while the key is down; the default key is Tab,
+    // keys.txt:7 — the binding reads live, SPEC-0012).
+    if (bindingMatches('primary', event)) {
       this.firingHeld = false;
       return;
     }
@@ -6003,10 +6047,11 @@ export class FlightScreen {
   }
 
   handleKey(event: KeyboardEvent): boolean {
-    const canonical = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-
     // The star map takes the keyboard while it is open (the reference's map
-    // panel is non-interruptible): 'm' / Escape / 'd' close it, +/- zoom.
+    // panel is non-interruptible): the MAP and ABORT bindings close it —
+    // plus the reference's hardcoded 'd' (MapPanel.cpp:775) — and the zoom
+    // bindings zoom; MapScreen.handleKey reads the live bindings
+    // (SPEC-0012).
     if (this.mapOpen) {
       return this.mapScreen ? this.mapScreen.handleKey(event) : true;
     }
@@ -6016,7 +6061,14 @@ export class FlightScreen {
     if (this.timerOverlay) {
       return this.timerOverlay.handleKey(event);
     }
-    if (canonical === 'm') {
+
+    // The dispatch reads the live bindings (src/game/KeyBindings.ts,
+    // SPEC-0012): the defaults are the port's hardcoded keys — the
+    // reference's keys.txt set until issue #25 lands the parity. One key
+    // matching several commands: this fixed order decides for the one-shot
+    // commands; the held controls of every matching command engage
+    // (Command.cpp:126-146).
+    if (bindingMatches('map', event)) {
       this.openMap();
       return true;
     }
@@ -6025,14 +6077,14 @@ export class FlightScreen {
     // SDLK_TAB). Holding it holds the fire command; the weapons step gates on
     // it (stepWeapons). Right-click firing (the mouse-steering alternate,
     // Engine.cpp:2414-2439) is not modeled — the mouse-hold gesture turns the
-    // ship (defect 3); firing stays Tab / the touch Fire button.
-    if (event.key === 'Tab') {
+    // ship (defect 3); firing stays the binding / the touch Fire button.
+    if (bindingMatches('primary', event)) {
       event.preventDefault();
       this.firingHeld = true;
       return true;
     }
 
-    if (event.key === 'Escape') {
+    if (bindingMatches('abort', event)) {
       event.preventDefault();
       this.audio.play('normal');
       this.onAbort();
@@ -6040,7 +6092,7 @@ export class FlightScreen {
     }
     // Shift+S / Shift+Down — the reference's STOP command (shift+BACK): the
     // Stop order runs until the ship is stopped.
-    if (event.shiftKey && (canonical === 's' || canonical === 'ArrowDown')) {
+    if (bindingMatches('stop', event)) {
       event.preventDefault();
       this.engageStop();
       return true;
@@ -6051,43 +6103,52 @@ export class FlightScreen {
     // reference (issue #10, SPEC-0006). R's reference command is "Select
     // nearest hostile ship" (keys.txt:16, 114), which the port does not
     // model; R stays inert rather than jump.
-    if (canonical === 'j') {
+    if (bindingMatches('jump', event)) {
       event.preventDefault();
       this.engageJump();
       return true;
     }
-    if (canonical === 'l') {
+    if (bindingMatches('land', event)) {
       event.preventDefault();
       this.engageLand();
       return true;
     }
     // T — target the nearest ship; H — hail the targeted ship.
-    if (canonical === 't') {
+    if (bindingMatches('target', event)) {
       event.preventDefault();
       this.targetNearestShip();
       return true;
     }
-    if (canonical === 'h') {
+    if (bindingMatches('hail', event)) {
       event.preventDefault();
       this.hailTarget();
       return true;
     }
-    if (event.key === '+' || event.key === '=' || event.key === 'x' || event.key === 'X') {
+    if (bindingMatches('zoomIn', event)) {
       this.zoomIn();
       return true;
     }
-    if (event.key === '-' || event.key === 'z' || event.key === 'Z') {
+    if (bindingMatches('zoomOut', event)) {
       this.zoomOut();
       return true;
     }
-    // Control keys — hold-to-drive. Any of these cancels the autopilot
-    // (commandInput), exactly like the reference's maneuver keys.
-    const controlKeys = ['w', 'ArrowUp', 's', 'ArrowDown', 'a', 'ArrowLeft', 'd', 'ArrowRight'];
-    if (controlKeys.includes(canonical) && !event.shiftKey) {
-      event.preventDefault();
-      this.heldControlKeys.add(canonical);
-      this.refreshInputFromKeys();
+    // The menu command — unbound by default (SPEC-0012 decision 11); the
+    // Menu button is the default path to the main menu.
+    if (bindingMatches('menu', event)) {
+      this.audio.play('normal');
+      this.onMenu();
       return true;
+    }
+    // Control keys — hold-to-drive, through the bindings. Any of these
+    // cancels the autopilot (commandInput), exactly like the reference's
+    // maneuver keys.
+    for (const command of FlightScreen.CONTROL_COMMANDS) {
+      if (bindingMatches(command, event)) {
+        event.preventDefault();
+        this.heldControlKeys.add(normalizeKey(event.key));
+        this.refreshInputFromKeys();
+        return true;
+      }
     }
     return false;
   }
