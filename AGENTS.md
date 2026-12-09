@@ -64,6 +64,16 @@ Behavior is verified against the reference implementation, not by feel:
 - The reference data file (`endless-sky/data/starts.txt`) is the expected-output
   oracle for the start flow tests. Load it, don't invent scenarios.
 
+## Deploy
+
+The Pages deploy should happen — not merely be allowed — when main is in a good
+state: build and conformance green, e2e passed, no severe or game-breaking bug
+known — and no recent deploy already contains the latest main. The `release`
+branch's tip names the source it was built from (`Pages release build of <sha>`);
+when that sha is not current main, deploy: `npm run deploy:pages` (builds with
+the jsDelivr content base, pushes the orphan commit; the site is
+https://joeppie.github.io/BoundlessSky/).
+
 ## Agentic stack
 
 Way of working: /home/joep/Source/agentic-stack/WAY-OF-WORKING.md
