@@ -1,6 +1,8 @@
 # SPEC-0020 — Boarding parley: demand tribute from unfriendly ships
 
-Status: proposed — issue #31 (owner, 2026-12-08) asks for the boarding parley:
+Status: accepted — the rework addressed all nine review findings (round comment
+on PR #53) and the owner's merge decision (2026-12-09) flip it per the
+template. Origin: issue #31 (owner, 2026-12-08) asks for the boarding parley:
 "when boarding, we should have the ability to talk to unfriendlies, maybe
 parley, and demand … a random be paid in either credits, or crew handed over,
 or goods given to us." The owner's trigger decision (2026-12-09 comment on
