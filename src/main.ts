@@ -11,6 +11,7 @@ import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
 import { Game } from './app/Game';
 import { FullscreenButton } from './ui/FullscreenButton';
+import { installPointerBlur } from './ui/PointerBlur';
 
 const app = document.getElementById('app');
 
@@ -45,6 +46,12 @@ async function boot(): Promise<void> {
   };
   app.addEventListener('contextmenu', noChrome);
   app.addEventListener('selectstart', noChrome);
+
+  // Issue #24 / SPEC-0014 — a button whose activation came from a pointer
+  // loses focus, so a stray Space cannot re-press it; keyboard activation
+  // keeps focus. One document-level listener set covers every button, the
+  // fullscreen chrome included (it lives on document.body, outside #app).
+  installPointerBlur();
 
   const game = new Game(app);
 
