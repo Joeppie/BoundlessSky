@@ -136,13 +136,13 @@ drive).
 
 ## Tasks
 
-- [ ] Parse bay declarations and variant inheritance in src/game/Ship.ts;
-  home the "bay type" set with the parse (REQ-0021.1)
-- [ ] Carry resolution over an intent's hull list, wired into the three
+- [x] Parse bay declarations and variant inheritance in src/game/Ship.ts;
+  home the "bay type" set with the parse as BAY_CATEGORIES (REQ-0021.1)
+- [x] Carry resolution over an intent's hull list, wired into the three
   traffic spawn paths (seeding, raid, arrival) in src/game/Traffic.ts
   (REQ-0021.2, REQ-0021.3)
-- [ ] Keep the npc conversion path carry-free (REQ-0021.4)
-- [ ] Unit + census tests (REQ-0021.1-.5)
+- [x] Keep the npc conversion path carry-free (REQ-0021.4)
+- [x] Unit + census tests (REQ-0021.1-.5)
 
 ## Tests
 

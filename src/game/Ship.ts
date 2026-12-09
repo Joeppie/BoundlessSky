@@ -46,6 +46,12 @@ export interface EnginePoint {
   side: 'under' | 'over';
 }
 
+// The categories that can be carried — the reference's CanBeCarried test
+// (Ship.cpp:1166: the ship's category is one of the "bay type" categories,
+// categories.txt:34-37 — Drone, Fighter, Unclassified Minor), which also
+// validates a declared bay's category at FinishLoading (Ship.cpp:1147-1160).
+export const BAY_CATEGORIES = new Set(['Drone', 'Fighter', 'Unclassified Minor']);
+
 export class Ship {
   // The model name as it appears in ships.txt, e.g. "Shuttle".
   name = '';
@@ -81,6 +87,12 @@ export class Ship {
   steeringEnginePoints: EnginePoint[] = [];
   // The outfits installed in the ship's definition ("outfits" block).
   outfits: ShipOutfitEntry[] = [];
+  // The declared bay categories, in parse order (the reference's Ship::bays
+  // vector, Ship.h:798 — `fighter`/`drone`/`bay` lines, Ship.cpp:675-700).
+  // The bay/launch model itself (points, sides, launch effects, the carried
+  // ship) is not ported: the spawn-time carry reads the category counts only
+  // (SPEC-0021, issue #23).
+  bays: string[] = [];
   // The licenses required to buy/operate this ship — the "licenses" key inside
   // the attributes block (the reference parses a ship's attributes as an
   // Outfit, Ship.cpp:537-540 → Outfit.cpp:385-396: inline values after the key
@@ -155,6 +167,11 @@ export function inheritFromBase(ship: Ship, base: Ship): Ship {
   if (ship.thumbnail === null) ship.thumbnail = base.thumbnail;
   if (ship.category === '') ship.category = base.category;
   if (ship.outfits.length === 0) ship.outfits = base.outfits;
+  // The reference's variant bay inheritance (Ship.cpp:949-950): a variant
+  // that declares no bays takes its base's. (`remove "bays"` — the
+  // reference's inheritance breaker, Ship.cpp:884-889 — is not parsed: no
+  // variant in the served data states it, measured 2026-12-09; SPEC-0021.)
+  if (ship.bays.length === 0) ship.bays = [...base.bays];
   // A variant that states no licenses of its own inherits its base's (the
   // reference copies any attribute the variant does not define, Ship.cpp:937).
   if (ship.licenses.length === 0) ship.licenses = [...base.licenses];
@@ -179,6 +196,9 @@ export function parseShip(node: DataNode, onWarn?: (message: string) => void): S
   // line of a node clears every engine list — a re-declared engine set
   // replaces rather than appends.
   let hasEngine = false;
+  // The reference's hasBays latch (Ship.cpp:690-694): the first bay-ish line
+  // clears the bay list the same way.
+  let hasBay = false;
 
   for (const child of node.children) {
     const key = child.tokenOr(0);
@@ -273,6 +293,33 @@ export function parseShip(node: DataNode, onWarn?: (message: string) => void): S
           count: Number.isFinite(count) && count > 0 ? count : 1,
         });
       }
+    } else if (key === 'fighter' || key === 'drone' || key === 'bay') {
+      // The reference's bay declarations (Ship.cpp:675-700): the
+      // backwards-compatible `fighter <x> <y>` / `drone <x> <y>` shorthand
+      // (category Fighter / Drone) and the standard form
+      // `bay "<category>" <x> <y>`; the shorthand needs three tokens, the
+      // bay form four (:675-676's Size() gates — a bare key is ignored).
+      // The first declaration clears the list (the hasBays latch above);
+      // the coordinates, side, facing and launch effects are the bay/launch
+      // model, not ported (SPEC-0021's deviation) — the spawn-time carry
+      // reads the category only.
+      const size = child.getSize();
+      const isBay = key === 'bay';
+      if (size < (isBay ? 4 : 3)) continue;
+      const category = isBay ? child.token(1) : key === 'fighter' ? 'Fighter' : 'Drone';
+      if (!hasBay) {
+        ship.bays = [];
+        hasBay = true;
+      }
+      // The reference removes a bay whose category is not a "bay type"
+      // (categories.txt:34-37) at FinishLoading (Ship.cpp:1147-1160); the
+      // served data declares none (measured 2026-12-09), so the removal
+      // guards a pin bump rather than firing in play.
+      if (!BAY_CATEGORIES.has(category)) {
+        onWarn?.(`ship "${ship.name}": invalid bay category "${category}"`);
+        continue;
+      }
+      ship.bays.push(category);
     } else {
       // Unrecognized keys warn instead of dropping silently — a pin bump
       // adding ship keys shows up here the way Planet.ts / Outfit.ts /

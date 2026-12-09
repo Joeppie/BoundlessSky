@@ -207,6 +207,23 @@ describe('resolveNpcFleetHulls — the npc fleet conversion (NPC.cpp:675-676)', 
     )).toEqual([]);
     expect(warnings).toEqual([]);
   });
+
+  it('a fleet\'s fighters stay ordinary hulls — no carry resolution (NPC.cpp:676)', () => {
+    // The reference places npc-fleet fighters as ordinary ships too
+    // (carried = false at NPC.cpp:676 — the note at src/game/Fleets.ts:218-
+    // 219): the conversion returns every hull, fighters included (SPEC-0021,
+    // REQ-0021.4). A regression pin: carry resolution belongs to the traffic
+    // spawn paths only.
+    const d = def({
+      variants: [{
+        weight: 1,
+        ships: [{ name: 'Auxiliary', count: 1 }, { name: 'Dropship', count: 2 }],
+      }],
+    });
+    const defs = new Map([['Test Fleet', d]]);
+    expect(resolveNpcFleetHulls([spec('Test Fleet')], defs, allKnown, first).map(h => h.name))
+      .toEqual(['Auxiliary', 'Dropship', 'Dropship']);
+  });
 });
 
 describe('canJump', () => {

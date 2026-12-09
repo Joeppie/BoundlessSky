@@ -232,3 +232,77 @@ describe('engine points (ships.txt)', () => {
     expect(ship.enginePoints[0]).toMatchObject({ x: 2.5, y: 5 });
   });
 });
+
+// --- SPEC-0021 (issue #23): the bay declarations the spawn-time carry reads
+// (Ship.cpp:675-700) — the reference's Ship::bays (Ship.h:798). ---
+
+describe('bay declarations (Ship.cpp:675-700 — SPEC-0021)', () => {
+  // A variant node of human/variants.txt by base + variant name.
+  function variantNode(base: string, variant: string) {
+    const root = parseData(readFileSync('endless-sky/data/human/variants.txt', 'utf8'));
+    const node = root.children.find(
+      n => n.tokenOr(0) === 'ship' && n.tokenOr(1) === base && n.tokenOr(2) === variant,
+    );
+    if (!node) throw new Error(`ship "${base}" "${variant}" not found in variants.txt`);
+    return node;
+  }
+
+  it('parses the census hulls\' bays from the real ships.txt', () => {
+    // The bay counts issue #23's census states.
+    expect(parseShip(shipNode('Mule')).bays).toEqual(['Fighter']);
+    expect(parseShip(shipNode('Auxiliary')).bays)
+      .toEqual(['Fighter', 'Fighter', 'Fighter', 'Fighter']);
+    expect(parseShip(shipNode('Cruiser')).bays)
+      .toEqual(['Drone', 'Drone', 'Drone', 'Drone']);
+    const carrier = parseShip(shipNode('Carrier')).bays;
+    expect(carrier.filter(b => b === 'Fighter')).toHaveLength(8);
+    expect(carrier.filter(b => b === 'Drone')).toHaveLength(6);
+    expect(carrier).toHaveLength(14);
+  });
+
+  it('the Auxiliary variants declare their own four Fighter bays', () => {
+    // Auxiliary (Cargo) / (Transport) (ships.txt:271/:293) — variant nodes
+    // in the base file; the Republic Logistics fleets list them by name.
+    const root = parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8'));
+    for (const name of ['Auxiliary (Cargo)', 'Auxiliary (Transport)']) {
+      const node = root.children.find(n => n.tokenOr(0) === 'ship' && n.tokenOr(2) === name);
+      expect(node, name).toBeDefined();
+      expect(parseShip(node!).bays).toEqual(['Fighter', 'Fighter', 'Fighter', 'Fighter']);
+    }
+  });
+
+  it('a variant that declares no bays inherits its base\'s (Ship.cpp:949-950)', () => {
+    // Mule (Heavy) (variants.txt:2710) declares none — Small Northern
+    // Merchants' Dagger variant rides on Mule's one Fighter bay.
+    const base = parseShip(shipNode('Mule'));
+    const variant = parseShip(variantNode('Mule', 'Mule (Heavy)'));
+    inheritFromBase(variant, base);
+    expect(variant.bays).toEqual(['Fighter']);
+  });
+
+  it('the shorthand and bay forms, the Size() gates, and the invalid-category removal', () => {
+    const warnings: string[] = [];
+    const root = parseData(`ship "Test Carrier"
+	fighter 0 -74
+	drone 0 83
+	bay "Unclassified Minor" 10 10
+	bay "Cargo Pod" 0 0
+	fighter
+	drone 5
+`);
+    const ship = parseShip(root.children[0], m => warnings.push(m));
+    // fighter/drone shorthand → Fighter/Drone; the bay form takes its
+    // category; declarations append in order (the hasBays latch clears at
+    // the first, Ship.cpp:690-694 — a no-op on a fresh list); a bay whose
+    // category is not a "bay type" is removed with a warning
+    // (Ship.cpp:1147-1160); the two-token shorthand and the bare key are
+    // ignored (Ship.cpp:675-676's Size() gates).
+    expect(ship.bays).toEqual(['Fighter', 'Drone', 'Unclassified Minor']);
+    expect(warnings.some(w => w.includes('invalid bay category "Cargo Pod"'))).toBe(true);
+  });
+
+  it('the shipyard stock states no bays', () => {
+    expect(parseShip(shipNode('Shuttle')).bays).toEqual([]);
+    expect(parseShip(shipNode('Sparrow')).bays).toEqual([]);
+  });
+});

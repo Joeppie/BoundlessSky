@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
+import type { DataNode } from '../data/DataNode.ts';
 import { parseFleetNode, type FleetDefinition } from '../data/FleetData.ts';
 import { LoadedPhraseRegistry, parsePhraseFile } from '../data/PhraseData.ts';
 import { Ship, inheritFromBase, parseShip, parseShips } from './Ship.ts';
@@ -19,6 +20,7 @@ import {
   assembleTrafficShip,
   isCarriableHull,
   jumpEntryFacing,
+  resolveCarriedHulls,
   stepTraffic,
   trafficGivenName,
   type TrafficFleetTick,
@@ -26,11 +28,56 @@ import {
   type TrafficStepContext,
   type TrafficVisual,
 } from './Traffic.ts';
+import { canJump } from './Fleets.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
 import { degreesToSteps, HYPERSPACE_EXIT_DISTANCE } from './FlightSim.ts';
 
 const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
 const NAMES_FILE = 'endless-sky/data/human/names.txt';
+const SYSTEMS_FILE = 'endless-sky/data/map systems.txt';
+const SHIPS_FILE = 'endless-sky/data/human/ships.txt';
+
+// The real human catalogs — the same two passes the production catalog runs
+// (loadShipCatalog, FleetData.ts:250-277): plain `ship "Name"` nodes first,
+// then variant nodes (`ship "Base" "Variant name"`) from every file — the
+// base file carries some (ships.txt:271/:293 — "Auxiliary (Cargo)" /
+// "Auxiliary (Transport)", the Republic Logistics fleets list them by name),
+// the variant files the rest ("Mule (Heavy)", "Star Barge (Armed)", ...) —
+// and a variant inherits everything it does not state from its base.
+function humanCatalogs() {
+  const texts = [
+    readFileSync(SHIPS_FILE, 'utf8'),
+    readFileSync('endless-sky/data/human/variants.txt', 'utf8'),
+  ];
+  const catalog = new Map<string, Ship>();
+  const variantNodes: DataNode[] = [];
+  for (const text of texts) {
+    const root = parseData(text);
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'ship') continue;
+      if (node.getSize() >= 3) {
+        variantNodes.push(node);
+        continue;
+      }
+      const ship = parseShip(node);
+      if (ship.isValid) catalog.set(ship.name, ship);
+    }
+  }
+  for (const node of variantNodes) {
+    const base = catalog.get(node.tokenOr(1));
+    const ship = parseShip(node);
+    if (!ship.isValid) continue;
+    ship.name = node.tokenOr(2) || ship.name;
+    if (base) inheritFromBase(ship, base);
+    catalog.set(ship.name, ship);
+  }
+  const outfitCatalog = new Map<string, Outfit>();
+  for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+    for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+      if (!outfitCatalog.has(o.name)) outfitCatalog.set(o.name, o);
+  }
+  return { catalog, outfitCatalog };
+}
 
 function fleetNode(name: string) {
   const root = parseData(readFileSync(FLEETS_FILE, 'utf8'));
@@ -147,6 +194,197 @@ describe('isCarriableHull (Ship.cpp:1166 — the "bay type" categories)', () => 
     expect(isCarriableHull(hull('Minor', 'Unclassified Minor'))).toBe(true);
     expect(isCarriableHull(hull('Shuttle', 'Transport'))).toBe(false);
     expect(isCarriableHull(hull('Bulwark', 'Heavy Warship'))).toBe(false);
+  });
+});
+
+// --- SPEC-0021 (issue #23): the reference carries the carriable hulls of a
+// traffic fleet in a parent's bay instead of spawning them as in-system
+// independents — Fleet::Enter's PlaceFighter pass (Fleet.cpp:296-298), the
+// placement skip (Fleet.cpp:351), Fleet::Place's carry arm (:404-405), Ship::
+// Carry (Ship.cpp:3924-3944). ---
+
+describe('resolveCarriedHulls (Fleet::PlaceFighter, Fleet.cpp:543-553)', () => {
+  // A catalog of the census shapes — the bay counts the served data states
+  // (Mule 1×Fighter, Auxiliary 4×Fighter, Cruiser 4×Drone, Carrier 8×Fighter
+  // + 6×Drone; the carriable hulls state none).
+  function bayHull(name: string, category: string, bays: string[]): Ship {
+    const s = new Ship();
+    s.name = name;
+    s.category = category;
+    s.bays = bays;
+    return s;
+  }
+  const catalog = new Map<string, Ship>([
+    ['Mule', bayHull('Mule', 'Utility', ['Fighter'])],
+    ['Auxiliary', bayHull('Auxiliary', 'Utility', ['Fighter', 'Fighter', 'Fighter', 'Fighter'])],
+    ['Cruiser', bayHull('Cruiser', 'Heavy Warship', ['Drone', 'Drone', 'Drone', 'Drone'])],
+    ['Carrier', bayHull('Carrier', 'Heavy Warship', [
+      'Fighter', 'Fighter', 'Fighter', 'Fighter', 'Fighter', 'Fighter', 'Fighter', 'Fighter',
+      'Drone', 'Drone', 'Drone', 'Drone', 'Drone', 'Drone',
+    ])],
+    ['Dagger', bayHull('Dagger', 'Fighter', [])],
+    ['Lance', bayHull('Lance', 'Fighter', [])],
+    ['Dropship', bayHull('Dropship', 'Fighter', [])],
+    ['Combat Drone', bayHull('Combat Drone', 'Drone', [])],
+    ['Frigate', bayHull('Frigate', 'Light Warship', [])],
+  ]);
+
+  it('a carriable hull with an open matching bay rides; the parent spawns', () => {
+    // The Dagger rides Mule's one Fighter bay (Small Northern Merchants'
+    // variant shape, fleets.txt:517-518).
+    expect(resolveCarriedHulls(
+      [{ name: 'Mule', count: 1 }, { name: 'Dagger', count: 1 }], catalog,
+    )).toEqual([false, true]);
+  });
+
+  it('bay occupancy carries over as the list is walked', () => {
+    // Auxiliary's four Fighter bays take Dropship 2 + Lance 2 — the issue's
+    // Republic Logistics variant-19 shape (fleets.txt:1408-1415).
+    expect(resolveCarriedHulls(
+      [
+        { name: 'Auxiliary', count: 1 },
+        { name: 'Dropship', count: 2 },
+        { name: 'Lance', count: 2 },
+      ],
+      catalog,
+    )).toEqual([false, true, true, true, true]);
+  });
+
+  it('a hull listed later is a valid parent (Fleet.cpp:546-550 scans the whole placed list)', () => {
+    // The Combat Drones come first, the Cruiser after: they still ride its
+    // four Drone bays.
+    expect(resolveCarriedHulls(
+      [{ name: 'Combat Drone', count: 4 }, { name: 'Cruiser', count: 1 }], catalog,
+    )).toEqual([true, true, true, true, false]);
+  });
+
+  it('a carry that fails spawns the hull as an ordinary ship (Fleet.cpp:543-553)', () => {
+    // No bay-holding parent: the Dagger spawns — the reference's fallback
+    // (SPEC-0011's hover then keeps the drive-less one flying).
+    expect(resolveCarriedHulls([{ name: 'Dagger', count: 1 }], catalog)).toEqual([false]);
+    // Capacity overflow: 9 Lances into a Carrier's 8 Fighter bays — the 9th
+    // spawns (the reference places a failed carry like any hull).
+    expect(resolveCarriedHulls(
+      [{ name: 'Carrier', count: 1 }, { name: 'Lance', count: 9 }], catalog,
+    )).toEqual([false, true, true, true, true, true, true, true, true, false]);
+    // A bay only takes its own category: a Drone cannot ride a Fighter bay.
+    expect(resolveCarriedHulls(
+      [{ name: 'Mule', count: 1 }, { name: 'Combat Drone', count: 1 }], catalog,
+    )).toEqual([false, false]);
+  });
+
+  it('an unknown model is neither parent nor carried (Fleet.cpp:513-518)', () => {
+    expect(resolveCarriedHulls(
+      [{ name: 'No Such Hull', count: 1 }, { name: 'Dagger', count: 1 }], catalog,
+    )).toEqual([false, false]);
+  });
+});
+
+describe('the served traffic carries its fighters (SPEC-0021, issue #23)', () => {
+  it('Republic Logistics variant 19 spawns its five parents, its fighters ride', () => {
+    const def = parseFleetNode(fleetNode('Republic Logistics'));
+    // The file's first variant (fleets.txt:1408-1415).
+    expect(def.variants[0].ships).toEqual([
+      { name: 'Auxiliary', count: 1 },
+      { name: 'Dropship', count: 2 },
+      { name: 'Lance', count: 2 },
+      { name: 'Cruiser', count: 1 },
+      { name: 'Combat Drone', count: 4 },
+      { name: 'Frigate', count: 1 },
+      { name: 'Gunboat', count: 2 },
+    ]);
+    const { catalog } = humanCatalogs();
+    // Expansion order: Auxiliary, Dropship ×2, Lance ×2, Cruiser, Combat
+    // Drone ×4, Frigate, Gunboat ×2. Auxiliary's four Fighter bays take the
+    // Dropships and the Lances; Cruiser's four Drone bays take the drones;
+    // five hulls spawn.
+    expect(resolveCarriedHulls(def.variants[0].ships, catalog)).toEqual([
+      false, true, true, true, true, false, true, true, true, true, false, false, false,
+    ]);
+  });
+
+  it('the Menkalinan census: every variant carries every carriable hull', () => {
+    // The five fleet events of map systems.txt:22292-22296 — the served
+    // Menkalinan fleets. The issue's census: every drive-less hull in them
+    // is carriable, and every variant that lists one also lists a parent
+    // with a matching empty bay — so none warps in as an independent.
+    const root = parseData(readFileSync(SYSTEMS_FILE, 'utf8'));
+    const node = root.children.find(
+      n => n.tokenOr(0) === 'system' && n.tokenOr(1) === 'Menkalinan',
+    );
+    if (!node) throw new Error('system "Menkalinan" not found in map systems.txt');
+    const system = parseSystem(node);
+    expect(system.fleetEvents.map(e => e.name)).toEqual([
+      'Small Northern Merchants', 'Large Northern Merchants', 'Small Republic',
+      'Large Republic', 'Republic Logistics',
+    ]);
+    const { catalog } = humanCatalogs();
+    for (const event of system.fleetEvents) {
+      const def = parseFleetNode(fleetNode(event.name));
+      for (const variant of def.variants) {
+        const carried = resolveCarriedHulls(variant.ships, catalog);
+        let i = 0;
+        for (const ship of variant.ships) {
+          const model = catalog.get(ship.name);
+          expect(model, `hull "${ship.name}" of "${event.name}"`).toBeDefined();
+          for (let c = 0; c < ship.count; c += 1, i += 1) {
+            if (isCarriableHull(model!)) {
+              expect(
+                carried[i],
+                `${event.name} weight ${variant.weight}: ${ship.name} must ride`,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('the census hulls state no drive (the reference\'s fleet guard reads them)', () => {
+    // Dagger / Dropship / Lance / Combat Drone — issue #23's census table:
+    // no hyperdrive, no jump drive on the default-outfit aggregate.
+    const { catalog, outfitCatalog } = humanCatalogs();
+    for (const name of ['Dagger', 'Dropship', 'Lance', 'Combat Drone']) {
+      expect(canJump([{ name }], catalog, outfitCatalog), `${name} drive-less`).toBe(false);
+    }
+  });
+
+  it('the arrival spawn end to end: no fighter ship reaches the system', () => {
+    // A period-1 event fires every roll and rand 0 draws the first variant
+    // and the takeoff planet; seeded: true — the arrival arm only. The
+    // carried hulls never reach the system: Ship::Carry takes them out of
+    // it (SetSystem(nullptr), Ship.cpp:3933).
+    const def = parseFleetNode(fleetNode('Republic Logistics'));
+    const { catalog, outfitCatalog } = humanCatalogs();
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Republic Logistics', period: 1 }],
+      defs: new Map([[def.name, def]]),
+      catalog,
+      outfitCatalog,
+      links: [],
+      minFleetPeriod: 600,
+      seeded: true,
+      politics: null,
+      governments: null,
+      systemGovernment: 'Republic',
+      phrases: null,
+      raidFleets: [],
+      playerAttraction: () => 0,
+    };
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [{ name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' }],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      tick,
+      visuals: [],
+      rand: () => 0,
+    });
+    expect(ships.map(s => s.name).sort()).toEqual(['Auxiliary', 'Cruiser', 'Frigate', 'Gunboat', 'Gunboat']);
+    for (const ridden of ['Dropship', 'Lance', 'Combat Drone']) {
+      expect(ships.some(s => s.name === ridden), `${ridden} rides in a bay`).toBe(false);
+    }
   });
 });
 
@@ -800,9 +1038,6 @@ describe('the hover fallback flies the star and keeps flying', () => {
 });
 
 describe('Rutilicus: the real map data at the fixed rate', () => {
-  const SYSTEMS_FILE = 'endless-sky/data/map systems.txt';
-  const SHIPS_FILE = 'endless-sky/data/human/ships.txt';
-
   function rutilicus() {
     const root = parseData(readFileSync(SYSTEMS_FILE, 'utf8'));
     const node = root.children.find(
@@ -810,33 +1045,6 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
     );
     if (!node) throw new Error('system "Rutilicus" not found in map systems.txt');
     return parseSystem(node);
-  }
-
-  function humanCatalogs() {
-    // The same two passes the production catalog runs (loadShipCatalog,
-    // FleetData.ts:250-277): plain `ship "Name"` nodes first, then variant
-    // nodes (`ship "Base" "Variant name"`, human/variants.txt), which inherit
-    // everything they do not state from their base — the merchant fleets'
-    // variants ("Star Barge (Armed)", "Clipper (Heavy)", ...) live there.
-    const ships = parseShips(parseData(readFileSync(SHIPS_FILE, 'utf8')));
-    const catalog = new Map<string, Ship>();
-    for (const s of ships) if (s.isValid) catalog.set(s.name, s);
-    const variantRoot = parseData(readFileSync('endless-sky/data/human/variants.txt', 'utf8'));
-    for (const node of variantRoot.children) {
-      if (node.tokenOr(0) !== 'ship' || node.getSize() < 3) continue;
-      const base = catalog.get(node.tokenOr(1));
-      const ship = parseShip(node);
-      if (!ship.isValid) continue;
-      ship.name = node.tokenOr(2) || ship.name;
-      if (base) inheritFromBase(ship, base);
-      catalog.set(ship.name, ship);
-    }
-    const outfitCatalog = new Map<string, Outfit>();
-    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
-      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
-        if (!outfitCatalog.has(o.name)) outfitCatalog.set(o.name, o);
-    }
-    return { catalog, outfitCatalog };
   }
 
   it('carries its four fleet events, the names resolving against human/fleets.txt', () => {
@@ -927,9 +1135,13 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
     // entry rework (SPEC-0011: the jump entry now faces the fleet's shared
     // neighbour direction off no roll instead of one facing roll per ship,
     // and the ships arrive at the reference's exit deceleration, so the
-    // shared RNG stream and the ship lifetimes both shift). The rate sanity
-    // is the bounds below.
-    expect(merchantShips.length).toBe(15);
+    // shared RNG stream and the ship lifetimes both shift), and again with
+    // the carried-fighter fix (SPEC-0021: the two Southern Merchants fleets'
+    // Dagger variants now ride — Mule / Mule (Heavy)'s one Fighter bay,
+    // Bactrian's three — instead of spawning as drive-less independents, and
+    // the carried hulls draw no spawn positions, shifting the shared RNG
+    // stream). The rate sanity is the bounds below.
+    expect(merchantShips.length).toBe(14);
     expect(merchantShips.length).toBeGreaterThan(0);
     expect(merchantShips.length).toBeGreaterThanOrEqual(3);
     expect(merchantShips.length).toBeLessThanOrEqual(20);
