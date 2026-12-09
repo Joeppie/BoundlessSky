@@ -168,21 +168,21 @@ executes it.
 
 ## Tasks
 
-- [ ] src/game/CaptainRepair.ts — the rate constants and the repair step,
+- [x] src/game/CaptainRepair.ts — the rate constants and the repair step,
   reusing ShipOrders.ts's repairFriendlyTarget for the clamp (REQ-0023.4,
   REQ-0023.5, REQ-0023.6)
-- [ ] FlightScreen wiring: the player's minimumHull and the disabled latch
+- [x] FlightScreen wiring: the player's minimumHull and the disabled latch
   (checkDisabledTransition's player arm), the drift step, the command gate,
   the fire gate, the shield-regen gate, the per-step repair, the status
   readout and the view's disabled flag (REQ-0023.1, REQ-0023.2, REQ-0023.3,
   REQ-0023.7, REQ-0023.8)
-- [ ] Fix the stale "no enemy fire" comments the issue identifies — the
+- [x] Fix the stale "no enemy fire" comments the issue identifies — the
   playerCombat field note, the stepWeapons destruction check, the
   stepTrafficCombat player-view note and the checkDisabledTransition note —
   they sit in the regions this change touches
-- [ ] The debug surface: debugDisablePlayer plus the debugStats fields the
+- [x] The debug surface: debugDisablePlayer plus the debugStats fields the
   e2e reads (playerDisabled, playerMinimumHull, playerSpeed)
-- [ ] Unit tests (src/game/CaptainRepair.test.ts) and the e2e
+- [x] Unit tests (src/game/CaptainRepair.test.ts) and the e2e
   (e2e/self-repair.spec.ts) (REQ-0023.1-.8)
 
 ## Tests
