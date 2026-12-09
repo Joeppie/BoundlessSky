@@ -587,16 +587,54 @@ export function stopCommand(
 
     if (reverseTime < forwardTime) {
       const turn = turnToward(state, state.vx, state.vy, physics);
+      // The idle-gate override (issue #43 / SPEC-0020): on a full stop, a
+      // command that turns nothing and reverses nothing is a freeze — see
+      // the forward path's comment below for the mechanism; the same
+      // disagreement applies to this path (the close window zeroes the turn
+      // toward the velocity while the limit gate withholds the reverse).
+      const idle = stopFlag && turn === 0;
       return {
-        input: { thrust: false, reverse: facingDot > limit, stop: stopFlag, turn },
+        input: { thrust: false, reverse: (facingDot > limit) || idle, stop: stopFlag, turn },
         done: false,
       };
     }
   }
 
   const turn = turnToward(state, -state.vx, -state.vy, physics);
+  // The idle-gate override (issue #43 / SPEC-0020). The reference's two
+  // fudges can disagree into a permanent freeze: TurnToward's close window
+  // (AI.cpp:2583, precision 0.9999) zeroes the turn once the ship faces
+  // retrograde within arccos(√0.9999) ≈ 0.573°, while the limit gate above
+  // (AI.cpp:2690-2691) withholds the thrust until the alignment is tighter
+  // than that — at low speed the limit climbs toward 1 (stopTime → 0), and
+  // the demanded alignment shrinks below the close window's 0.573° (at the
+  // traced hang's speed: < 0.044°). Between the two windows the command is
+  // idle — no turn, no thrust, and no drag (drag only rides thrust,
+  // Ship.cpp:5611) — so nothing about the state changes and the ship coasts
+  // forever above VELOCITY_ZERO with the Stop order still active. The
+  // velocity gets there on its own: as the deceleration crosses the
+  // facing-parallel component through zero, the perpendicular one survives
+  // (only dragForce decays it — ~0.9%/step on the Shuttle), so the velocity
+  // direction weathervanes off exact retrograde and the final step lands
+  // inside the gap band (speed < 0.63 × Acceleration, alignment inside the
+  // close window but outside the limit gate).
+  //
+  // The override commands the withheld thrust exactly where the reference's
+  // command is idle on a full stop (stopFlag): the ship faces retrograde
+  // inside the close window, so the STOP fudge (Ship.cpp:5626) fires — in
+  // the idle band the speed is below Acceleration, so |aNormal| > |vNormal|
+  // holds — and cancels the facing-parallel velocity in one step, leaving
+  // at most speed × sin(0.573°) ≈ 1% of it: the done threshold follows
+  // within two steps, with no overshoot (the fudge is precisely the
+  // anti-overshoot mechanism; the limit gate is its alignment belt). The
+  // reference — v0.11.4 and upstream master alike — has no such override
+  // and freezes; the port deviates only in those frozen states (SPEC-0020,
+  // DESIGN.md §10 — owner confirmation pending at review). The partial
+  // stop (maxSpeed > 0, the jump approach) keeps the reference's command
+  // exactly: its done threshold is maxSpeed, and the fudge is off there.
+  const idle = stopFlag && turn === 0;
   return {
-    input: { thrust: facingDot < -limit, reverse: false, stop: stopFlag, turn },
+    input: { thrust: (facingDot < -limit) || idle, reverse: false, stop: stopFlag, turn },
     done: false,
   };
 }
