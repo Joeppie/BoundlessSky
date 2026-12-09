@@ -21,6 +21,7 @@ import {
   assembleTrafficShip,
   isCarriableHull,
   jumpEntryFacing,
+  makeSwarmShip,
   resolveCarriedHulls,
   stepTraffic,
   trafficGivenName,
@@ -29,10 +30,17 @@ import {
   type TrafficStepContext,
   type TrafficVisual,
 } from './Traffic.ts';
-import { canJump } from './Fleets.ts';
+import { canJump, type FleetPlanetInfo } from './Fleets.ts';
 import { Politics } from './Politics.ts';
 import { parseSystem, type FleetEvent } from './System.ts';
-import { degreesToSteps, HYPERSPACE_EXIT_DISTANCE } from './FlightSim.ts';
+import {
+  angleOf,
+  degreesToSteps,
+  facingUnit,
+  HYPERSPACE_ENTRY_STEPS,
+  HYPERSPACE_EXIT_DISTANCE,
+  stepsToDegrees,
+} from './FlightSim.ts';
 
 const FLEETS_FILE = 'endless-sky/data/human/fleets.txt';
 const NAMES_FILE = 'endless-sky/data/human/names.txt';
@@ -185,6 +193,29 @@ describe('trafficGivenName (Fleet.cpp:524-528)', () => {
     // not define falls back to the hull name (PhraseData.ts header).
     const unknownKey: FleetDefinition = { ...plain, namesPhrase: 'no such phrase' };
     expect(trafficGivenName(unknownKey, shuttle, registry, Math.random)).toBe('Shuttle');
+  });
+
+  it('the key choice reads carried-ness and the fighters key — a synthetic registry tells the phrases apart', () => {
+    // A synthetic registry: the fighters phrase and the names phrase draw
+    // from different words, so the key the chooser picked is observable
+    // (the real registry's pools overlap — the choice is not).
+    const synthetic = new LoadedPhraseRegistry();
+    parsePhraseFile(parseData(
+      'phrase "Fighter Speak"\n\tword\n\t\t"Zog"\n\t\t"Blat"\n\n'
+      + 'phrase "Common Speak"\n\tword\n\t\t"Alpha"\n\t\t"Beta"\n',
+    ), synthetic);
+    const def: FleetDefinition = {
+      name: 'Key Test', government: 'Republic', variants: [], personality: [],
+      namesPhrase: 'Common Speak', fighterNames: 'Fighter Speak', fighterPersonality: null,
+    };
+    const first = () => 0; // the first word of each phrase
+    // A carriable hull draws the fighters phrase.
+    const fighter = hull('Slaver', 'Fighter');
+    expect(trafficGivenName(def, fighter, synthetic, first)).toBe('Zog');
+    // An ordinary hull draws the names phrase — the fighters key does not
+    // leak in (an `||` chooser reads it for every hull that states one).
+    const cruiser = hull('Cruiser', 'Light Warship');
+    expect(trafficGivenName(def, cruiser, synthetic, first)).toBe('Alpha');
   });
 });
 
@@ -662,12 +693,14 @@ describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)
     let steps = 0;
     let entryStartSpeed = -1;
     let entryStartRadius = 0;
+    let entryFacing = 0;
     while (!ship.dead && steps < 60 * 60) {
       stepTraffic([ship], ctx);
       steps += 1;
       if (ship.hyperspaceCount === 1) {
         entryStartSpeed = ship.state.speed;
         entryStartRadius = Math.hypot(ship.state.x, ship.state.y);
+        entryFacing = ship.state.facing;
       }
     }
     expect(ship.dead).toBe(true);
@@ -677,6 +710,13 @@ describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)
     expect(entryStartRadius).toBeLessThan(1400);
     // The ship enters at the crawl — the jump speed gate, not a cruise.
     expect(entryStartSpeed).toBeLessThanOrEqual(0.2);
+    // The entry faces the linked system: the jump begins pointing at the
+    // link's direction (isReadyToJump's facing gate reads the same
+    // targetPosition) — not at its negation.
+    const linkDeg = angleOf({ x: link.dx, y: link.dy });
+    let facingDelta = Math.abs(stepsToDegrees(entryFacing) - linkDeg) % 360;
+    if (facingDelta > 180) facingDelta = 360 - facingDelta;
+    expect(facingDelta).toBeLessThan(15);
     // The cue posts where the entry begins (Engine.cpp:1962-1978 — the
     // jump-out sound plays as the ship begins entering), not at the
     // disappearance point far outside.
@@ -1244,5 +1284,948 @@ describe('Rutilicus: the real map data at the fixed rate', () => {
     expect(allShips.length).toBeGreaterThan(0);
     expect(allShips.length).toBeGreaterThanOrEqual(5);
     expect(allShips.length).toBeLessThanOrEqual(30);
+  });
+});
+
+// --- module mutation debt pins (owner decision 2026-12-09, PR #55): the
+// spawn and step arms the suite left unconstrained. Each test cites the
+// reference behavior (or the port's stated guard) the mutant fakes. ---
+
+// A plain hull with the given attributes — the movement tests' ship.
+function unitModel(name: string, attributes: Record<string, number>): Ship {
+  const model = new Ship();
+  model.name = name;
+  model.attributes = attributes;
+  return model;
+}
+
+// The movement attributes the pinned tests run on: max velocity 10,
+// turn rate 4°/step.
+const MOVE = { thrust: 200, drag: 20, mass: 100, turn: 400 };
+
+describe('the takeoff spawn math (Fleet.cpp:355-362 — mutation debt pin, PR #55)', () => {
+  it('a takeoff ship leaves at a point in the disc, unit velocity along the heading', () => {
+    // rand 0.05 constant: the heading 18°, the in-disc radius 5% of the
+    // planet's. The assertions cross-check the position and the velocity
+    // (both read the same heading) and pin the clock convention's signs
+    // absolutely: at 18° (0° up, clockwise) the unit heading is up-right.
+    const def: FleetDefinition = {
+      name: 'Takeoff Test', government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const model = unitModel('Shuttle', {});
+    const planet = { name: 'Home', x: 500, y: 200, radius: 100, inhabited: true, government: 'Republic' };
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Takeoff Test', period: 1 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [],
+      minFleetPeriod: 600,
+      seeded: true, // the arrival arm only
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const visuals: TrafficVisual[] = [];
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [planet], minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick, visuals, rand: () => 0.05,
+    });
+    expect(ships).toHaveLength(1);
+    const ship = ships[0];
+    const heading = degreesToSteps(18);
+    expect(ship.state.facing).toBe(heading);
+    const unit = facingUnit(heading);
+    // Unit velocity along the heading (Place(pos, angle.Unit(), angle)).
+    expect(ship.state.vx).toBeCloseTo(unit.x, 3);
+    expect(ship.state.vy).toBeCloseTo(unit.y, 3);
+    expect(ship.state.vx).toBeGreaterThan(0);
+    expect(ship.state.vy).toBeLessThan(0);
+    // The ramp ran in the spawn step: the position advanced velocity × zoom
+    // (zoom 0.02 at the default landing speed) beyond the in-disc point.
+    const r = 0.05 * planet.radius;
+    expect(ship.state.x).toBeCloseTo(planet.x + unit.x * (r + 0.02), 2);
+    expect(ship.state.y).toBeCloseTo(planet.y + unit.y * (r + 0.02), 2);
+    expect(ship.takeoffZoom).toBeCloseTo(0.02, 9);
+    // The takeoff visual marks the spawn point (pre-ramp).
+    expect(visuals).toHaveLength(1);
+    expect(visuals[0].kind).toBe('takeoff');
+    expect(visuals[0].x).toBeCloseTo(planet.x + unit.x * r, 2);
+    expect(visuals[0].y).toBeCloseTo(planet.y + unit.y * r, 2);
+    // No hyperspace phase — the jump arm did not run.
+    expect(ship.hyperspaceCount).toBe(0);
+    expect(ship.exitingHyperspace).toBe(false);
+  });
+});
+
+describe('the placed spawn math (Fleet.cpp OffsetFrom + Place — mutation debt pin, PR #55)', () => {
+  // rand 0.05 constant: the ring angle 18° (the place convention: x = cos,
+  // y = sin), the offset (0.05 + 1) × 400 + 2 × radius, the speed 5% of
+  // max. The seeding fires five rolls (floor(0.05 × 600) = 30 < 60); the
+  // arrival roll stays silent (floor(0.05 × 600) ≠ 0). A 'staying'
+  // personality keeps the spawn step from choosing a roam course — the
+  // hold decays the velocity in place, so the ring geometry stays
+  // observable after the step.
+  function placeTick(minFleetPeriod: number, personality: string[] = []): { tick: TrafficFleetTick; ships: TrafficShip[] } {
+    const def: FleetDefinition = {
+      name: 'Place Test', government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality, namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const model = unitModel('Shuttle', MOVE);
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Place Test', period: 600 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [],
+      minFleetPeriod,
+      seeded: false,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    return { tick, ships: [] };
+  }
+  const ctxOf = (tick: TrafficFleetTick, planets: FleetPlanetInfo[]): TrafficStepContext => ({
+    planets, minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+    tick, visuals: [], rand: () => 0.05,
+  });
+
+  it('a placed ship rings the planet at the seeded offset, velocity a fraction of max', () => {
+    const planet = { name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' };
+    const { tick, ships } = placeTick(600, ['staying']);
+    stepTraffic(ships, ctxOf(tick, [planet]));
+    expect(ships).toHaveLength(5); // five seeding rolls fired
+    const ship = ships[0];
+    const angle = 0.05 * Math.PI * 2;
+    const speed = 0.05 * ship.physics.maxVelocity; // 0.05 × 10 = 0.5
+    // The hold step decayed the velocity ×0.9 and integrated it: the ring
+    // distance grew by 0.9 × speed along the same heading.
+    const expected = 620 + 0.9 * speed; // (0.05 + 1) × 400 + 2 × 100
+    expect(Math.hypot(ship.state.x - planet.x, ship.state.y - planet.y)).toBeCloseTo(expected, 6);
+    // 18° in the place convention: both components positive — the absolute
+    // quadrant pins the cos/sin signs.
+    expect(ship.state.x).toBeGreaterThan(planet.x);
+    expect(ship.state.y).toBeGreaterThan(planet.y);
+    expect(ship.state.vx / ship.state.vy).toBeCloseTo(Math.cos(angle) / Math.sin(angle), 6);
+    expect(ship.state.facing).toBe(degreesToSteps(18));
+    expect(ship.takeoffZoom).toBe(1);
+    expect(ship.hyperspaceCount).toBe(0);
+  });
+
+  it('the ring centers on the system when no planet is inhabited (radius 0)', () => {
+    // minimumOffset reads 0 for a radius-less center: the offset is
+    // (0.05 + 0) × 400 + 0 = 20 around the system center.
+    const { tick, ships } = placeTick(600, ['staying']);
+    stepTraffic(ships, ctxOf(tick, []));
+    expect(ships).toHaveLength(5);
+    const ship = ships[0];
+    const speed = 0.05 * ship.physics.maxVelocity;
+    expect(Math.hypot(ship.state.x, ship.state.y)).toBeCloseTo(20 + 0.9 * speed, 6);
+  });
+
+  it('the system-entry seeding runs once — the latch holds on the second step', () => {
+    // Engine.cpp:1552-1580: the five-seconds seeding runs at system entry;
+    // the second step must not re-seed (the arrival roll stays silent at
+    // rand 0.05 / period 600).
+    const planet = { name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' };
+    const { tick, ships } = placeTick(600, ['staying']);
+    const ctx = ctxOf(tick, [planet]);
+    stepTraffic(ships, ctx);
+    expect(ships).toHaveLength(5);
+    stepTraffic(ships, ctx);
+    expect(ships).toHaveLength(5);
+    expect(tick.seeded).toBe(true);
+  });
+
+  it('a lingering spawn keeps the fleet-period linger budget', () => {
+    // StayOrLinger's budget (AI.cpp:384-406): a lingering ship's hold runs
+    // lingerSeconds(minFleetPeriod) — the tick's period, not a fallback.
+    const { tick, ships } = placeTick(300, ['lingering']);
+    stepTraffic(ships, ctxOf(tick, []));
+    expect(ships).toHaveLength(5);
+    // The hold step ran in the spawn step: the budget already decayed one
+    // step (1/60).
+    expect(ships[0].linger).toBeCloseTo(75 - 1 / 60, 9); // lingerSeconds(300)
+  });
+
+  it('a hull whose default outfits the catalog does not know still spawns', () => {
+    // The spawn path's outfit resolution skips catalog misses (the info
+    // display's resolution, instantiate) — an unknown outfit adds nothing
+    // to the physics; it does not corrupt the spawn.
+    const def: FleetDefinition = {
+      name: 'Unknown Outfit', government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const model = unitModel('Shuttle', MOVE);
+    model.outfits = [{ name: 'No Such Outfit', count: 1 }];
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Unknown Outfit', period: 1 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [], minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [{ name: 'Home', x: 500, y: 0, radius: 50, inhabited: true, government: 'Republic' }],
+      minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick, visuals: [], rand: () => 0.5,
+    });
+    expect(ships).toHaveLength(1);
+    // The physics reads the chassis attributes alone (the miss added none).
+    expect(ships[0].physics.maxVelocity).toBeCloseTo(10, 6);
+  });
+
+  it('a carried hull that spawns (no open bay) flies by the fleet personality — the fighters block states none', () => {
+    // Fleet.cpp:530-533: a hull that can be carried flies by the fighters
+    // block's personality WHEN it states one; the gate reads
+    // `carried && fighterPersonality` — a null fighters personality falls
+    // back to the fleet's, it does not become the ship's.
+    const def: FleetDefinition = {
+      name: 'Solo Fighters', government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Lone Dagger', count: 1 }] }],
+      personality: ['timid'], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const fighter = new Ship();
+    fighter.name = 'Lone Dagger';
+    fighter.category = 'Fighter'; // carriable, no bays anywhere → spawns
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Solo Fighters', period: 1 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[fighter.name, fighter]]),
+      outfitCatalog: new Map(),
+      links: [], minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [{ name: 'Home', x: 500, y: 0, radius: 50, inhabited: true, government: 'Republic' }],
+      minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick, visuals: [], rand: () => 0,
+    });
+    expect(ships).toHaveLength(1);
+    expect(ships[0].personality).toEqual(['timid']);
+    // The fighters block states a personality: the carried hull flies by IT,
+    // not the fleet's (Fleet.cpp:530-533) — the gate reads both sides.
+    const stated: FleetDefinition = {
+      name: 'Stated Fighters', government: 'Republic',
+      variants: [{ weight: 1, ships: [{ name: 'Lone Dagger', count: 1 }] }],
+      personality: ['timid'], namesPhrase: '', fighterNames: '', fighterPersonality: ['aggressive'],
+    };
+    const tick2: TrafficFleetTick = {
+      ...tick, events: [{ name: 'Stated Fighters', period: 1 }],
+      defs: new Map([[stated.name, stated]]),
+    };
+    const ships2: TrafficShip[] = [];
+    stepTraffic(ships2, {
+      planets: [{ name: 'Home', x: 500, y: 0, radius: 50, inhabited: true, government: 'Republic' }],
+      minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick: tick2, visuals: [], rand: () => 0,
+    });
+    expect(ships2).toHaveLength(1);
+    expect(ships2[0].personality).toEqual(['aggressive']);
+  });
+});
+
+describe('the assembled ship\'s derived fields (mutation debt pins, PR #55)', () => {
+  it('reads sprite, hold capacity, drive, phase and flags off the model and aggregate', () => {
+    // The sprite falls back to the model name (the reference's empty-sprite
+    // display, Engine.cpp:126-131); the hold reads the aggregated cargo
+    // space, falling back to the chassis field; the drive and landing speed
+    // read the aggregate; the phase starts cruise; the npc flag starts false.
+    const plain = unitModel('Plain', {});
+    plain.cargoSpace = 20;
+    const a = assembleTrafficShip(plain, [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    expect(a.sprite).toBe('Plain'); // no sprite → the model name
+    expect(a.hold.capacity).toBe(20); // chassis cargo space (aggregate empty)
+    expect(a.phase).toBe('cruise');
+    expect(a.npc).toBe(false);
+    expect(a.jumps).toBe(0);
+    expect(a.landingSpeed).toBeCloseTo(0.02, 9); // the default (Ship.cpp:5416)
+    const styled = unitModel('Styled', {
+      'cargo space': 30, 'jump speed': 5, 'scram drive': 2, 'landing speed': 0.05, hyperdrive: 1,
+    });
+    styled.sprite = 'ship/styled';
+    const b = assembleTrafficShip(styled, [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    expect(b.sprite).toBe('ship/styled');
+    expect(b.hold.capacity).toBe(30); // the aggregate over the chassis
+    expect(b.jumpSpeed).toBe(5);
+    expect(b.scramThreshold).toBe(2);
+    expect(b.landingSpeed).toBeCloseTo(0.05, 9);
+    expect(b.jumps).toBe(1);
+  });
+
+  it('reads cost, minimum hull and the jump-drive budget off the model and its outfits', () => {
+    // The cost: the chassis plus every default outfit's cost × count (Ship.
+    // cpp:1065-1074) — a count of two multiplies; a division reads it the
+    // other way.
+    const thruster = parseOutfits(parseData('outfit "Test Thruster"\n\tthrust 200\n\tcost 500\n'))[0];
+    const costed = unitModel('Costed', {});
+    costed.outfits = [{ name: 'Test Thruster', count: 2 }];
+    const costedShip = assembleTrafficShip(
+      costed, [{ outfit: thruster, count: 2 }], 'Republic', [], 0, 0, 0, 0, 0, 0, null,
+    );
+    expect(costedShip.cost).toBe(1000); // 2 × 500 — not 500 / 2.
+    // The minimum hull (Ship.cpp:4660-4677): the aggregated 'hull'
+    // attribute over the chassis field; the default fraction
+    // 0.1 × (1 − transition) + 0.5 × transition with transition =
+    // 1 / (1 + 0.0005 × capacity), floored.
+    const attrHull = unitModel('Attr Hull', { hull: 50 });
+    attrHull.hull = 100; // the field must not leak in over the attribute
+    expect(assembleTrafficShip(attrHull, [], 'Republic', [], 0, 0, 0, 0, 0, 0, null).minimumHull).toBe(24);
+    const fieldHull = unitModel('Field Hull', {});
+    fieldHull.hull = 100;
+    expect(assembleTrafficShip(fieldHull, [], 'Republic', [], 0, 0, 0, 0, 0, 0, null).minimumHull).toBe(48);
+    // The jump budget reads either drive attribute — a hull with only the
+    // jump drive still counts.
+    const jumper = unitModel('Jumper', { 'jump drive': 1 });
+    expect(assembleTrafficShip(jumper, [], 'Republic', [], 0, 0, 0, 0, 0, 0, null).jumps).toBe(1);
+  });
+});
+
+describe('the hover clear (AI.cpp:2222-2223 — mutation debt pin, PR #55)', () => {
+  // A thrust-less hull: flyTo commands, the hull cannot answer — the ship
+  // holds its exact position, so the distance the clear gate reads is the
+  // one the test sets.
+  const stillHull = { thrust: 0, drag: 0, mass: 100, turn: 400 };
+  const hoverCtx = (starPoint: { x: number; y: number }): TrafficStepContext => ({
+    planets: [], minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+    tick: null, visuals: [], rand: () => 0.5, starPoint,
+  });
+
+  it('a ship within 100 of the star clears the hover — the distance reads the offset, not its sum', () => {
+    // The clear-and-re-choose cycle: within 100 of the star the hover
+    // clears. The star off the origin pins the subtraction (a sum reads
+    // the components' addition and clears a ship that is not close).
+    const ship = assembleTrafficShip(unitModel('Unit', stillHull), [], 'Republic', [], 60, 90, 0, 0, 0, 0, null);
+    ship.hover = true;
+    // dist to the star: hypot(10, 40) ≈ 41 — inside 100.
+    stepTraffic([ship], hoverCtx({ x: 50, y: 50 }));
+    expect(ship.hover).toBe(false);
+  });
+
+  it('a ship far from the star keeps its hover — the gate is a distance check, not an unconditional clear', () => {
+    // hypot(550, 550) ≈ 778 — far outside 100: the hover holds (a mutant
+    // that drops the distance gate clears every hovering ship at once).
+    const ship = assembleTrafficShip(unitModel('Unit', stillHull), [], 'Republic', [], 600, 600, 0, 0, 0, 0, null);
+    ship.hover = true;
+    stepTraffic([ship], hoverCtx({ x: 50, y: 50 }));
+    expect(ship.hover).toBe(true);
+  });
+
+  it('a ship exactly 100 from the star keeps its hover — the gate is strict', () => {
+    // hypot(100, 0) = exactly 100: the clear reads `< 100`, so the hover
+    // holds (an inclusive gate clears it on the boundary).
+    const ship = assembleTrafficShip(unitModel('Unit', stillHull), [], 'Republic', [], 100, 0, 0, 0, 0, 0, null);
+    ship.hover = true;
+    stepTraffic([ship], hoverCtx({ x: 0, y: 0 }));
+    expect(ship.hover).toBe(true);
+  });
+});
+
+describe('makeSwarmShip — the formation slot (mutation debt pin, PR #55)', () => {
+  // The test swarm's ship (ours — the reference's traffic never follows the
+  // player, docs/LIMITS.md; the mission escorts use it): behind the player,
+  // in columns of seven, each row a ring further back.
+  it('places the ship behind the player in its column/row, at the player\'s velocity', () => {
+    // index 8 → column 1, row 1: radius 140 + 90 = 230, lateral (1 − 3) ×
+    // 80 = −160. The player faces 45° so every slot term carries a nonzero
+    // component (the 0°/90° facings would hide the side terms).
+    const model = unitModel('Swarm', MOVE);
+    const player = { x: 100, y: 50, facing: 45, vx: 3, vy: 4 };
+    const ship = makeSwarmShip(model, new Map(), 'Republic', 8, player);
+    const facingRad = (45 * Math.PI) / 180;
+    const backX = -Math.sin(facingRad);
+    const backY = Math.cos(facingRad);
+    const sideX = backY;
+    const sideY = -backX;
+    expect(ship.name).toBe('Swarm');
+    expect(ship.government).toBe('Republic');
+    expect(ship.personality).toEqual([]);
+    expect(ship.follow).toEqual({ radius: 230, lateral: -160 });
+    expect(ship.state.x).toBeCloseTo(player.x + backX * 230 + sideX * -160, 6);
+    expect(ship.state.y).toBeCloseTo(player.y + backY * 230 + sideY * -160, 6);
+    expect(ship.state.vx).toBe(3);
+    expect(ship.state.vy).toBe(4);
+    expect(ship.state.facing).toBe(degreesToSteps(45));
+  });
+
+  it('resolves the model\'s default outfits through the catalog', () => {
+    // The spawn path's resolution (instantiate): a catalog hit adds the
+    // outfit to the physics; a miss adds nothing.
+    const model = unitModel('Swarm', {});
+    model.outfits = [{ name: 'Test Thruster', count: 1 }, { name: 'No Such Outfit', count: 1 }];
+    const outfitCatalog = new Map<string, Outfit>();
+    for (const o of parseOutfits(parseData('outfit "Test Thruster"\n\tthrust 200\n')))
+      outfitCatalog.set(o.name, o);
+    const player = { x: 0, y: 0, facing: 0, vx: 0, vy: 0 };
+    const withHit = makeSwarmShip(model, outfitCatalog, 'Republic', 0, player);
+    expect(withHit.physics.thrust).toBeGreaterThan(0);
+    const withoutCatalog = makeSwarmShip(model, new Map(), 'Republic', 0, player);
+    expect(withoutCatalog.physics.thrust).toBe(0);
+  });
+});
+
+describe('the step loop\'s gates and phases (mutation debt pins, PR #55)', () => {
+  const planet = { name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' };
+  const bareCtx = (over: Partial<TrafficStepContext> = {}): TrafficStepContext => ({
+    planets: [], minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+    tick: null, visuals: [], rand: () => 0.5, ...over,
+  });
+
+  it('a dead ship is skipped; the living age one step', () => {
+    const dead = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 999, 0, 0, 0, 0, 0, null);
+    dead.dead = true;
+    const alive = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 100, 0, 0, 0, 0, 0, null);
+    stepTraffic([dead, alive], bareCtx());
+    expect(dead.age).toBe(0);
+    expect(dead.state.x).toBe(999);
+    expect(alive.age).toBeCloseTo(1 / 60, 12);
+  });
+
+  it('the age net culls a stuck non-npc ship and spares mission NPCs', () => {
+    // The safety net (Traffic.ts's MAX_AGE = 240): age > MAX_AGE culls —
+    // the boundary is strict (a ship landing exactly on MAX_AGE lives one
+    // more step), and the npc flag spares the mission ship (the reference's
+    // ships leave by landing or jumping, never by expiring).
+    const fresh = assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    fresh.age = 240 - 1 / 60;
+    stepTraffic([fresh], bareCtx());
+    expect(fresh.dead).toBe(false); // age lands exactly on MAX_AGE
+    expect(fresh.age).toBe(240);
+    stepTraffic([fresh], bareCtx());
+    expect(fresh.dead).toBe(true); // one step over
+    const npc = assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    npc.age = 300;
+    npc.npc = true;
+    stepTraffic([npc], bareCtx());
+    expect(npc.dead).toBe(false);
+  });
+
+  it('the takeoff ramp integrates both velocity components', () => {
+    // Ship.cpp:5466-5472: position advances at velocity × zoom — both
+    // components (the ramp-only pin above carries vy = 0).
+    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 100, 50, 1, 2, 0, 0, null);
+    ship.takeoffZoom = 0;
+    stepTraffic([ship], bareCtx());
+    expect(ship.state.x).toBeCloseTo(100.02, 9);
+    expect(ship.state.y).toBeCloseTo(50.04, 9);
+  });
+
+  it('the hold and the stay gate decay the velocity by exactly 0.9 and integrate', () => {
+    // AI.cpp:389-406's hold and StayOrLinger's hold: velocity ×0.9,
+    // position += velocity — the loose bound pins above cannot see the
+    // rate or the integration's sign.
+    const lingering = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', ['lingering'], 100, 0, 10, 5, 0, 10, null);
+    stepTraffic([lingering], bareCtx());
+    expect(lingering.state.vx).toBeCloseTo(9, 9);
+    expect(lingering.state.vy).toBeCloseTo(4.5, 9);
+    expect(lingering.state.speed).toBeCloseTo(Math.hypot(9, 4.5), 9);
+    expect(lingering.state.x).toBeCloseTo(109, 9);
+    expect(lingering.state.y).toBeCloseTo(4.5, 9);
+    const staying = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', ['staying'], 100, 0, 10, 0, 0, 0, null);
+    stepTraffic([staying], bareCtx());
+    expect(staying.state.vx).toBeCloseTo(9, 9);
+    expect(staying.state.x).toBeCloseTo(109, 9);
+  });
+
+  it('a ship holding a combat target flies the combat command, not a roam course', () => {
+    // The combat branch (the reference's AI::Attack overrides the roam
+    // choices): the step reads ship.combat's input and skips the roam
+    // branches. The flight view drives combat through its own trafficAI
+    // map today; the branch is the ship's declared shape.
+    const ship = assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    ship.combat = {
+      targetId: 'enemy-1', retargetIn: 0, aimOk: false,
+      input: { thrust: true, reverse: false, stop: false, turn: 0 },
+      maxRange: 600, minRange: 0, projectileSpeed: 0, fleeing: false,
+    };
+    stepTraffic([ship], bareCtx({ planets: [planet] }));
+    // The thrust ran along the facing (0° = up = −y); no roam choice ran.
+    expect(ship.state.vy).toBeLessThan(0);
+    expect(ship.target).toBeNull();
+    expect(ship.targetSystem).toBeNull();
+  });
+
+  it('the formation slot steers the ship at its slot; staying and player-less ships do not follow', () => {
+    // The follow branch (ours — docs/LIMITS.md): flyTo the slot behind the
+    // player; the stay gate and the player gate hold the others.
+    const player = { x: 0, y: 0, facing: 45, vx: 0, vy: 0 };
+    const follow = { radius: 230, lateral: -160 };
+    const mk = (personality: string[]) =>
+      assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', personality, 500, 500, 0, 0, 0, 0, follow);
+    const facingRad = (45 * Math.PI) / 180;
+    const backX = -Math.sin(facingRad);
+    const backY = Math.cos(facingRad);
+    const slotX = player.x + backX * 230 + backY * -160;
+    const slotY = player.y + backY * 230 + -backX * -160;
+    // A follower converges on the slot.
+    const follower = mk([]);
+    const ctx = bareCtx({ planets: [planet], player });
+    for (let i = 0; i < 800; i++) stepTraffic([follower], ctx);
+    expect(Math.hypot(follower.state.x - slotX, follower.state.y - slotY)).toBeLessThan(100);
+    // A staying ship holds station instead (it never reaches the slot).
+    const stay = mk(['staying']);
+    stepTraffic([stay], ctx);
+    expect(stay.state.x).toBe(500);
+    expect(stay.state.y).toBe(500);
+    // No player: the ship roams instead.
+    const alone = mk([]);
+    stepTraffic([alone], bareCtx({ planets: [planet] }));
+    expect(alone.target?.name).toBe('Here');
+  });
+
+  it('a jump target with no fleet tick drops cleanly — the optional chaining is load-bearing', () => {
+    // The headless roam contexts carry no tick: the link lookup's optional
+    // chaining keeps the drop clean; a bare chain would throw.
+    const ship = assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    ship.targetSystem = 'Anywhere';
+    stepTraffic([ship], bareCtx());
+    expect(ship.targetSystem).toBeNull();
+  });
+
+  it('a target the links do not name drops; the find reads the name, not the first link', () => {
+    // The link lookup matches the ship's target by name — a context whose
+    // links carry other names drops the target rather than jumping toward
+    // the first link.
+    const ship = assembleTrafficShip(unitModel('Unit', MOVE), [], 'Republic', [], 1200, 0, 0, 0, 0, 0, null);
+    ship.targetSystem = 'Nowhere';
+    const tick: TrafficFleetTick = {
+      events: [], defs: new Map(), catalog: new Map(), outfitCatalog: new Map(),
+      links: [{ name: 'Here', dx: 1, dy: 0, government: '' }],
+      minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const visuals: TrafficVisual[] = [];
+    stepTraffic([ship], bareCtx({ tick, visuals, departureDistance: 1000 }));
+    expect(ship.targetSystem).toBeNull();
+    expect(visuals).toHaveLength(0);
+  });
+
+  it('a drive-less ship with a jump target never enters hyperspace', () => {
+    // isReadyToJump gates on the drive (Ship.cpp:3113-3118's HasHyperdrive
+    // read through jumps): a 0-jump hull never warps, whatever the speed
+    // and facing gates do.
+    const ship = assembleTrafficShip(unitModel('Unit', { thrust: 100, drag: 10, mass: 100, turn: 400 }), [], 'Republic', [], 1200, 0, 0, 0, 0, 0, null);
+    expect(ship.jumps).toBe(0);
+    ship.targetSystem = 'There';
+    const tick: TrafficFleetTick = {
+      events: [], defs: new Map(), catalog: new Map(), outfitCatalog: new Map(),
+      links: [{ name: 'There', dx: 1, dy: 0, government: '' }],
+      minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const visuals: TrafficVisual[] = [];
+    const ctx = bareCtx({ tick, visuals, departureDistance: 1000 });
+    for (let i = 0; i < 600; i++) stepTraffic([ship], ctx);
+    expect(ship.hyperspaceCount).toBe(0);
+    expect(visuals.filter(v => v.kind === 'warp-out')).toHaveLength(0);
+  });
+
+  it('a jump-capable ship with nowhere to land roams to the linked system', () => {
+    // The roam choice reads the ship's jump budget through its argument
+    // (AI.cpp:2102): a drive-having ship weighs the links; the step passes
+    // the ship's real fields, not an empty read.
+    const ship = assembleTrafficShip(unitModel('Unit', { ...MOVE, hyperdrive: 1 }), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    expect(ship.jumps).toBe(1);
+    const tick: TrafficFleetTick = {
+      events: [], defs: new Map(), catalog: new Map(), outfitCatalog: new Map(),
+      links: [{ name: 'There', dx: 1, dy: 0, government: '' }],
+      minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    stepTraffic([ship], bareCtx({ tick, planets: [] }));
+    expect(ship.targetSystem).toBe('There');
+    expect(ship.hover).toBe(false);
+  });
+
+  it('the jump-out entry accelerates along the facing and leaves at the count', () => {
+    // DoHyperspaceLogic's entry arm (Ship.cpp:5255-5262): HYPER_A (2) per
+    // step along the facing; the ship leaves at HYPERSPACE_ENTRY_STEPS.
+    // The ship starts at (500, 0) facing 45°: both components of the
+    // heading are nonzero, so each term of the acceleration and the
+    // position integration carries its own sign.
+    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 500, 0, 0, 0, 45, 0, null);
+    ship.hyperspaceCount = 1;
+    ship.exitingHyperspace = false;
+    const ctx = bareCtx();
+    stepTraffic([ship], ctx);
+    expect(ship.hyperspaceCount).toBe(2);
+    const fu = facingUnit(degreesToSteps(45));
+    expect(ship.state.vx).toBeCloseTo(2 * fu.x, 9);
+    expect(ship.state.vy).toBeCloseTo(2 * fu.y, 9);
+    // 45° (0° up, clockwise): the heading is down-right in map terms —
+    // x grows, y shrinks; a sign-flipped term reads the other way.
+    expect(ship.state.vx).toBeGreaterThan(0);
+    expect(ship.state.vy).toBeLessThan(0);
+    expect(ship.state.x).toBeCloseTo(500 + 2 * fu.x, 9);
+    expect(ship.state.y).toBeCloseTo(2 * fu.y, 9);
+    // Leaves at exactly HYPERSPACE_ENTRY_STEPS: count 1 + 99 steps = 100.
+    for (let i = 0; i < 98; i++) stepTraffic([ship], ctx);
+    expect(ship.hyperspaceCount).toBe(HYPERSPACE_ENTRY_STEPS);
+    expect(ship.dead).toBe(true);
+  });
+
+  it('the landing phase eases at 6% per step, zeroes the velocity, and settles out', () => {
+    // The landing ease (the player's landing eased the same way): the gap
+    // closes 6% per step, the velocity zeroes, and the ship is removed at
+    // phaseTotal with a land visual at the planet. The ship sits off the
+    // planet in BOTH axes, so each ease line carries a nonzero gap.
+    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 300, 50, 5, 3, 0, 0, null);
+    ship.target = planet;
+    ship.phase = 'landing';
+    ship.phaseCount = 0;
+    // 1/30 lands exactly on two 1/60 steps (binary-exact) — the boundary
+    // is >=.
+    ship.phaseTotal = 1 / 30;
+    const visuals: TrafficVisual[] = [];
+    const ctx = bareCtx({ visuals });
+    stepTraffic([ship], ctx);
+    expect(ship.state.x).toBeCloseTo(300 + 100 * 0.06, 9);
+    expect(ship.state.y).toBeCloseTo(50 - 50 * 0.06, 9);
+    expect(ship.state.vx).toBe(0);
+    expect(ship.state.vy).toBe(0);
+    expect(ship.state.speed).toBe(0);
+    expect(ship.phaseCount).toBeCloseTo(1 / 60, 12);
+    expect(ship.dead).toBe(false);
+    stepTraffic([ship], ctx);
+    expect(ship.dead).toBe(true);
+    expect(visuals).toEqual([{ kind: 'land', x: planet.x, y: planet.y }]);
+  });
+
+  it('a landing ship with no target still settles out — no visual, no crash', () => {
+    // The visual guard (the reference removes the ship at the planet; a
+    // target-less landing is the defensive arm).
+    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 400, 0, 0, 0, 0, 0, null);
+    ship.phase = 'landing';
+    ship.phaseCount = 0;
+    ship.phaseTotal = 1 / 30;
+    const visuals: TrafficVisual[] = [];
+    const ctx = bareCtx({ visuals });
+    stepTraffic([ship], ctx);
+    expect(ship.dead).toBe(false);
+    stepTraffic([ship], ctx);
+    expect(ship.dead).toBe(true);
+    expect(visuals).toHaveLength(0);
+  });
+
+  it('landing starts only inside the radius and below the slow speed', () => {
+    // The trigger (MoveToPlanet's isClose + slow, FlightSim's landing
+    // convention): the phase flips only where BOTH hold — and each
+    // conjunct is two-sided: the distance reads its y term as a difference
+    // (an asymmetric target pins the sign), the radius and the slow-speed
+    // gates are inclusive/exclusive at their exact boundaries, and a fast
+    // ship inside or a slow ship outside keeps cruising.
+    const target = { name: 'Far', x: 400, y: 100, radius: 100, inhabited: true, government: 'Republic' };
+    const slowHull = { thrust: 40, drag: 40, mass: 100, turn: 400 };
+    const stillHull = { thrust: 0, drag: 0, mass: 100, turn: 400 };
+    const mk = (attrs: Record<string, number>, x: number, y: number, vx: number, vy = 0, facing = 0): TrafficShip => {
+      const ship = assembleTrafficShip(unitModel('Unit', attrs), [], 'Republic', [], x, y, vx, vy, facing, 0, null);
+      ship.target = target;
+      return ship;
+    };
+    // At rest inside the radius, off-axis: the landing phase starts. The
+    // ship-to-target y gap is 40 − 100 = −60; a y term read as a sum would
+    // measure 140 — outside the radius.
+    const atRest = mk(slowHull, 390, 40, 0);
+    stepTraffic([atRest], bareCtx({ planets: [target] }));
+    expect(atRest.phase).toBe('landing');
+    // Exactly ON the radius, at rest (a thrust-less hull never moves): the
+    // gate is inclusive — the phase starts.
+    const onRadius = mk(stillHull, 300, 100, 0);
+    stepTraffic([onRadius], bareCtx({ planets: [target] }));
+    expect(onRadius.phase).toBe('landing');
+    // Exactly AT the slow speed inside the radius: the gate is exclusive —
+    // the ship keeps cruising. (Facing away from the target: flyTo commands
+    // no thrust, so the one-unit velocity survives the step unchanged.)
+    const atSlow = mk(slowHull, 390, 40, 1, 0, 0);
+    stepTraffic([atSlow], bareCtx({ planets: [target] }));
+    expect(atSlow.state.speed).toBe(1.0);
+    expect(atSlow.phase).toBe('cruise');
+    // Inside the radius but fast: it keeps cruising.
+    const fast = mk(slowHull, 390, 40, -5);
+    stepTraffic([fast], bareCtx({ planets: [target] }));
+    expect(fast.phase).toBe('cruise');
+    // Slow but outside the radius: it keeps cruising.
+    const far = mk(slowHull, 200, 10, 0.5);
+    stepTraffic([far], bareCtx({ planets: [target] }));
+    expect(far.phase).toBe('cruise');
+    expect(far.state.speed).toBeLessThan(1.0);
+  });
+
+  it('a cruising ship far from its target flies toward it — the destination read', () => {
+    // The cruise arm's destination chooser reads the target's coordinates,
+    // radius and slow factor into flyTo. The BlockStatement mutant empties
+    // the if (ship.target) block: all four stay undefined, flyTo's bearing
+    // vector goes NaN — no thrust is ever commanded (the NaN distance
+    // fails the facing dot) — and the ship turns in place. The ship here
+    // starts at rest facing the target 400 units up: one step commands
+    // thrust and the ship moves toward it; the mutant never leaves the
+    // spot. (Pre-existing survivor 896, Traffic.ts L1142 — the baseline
+    // run survived it too; this pin closes it.)
+    const target = { name: 'North', x: 0, y: -400, radius: 50, inhabited: true, government: 'Republic' };
+    const ship = assembleTrafficShip(unitModel('Unit', { thrust: 40, drag: 40, mass: 100, turn: 400 }), [], 'Republic', [], 0, 0, 0, 0, 0, 0, null);
+    ship.target = target;
+    stepTraffic([ship], bareCtx({ planets: [target] }));
+    expect(ship.state.vy).toBeLessThan(0);
+    expect(ship.state.y).toBeLessThan(0);
+    expect(ship.state.speed).toBeGreaterThan(0);
+    // Far outside the radius the landing trigger does not run.
+    expect(ship.phase).toBe('cruise');
+  });
+
+  it('a ship whose roam chose a system holds this step — the jump arm prepares it next step', () => {
+    // The departure arm (the targetSystem block) runs BEFORE the roam
+    // choice, so a ship whose roam set a jump target this step falls
+    // through the destination chooser's else and holds: no motion, no
+    // turn — the jump arm prepares it from the next step. A fall-through
+    // that flies (the hover arm) or NaN-steers moves it instead.
+    const ship = assembleTrafficShip(
+      unitModel('Unit', { ...MOVE, hyperdrive: 1 }), [], 'Republic', [], 100, 0, 5, 3, 90, 0, null,
+    );
+    const tick: TrafficFleetTick = {
+      events: [], defs: new Map(), catalog: new Map(), outfitCatalog: new Map(),
+      links: [{ name: 'There', dx: 1, dy: 0, government: '' }],
+      minFleetPeriod: 600, seeded: true,
+      politics: null, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    stepTraffic([ship], bareCtx({ tick, planets: [] }));
+    expect(ship.targetSystem).toBe('There');
+    expect(ship.state.x).toBe(100);
+    expect(ship.state.y).toBe(0);
+    expect(ship.state.facing).toBe(degreesToSteps(90));
+  });
+});
+
+describe('the raid gates (Engine.cpp:1582-1595 — mutation debt pins, PR #55)', () => {
+  const raidGov: GovernmentInfo = {
+    name: 'Raiders', displayName: 'Raiders', initialPlayerReputation: -10,
+    defaultAttitude: 0, attitudeToward: new Map(), raidFleets: [],
+  };
+  function raidTick(over: {
+    playerAttraction?: number;
+    raidName?: string;
+    hulls?: { name: string; count: number }[];
+    governments?: Map<string, GovernmentInfo> | null;
+    politics?: Politics | null;
+    onRaid?: (name: string) => void;
+  } = {}): TrafficFleetTick {
+    const def: FleetDefinition = {
+      name: over.raidName ?? 'Test Raiders',
+      government: 'Raiders',
+      variants: [{ weight: 1, ships: over.hulls ?? [{ name: 'Raid Carrier', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const carrier = new Ship();
+    carrier.name = 'Raid Carrier';
+    carrier.category = 'Heavy Warship';
+    carrier.bays = ['Fighter', 'Fighter'];
+    const tick: TrafficFleetTick = {
+      events: [],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[carrier.name, carrier]]),
+      outfitCatalog: new Map(),
+      links: [],
+      minFleetPeriod: 600,
+      seeded: false,
+      politics: over.politics !== undefined ? over.politics : new Politics(new Map([[raidGov.name, raidGov]])),
+      governments: over.governments !== undefined ? over.governments : null,
+      systemGovernment: raidGov.name,
+      phrases: null,
+      raidFleets: [{ name: def.name, minAttraction: 0, maxAttraction: 0 }],
+      playerAttraction: () => over.playerAttraction ?? 5,
+    };
+    if (over.onRaid) tick.onRaid = over.onRaid;
+    return tick;
+  }
+  const raidCtx = (tick: TrafficFleetTick): TrafficStepContext => ({
+    planets: [{ name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' }],
+    minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+    tick, visuals: [], rand: () => 0,
+  });
+
+  it('no politics loaded: the raid block stays dark — no crash, no parties', () => {
+    // Engine.cpp:1582: the raid rolls read the politics layer; null until
+    // it loads, then no raids (the sky is empty, never wrong).
+    const raids: string[] = [];
+    const tick = raidTick({ politics: null, onRaid: n => raids.push(n) });
+    const ships: TrafficShip[] = [];
+    expect(() => stepTraffic(ships, raidCtx(tick))).not.toThrow();
+    expect(ships).toHaveLength(0);
+    expect(raids).toHaveLength(0);
+  });
+
+  it('a raid fleet whose hulls the catalog does not know spawns nothing', () => {
+    // placeIntent resolves the hulls against the catalog (Fleet.cpp:513-518
+    // skips invalid models); a fleet none of whose hulls resolves spawns
+    // nothing — and the engine does not announce a party that never came.
+    const raids: string[] = [];
+    const tick = raidTick({ hulls: [{ name: 'No Such Hull', count: 1 }], onRaid: n => raids.push(n) });
+    const ships: TrafficShip[] = [];
+    expect(() => stepTraffic(ships, raidCtx(tick))).not.toThrow();
+    expect(ships).toHaveLength(0);
+    expect(raids).toHaveLength(0);
+  });
+
+  it('a government the governments map does not carry announces by its raw name', () => {
+    // Engine.cpp:1591-1593 tells the player the government's display name;
+    // a map that does not carry it falls back to the raw name — the second
+    // optional chain is load-bearing (a bare read would throw).
+    const raids: string[] = [];
+    const tick = raidTick({ governments: new Map(), onRaid: n => raids.push(n) });
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, raidCtx(tick));
+    expect(ships).toHaveLength(10); // ten fired rolls at attraction 0.025
+    expect(raids).toEqual(Array(10).fill('Raiders'));
+  });
+
+  it('no listener: the raid announcement is optional — no crash', () => {
+    // onRaid is the flight view's hook; headless ticks carry none.
+    const tick = raidTick();
+    const ships: TrafficShip[] = [];
+    expect(() => stepTraffic(ships, raidCtx(tick))).not.toThrow();
+    expect(ships).toHaveLength(10);
+  });
+
+  it('the roll gate is >=: a roll at exactly the attraction is skipped', () => {
+    // Engine.cpp:1582-1595's roll: rand() >= attraction skips. The
+    // attraction lands exactly on the rand (0.005 × 100 = 0.5): the
+    // boundary roll skips — a > gate would fire all ten.
+    const tick = raidTick({ playerAttraction: 100 });
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, { ...raidCtx(tick), rand: () => 0.5 });
+    expect(ships).toHaveLength(0);
+  });
+});
+
+describe('the entry preference (Engine.cpp entry options — mutation debt pins, PR #55)', () => {
+  // The world's politics and system government decide which entry options
+  // weigh: a hostile system government makes every non-enemy link weigh
+  // eightfold, and a planet held by an enemy of the fleet is not an option.
+  // The pinned test makes the two fields' fallbacks observable: with the
+  // fleet's arrival roll landing on a weighted link, dropping the politics
+  // (or the system government) re-weights the options and a different link
+  // answers — the spawn faces the other way.
+  const gov = (name: string, toward: [string, number][] = []): GovernmentInfo => ({
+    name, displayName: name, initialPlayerReputation: 0,
+    defaultAttitude: 0, attitudeToward: new Map(toward), raidFleets: [],
+  });
+  const politics = new Politics(new Map([
+    ['Raiders', gov('Raiders')],
+    ['Neutral', gov('Neutral')],
+    ['Republic', gov('Republic', [['Raiders', -1]])],
+  ]));
+
+  it('a hostile system government weighs the friendly link eightfold — the fleet enters from it', () => {
+    // The arrival roll fires (floor(0.0001 × 600) = 0); the variant draws
+    // (rand 0.5 of one weighted variant); the entry choice lands on the
+    // eight-folded 'Near' link (index 4 of 9: eight 'Near' copies + one
+    // 'Elsewhere'). The drop-fallback mutants read the options as 3 (no
+    // politics: the enemy planet counts) or 2 (no system government: every
+    // link weighs once) — index 1 of either, the 'Elsewhere' link: the
+    // spawn faces that link's direction instead.
+    const near = { name: 'Near', dx: 1, dy: 0, government: 'Neutral' };
+    const elsewhere = { name: 'Elsewhere', dx: 0, dy: 1, government: 'Republic' };
+    const def: FleetDefinition = {
+      name: 'Entry Test', government: 'Raiders',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const model = new Ship();
+    model.name = 'Shuttle';
+    model.attributes = { thrust: 200, drag: 20, mass: 100, turn: 400, hyperdrive: 1 };
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Entry Test', period: 600 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [near, elsewhere],
+      minFleetPeriod: 600, seeded: true,
+      politics, governments: null, systemGovernment: 'Republic',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+    };
+    const seq = [0.0001, 0.5, 0.6];
+    let i = 0;
+    const ships: TrafficShip[] = [];
+    stepTraffic(ships, {
+      planets: [{ name: 'Here', x: 400, y: 0, radius: 100, inhabited: true, government: 'Republic' }],
+      minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick, visuals: [],
+      rand: () => seq[Math.min(i++, seq.length - 1)],
+    });
+    expect(ships).toHaveLength(1);
+    const ship = ships[0];
+    // The 'Near' link's entry facing: its direction negated (the entered
+    // system sees the neighbour toward its centre).
+    const expectedDeg = angleOf({ x: -near.dx, y: -near.dy });
+    expect(ship.state.facing).toBe(degreesToSteps(expectedDeg));
+    expect(ship.exitingHyperspace).toBe(true);
+  });
+});
+
+describe('the arrival cap (Engine.cpp:2062-2068 — mutation debt pin, PR #55)', () => {
+  it('the cap reads the player strength — with it, an outgunned fleet does not arrive', () => {
+    // The in-system strength sums count the player's strengths: 'Raiders'
+    // holds 100 (the player) against 'Kingdom''s 1000, and Raiders' allies
+    // (Kingdom's enemy 'Republic', 5000 from the player) outnumber those
+    // enemies fivefold — the arrival roll skips the fleet. Dropping the
+    // player strength empties the sums of Raiders' entry: no enemy
+    // strength, no skip, the fleet arrives.
+    const gov = (name: string, toward: [string, number][] = []): GovernmentInfo => ({
+      name, displayName: name, initialPlayerReputation: 0,
+      defaultAttitude: 0, attitudeToward: new Map(toward), raidFleets: [],
+    });
+    const politics = new Politics(new Map([
+      ['Raiders', gov('Raiders')],
+      ['Kingdom', gov('Kingdom', [['Raiders', -1]])],
+      ['Republic', gov('Republic', [['Kingdom', -1]])],
+    ]));
+    const def: FleetDefinition = {
+      name: 'Cap Test', government: 'Raiders',
+      variants: [{ weight: 1, ships: [{ name: 'Shuttle', count: 1 }] }],
+      personality: [], namesPhrase: '', fighterNames: '', fighterPersonality: null,
+    };
+    const model = new Ship();
+    model.name = 'Shuttle';
+    model.attributes = { thrust: 200, drag: 20, mass: 100, turn: 400, hyperdrive: 1 };
+    const tick: TrafficFleetTick = {
+      events: [{ name: 'Cap Test', period: 600 }],
+      defs: new Map([[def.name, def]]),
+      catalog: new Map([[model.name, model]]),
+      outfitCatalog: new Map(),
+      links: [],
+      minFleetPeriod: 600, seeded: true,
+      politics, governments: null, systemGovernment: 'Neutral',
+      phrases: null, raidFleets: [], playerAttraction: () => 0,
+      playerStrength: () => new Map([['Raiders', 100], ['Republic', 5000]]),
+    };
+    // The in-system ship: the enemy strength the player's 100 is weighed
+    // against.
+    const stationed = assembleTrafficShip(unitModel('Unit', {}), [], 'Kingdom', [], 0, 0, 0, 0, 0, 0, null);
+    stationed.cost = 1000;
+    const seq = [0.0001, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+    let i = 0;
+    const ships: TrafficShip[] = [stationed];
+    stepTraffic(ships, {
+      planets: [{ name: 'Free', x: 400, y: 0, radius: 50, inhabited: true, government: 'Republic' }],
+      minables: [], center: { x: 0, y: 0 }, exitRadius: 3000,
+      tick, visuals: [],
+      rand: () => seq[Math.min(i++, seq.length - 1)],
+    });
+    // The stationed ship only — the raiding fleet's government is outgunned
+    // and its arrival roll skipped.
+    expect(ships).toHaveLength(1);
+    expect(ships[0].government).toBe('Kingdom');
   });
 });

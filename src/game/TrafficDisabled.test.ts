@@ -249,6 +249,19 @@ describe('the disabled boundary (Ship::IsDisabled, Ship.cpp:2914-2921)', () => {
     expect(crossesDisabledBoundary(ship, combat.hull)).toBe(false);
   });
 
+  it('the boundary gates read inclusively where they say so — zero, the threshold, negative', () => {
+    // hull >= 0 is inclusive: a hull of exactly zero still crosses (the
+    // destroyed boundary is a different event). hull < minimumHull is
+    // strict: the threshold itself does not cross. A negative hull is
+    // below the destroyed boundary, not the disabled one.
+    const ship = { disabled: false, minimumHull: 10 };
+    expect(crossesDisabledBoundary(ship, 0)).toBe(true);
+    expect(crossesDisabledBoundary(ship, 10)).toBe(false);
+    expect(crossesDisabledBoundary(ship, -1)).toBe(false);
+    // An already-disabled ship never re-crosses, whatever the hull.
+    expect(crossesDisabledBoundary({ disabled: true, minimumHull: 10 }, 5)).toBe(false);
+  });
+
   it('a disabled ship can still be finished off — hull below zero destroys', () => {
     // The reference's "disabled damage" defaults to hull damage (Weapon.cpp:
     // 403-406) and no served weapon states one, so damage keeps landing on
@@ -282,18 +295,20 @@ describe('the disabled ship\'s behavior (stepTraffic)', () => {
     const ship = trafficShip('Shuttle');
     ship.disabled = true;
     // A course that would otherwise fly it somewhere (the drift branch
-    // comes before the landing/roam branches).
+    // comes before the landing/roam branches), with both velocity
+    // components nonzero — the decay and the integration read each.
     ship.state.x = 100;
     ship.state.y = 0;
     ship.state.vx = 10;
-    ship.state.vy = 0;
-    ship.state.speed = 10;
+    ship.state.vy = 6;
+    ship.state.speed = Math.hypot(10, 6);
     ship.state.facing = 0;
     const decay = 1 - ship.physics.dragForce;
     stepTraffic([ship], bareCtx());
     expect(ship.state.vx).toBeCloseTo(10 * decay, 9);
-    expect(ship.state.vy).toBeCloseTo(0, 9);
+    expect(ship.state.vy).toBeCloseTo(6 * decay, 9);
     expect(ship.state.x).toBeCloseTo(100 + 10 * decay, 9);
+    expect(ship.state.y).toBeCloseTo(6 * decay, 9);
     // The facing never turns (no steering command runs).
     expect(ship.state.facing).toBe(0);
     // Repeated steps bleed the speed toward zero (geometric decay — the
