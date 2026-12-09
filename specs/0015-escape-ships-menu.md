@@ -155,5 +155,6 @@ that executes it. Human review time goes to this section, not the code.
   owner-confirmed destination; #25 is blocked on the owner's binding
   decisions) are the closely related issues. Neither clusters favorably:
   different nature of change (feature / blocked parity pass vs. this
-  bug fix), and #27's key-customization branch is in flight. Separate
-  PR; the coordination notes ride in the PR body.
+  bug fix); #27's key-customization (PR #34) merged 2026-12-09 — a
+  separate change in the key area. Separate PR; the coordination notes
+  ride in the PR body.
