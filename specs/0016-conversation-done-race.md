@@ -68,10 +68,16 @@ replacement, so no window opens there; only the accept endpoint is exposed.
 
 `src/ui/ConversationScreen.test.ts` (REQ-0016.1, REQ-0016.2, REQ-0016.3):
 the race pinned with an async endpoint handler that stays pending across the
-second activation — the endpoint is reported once — and the wiring pins that
-keep `finish()` claiming the latch, disabling the button and reporting in
-that order, and the keyboard done branch riding `finish()` rather than
-reporting directly. What these tests do NOT measure: the vitest environment
+second activation — the endpoint is reported once — and the wiring pinned at
+the behavior level: a fake document is injected (PointerBlur.test.ts's
+idiom) and the screen's own click listener and `handleKey` drive the real
+`finish()`, so the tests observe the claim → disable → report order and the
+keyboard done branch riding `finish()` rather than reporting directly. The
+wiring was first pinned by reading the source's statement forms; Stryker's
+sandbox serves an instrumented copy of the module in mutation scope and the
+instrumenter rewrites those forms, which aborts the mutation gate's dry run
+(PR #47's review finding 1) — behavior-level pins survive any
+instrumentation. What these tests do NOT measure: the vitest environment
 has no DOM (the repo's headless idiom — PointerBlur.test.ts's header), so
 the real button's disabled rendering and the real double-click timing are
 not exercised here; the fix is one latch plus one disable in the screen, and
