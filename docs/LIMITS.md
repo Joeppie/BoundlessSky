@@ -105,10 +105,9 @@ orbital positions, animated asteroids.
   weapon (keys.txt:8-9; no secondary weapons — W is the forward-thrust
   alias); S — Scan selected ship (keys.txt:13; the SCAN_CARGO NPC event
   exists (src/game/NPC.ts) but no scan key — S is the reverse-thrust
-  alias); B — Board selected ship (keys.txt:11; the board order rides the
-  Board button — the ship-orders bullet); V — Select nearest asteroid
-  (keys.txt:17; asteroids are scenery and a selection marker here — no
-  player-side mining surface); D — Deploy / recall fighters (keys.txt:18;
+  alias); V — Select nearest asteroid (keys.txt:17; asteroid selection
+  rides the click and the board surface of SPEC-0030 — the
+  nearest-asteroid key itself stays unbound); D — Deploy / recall fighters (keys.txt:18;
   no player fighters — fighters are traffic-only, #23 — D is the
   turn-right alias); A — Fire afterburner (keys.txt:19; afterburner is not
   modeled — A is the turn-left alias); C — Toggle cloaking device
@@ -147,12 +146,12 @@ orbital positions, animated asteroids.
   Ship.cpp:2424-2430); and boarding combat (the reference's enemy-arm
   outcome after initiation, Ship.cpp:2465-2507 — the order ends at
   initiation and reports the boarding, and issue #31's parley opens over
-  it, the entry below). The orders are buttons-only: the reference's B
-  ("Board selected ship", keys.txt:11) stays unbound — board is modeled as
-  a button order, not a bindable command (SPEC-0012 REQ-0012.2 lists it
-  among the unmodeled), so it rides the Board button until the port
-  models board as a command (issue #25 fork 4; SPEC-0029 records the
-  reading for the owner at review).
+  it, the entry below). The orders ride the buttons and the board command:
+  board is modeled as a bindable command — 'b', keys.txt:11 "Board selected
+  ship" (issue #70 / SPEC-0030, the SPEC-0012 REQ-0012.2 amendment,
+  Decision 12) — and the Board button and the 'b' key share the path; with
+  an asteroid locked, the same key and button board the rock instead (the
+  asteroid panel — the entry below, SPEC-0030).
 - **Boarding parley (issue #31 / SPEC-0020)** — boarding a disabled enemy
   opens a parley surface (paused over the flight view): the player demands
   tribute with the promise to leave the target alone, and the target either
@@ -173,6 +172,26 @@ orbital positions, animated asteroids.
   reference's mission payments do the same); boarding combat remains
   unmodeled (the parley replaces the reference's enemy-arm outcome); a
   single demand per parley (no negotiation rounds).
+- **Asteroid interactions (issue #71 / SPEC-0030)** — with an asteroid
+  locked (the click — SPEC-0027's lock surface) and the ship inside the
+  board radius (the rock's radius + 40), the board key ('b') or the orders
+  cluster's Board button opens the asteroid panel: the rock's composition
+  (a minable's payload minerals; a regular asteroid's metal/rock family
+  and the in-system minerals it resembles), a 60-second repair-component
+  job on any boarded rock, a 10-second scavenge mine on regular asteroids
+  (25% chance, one unit of a family-similar in-system mineral through the
+  harvested-outfit path), Cancel and Close. The crew reading is minimal —
+  the hull's required crew, minimum one (the captain); a captain-only job
+  incapacitates the ship (the disabled drift path, no controls) until the
+  job ends, a spare-crew job leaves it flyable. Jobs are anchored to the
+  rock, not to distance (the rocks drift), and end when the rock depletes,
+  leaves the field or the ship lands/jumps. Components are saved (an
+  optional save field) and spent from the flight HUD at +25% of max hull
+  each. A depleted minable sheds cosmetic rock fragments beside the
+  reference's explosion and flotsam (DESIGN.md §10). Reductions: no
+  material consumption (the job costs its time and the crew assignment
+  only), no crew roles (issue #32 stays research), and the panel's buttons
+  stand in for the owner's future manual 3D/cockpit/EVA interaction.
 - **Landing animation** — the reference eases the ship toward the planet
   center (`.97 × position + .03 × target` per step) while the view zooms in
   by `landingSpeed` (the "landing speed" attribute, default 0.02) per step.
@@ -381,7 +400,11 @@ orbital positions, animated asteroids.
 - **The mining hold is ours.** Miner hulls (those whose default outfits carry
   mining equipment) hold at a minable asteroid; the player-side harvest chain
   is complete (mining laser -> depletion -> payload drops -> flotsam ->
-  pickup -> hold), and traffic harvesting landed 2026-12-06 (the wave-2 port
+  pickup -> hold) — and since SPEC-0030's default fix every weapon chips a
+  minable (a weapon's minable damage defaults to its hull damage,
+  Weapon.cpp:407-409; the port's default-0 gap retired), so the chain's
+  first link is any gun, the mining laser the fast one. Traffic harvesting
+  landed 2026-12-06 (the wave-2 port
   of AI.cpp:3366-3420 DoHarvesting — the mining gates, the chase, the
   collection bounds, the harvested-record). Partial by design: the
   hold-end loop is the expressible half — the reference's traffic sell flow

@@ -1,0 +1,313 @@
+# SPEC-0030 — Asteroid interactions: mining-fire parity, board rocks, repair components, scavenging
+
+Status: proposed — the owner's request of 2026-12-10 (issue #71), which
+pre-confirms the deviation in the request itself ("Yes this brings us
+somewhat out of parity, add a spec that confirms this and go"). Issue #70
+(bind a key to the Board action) rides the same branch — the same
+board-command area, one message. The tuning numbers are flagged in
+Deviations for the owner at review.
+
+Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin).
+
+Parity rows: docs/PARITY.md's "Weapons: beams + projectiles" row
+(REQ-0030.1 — the minable-damage default the port documented as a gap;
+the fix restores the reference's rule), its "Economy: commodities,
+trading, mining" row (REQ-0030.2, .6, .8 — the debris and the scavenging
+are original mechanics with no reference row), and its "Flight movement +
+commands" row (REQ-0030.3, .4, .5, .7, .9, .10, .11 — the board command
+is keys.txt parity; the asteroid panel, the crew reading and the repair
+component are original). The board key's binding-table side is the
+SPEC-0012 REQ-0012.2 amendment (Decision 12, issue #70).
+
+Reference: endless-sky v0.11.4 (the pinned submodule):
+
+- keys.txt:11 — "Board selected ship" 98 ('b'); Command.cpp:46-88 — the
+  description strings the options screen's rows carry.
+- Weapon.cpp:407-409 — "Minable damage defaults to hull damage instead of
+  0": the parity fix of REQ-0030.1. The collision path is already ported
+  (Engine.cpp:2501-2502 — every weapon collides with minables by default;
+  :2573-2578 — the minable hit routes through the DamageProfile minable
+  path; the port's hit event carries the rock's id).
+- Minable.cpp:251-283 — depletion: hull below 0 explodes the rock, rolls
+  every payload's drop and spawns the flotsam, and the rock leaves the
+  field. The port carries this chain whole (src/game/Harvest.ts,
+  FlightScreen.damageMinable); REQ-0030.2 adds cosmetic fragments beside
+  it and changes nothing in it.
+- data/harvesting.txt — the minable definitions: sprite, hull, the
+  `payload "<Outfit>"` mineral names (the composition reveal and the
+  scavenge pool).
+- data/map systems.txt — the system files' `asteroids "<name>" <count>
+  <energy>` lines (the six regular families: small/medium/large ×
+  rock/metal) and `minables <name> <count> <energy>` lines (the
+  minables a system carries — the in-system minerals).
+- AI.cpp:95-105 — CanBoard: the ship board path REQ-0030.3 leaves
+  unchanged (the Board button's path — SPEC-0018, the parley — SPEC-0020).
+- Ship.cpp:2424-2430 — the friendly board's repair-to-undisable clamp.
+  Contrast only: the repair component's +25%-of-max formula is original,
+  not this clamp.
+- The reference has no asteroid boarding, no component crafting, no
+  manual mining of regular asteroids and no break-up fragments — those
+  are original mechanics on the owner's request, recorded in DESIGN.md
+  §10.
+
+## Requirements
+
+Each requirement is one sentence, EARS-style (WHEN ... THE SYSTEM SHALL ...),
+with its own ID. Tasks, scenarios, tests and commits cite these IDs. IDs
+are never reused; a withdrawn requirement keeps its ID with a withdrawn
+note; it is never deleted.
+
+- REQ-0030.1 WHEN a weapon definition states no "minable damage" line THE
+  SYSTEM SHALL default that weapon's minable damage to its hull damage
+  (Weapon.cpp:407-409), so every weapon's hits chip a minable through the
+  existing depletion chain — the traffic ships' stray fire included (the
+  reference's CanCollideMinables default).
+
+- REQ-0030.2 WHEN a minable is depleted THE SYSTEM SHALL shed small rock
+  fragments at the depletion point beside the reference's explosion and
+  flotsam drops; the fragments SHALL be cosmetic only — they drift
+  outward, fade out, collide with nothing and drop nothing.
+
+- REQ-0030.3 THE SYSTEM SHALL model the reference's "Board selected ship"
+  command (keys.txt:11) as a bindable command whose default binding is 'b'
+  (the SPEC-0012 REQ-0012.2 amendment, Decision 12), and WHEN the board
+  command is activated — the key or the orders cluster's Board button —
+  THE SYSTEM SHALL board the targeted ship through the existing board-order
+  path (the CanBoard gate unchanged) when a ship is locked; ELSE, when an
+  asteroid is locked, it SHALL follow REQ-0030.4; ELSE it SHALL post a
+  hint naming both targets.
+
+- REQ-0030.4 WHEN the board command is activated against a locked
+  asteroid THE SYSTEM SHALL open the asteroid panel only when the flagship
+  is inside the board radius — the rock's radius plus the 40-unit approach
+  band, mirroring the ship board's BOARD_APPROACH_RADIUS (ShipOrders.ts) —
+  and WHEN outside it THE SYSTEM SHALL post a too-far hint instead.
+
+- REQ-0030.5 WHEN the asteroid panel is open THE SYSTEM SHALL show the
+  rock's name, its composition line (REQ-0030.6) and its actions — Make
+  repair component, Mine (regular asteroids only), Cancel while a job
+  runs, Close; the panel SHALL stay centered on screen while a job runs
+  and SHALL NOT block the flight keys (the ship stays flyable — the
+  spare-crew case); WHEN Escape or Close is activated THE SYSTEM SHALL
+  leave the panel and cancel any running job; the star map, the ships menu
+  and the parley SHALL keep the keyboard ahead of the panel.
+
+- REQ-0030.6 WHEN the panel opens on a minable THE SYSTEM SHALL state its
+  composition as the payload minerals harvesting.txt gives it; WHEN it
+  opens on a regular asteroid THE SYSTEM SHALL state its type family
+  (metal or rock, from the system file's asteroid name) and the in-system
+  minerals that family resembles.
+
+- REQ-0030.7 WHEN Make repair component is activated on a boarded rock THE
+  SYSTEM SHALL start a 60-second job (the owner's "1 minute") timed in
+  engine steps and assign exactly one crew member to it — a spare when the
+  ship carries crew beyond the captain, otherwise the captain — and WHEN
+  the captain is the assigned member THE SYSTEM SHALL incapacitate the
+  ship (no controls, drifting, the disabled drift path) until the job
+  ends; WHEN the job completes THE SYSTEM SHALL add one repair component,
+  return the crew member and post a message; WHEN Cancel is activated THE
+  SYSTEM SHALL stop the job without a component and return the crew
+  member.
+
+- REQ-0030.8 WHEN Mine is activated on a regular asteroid THE SYSTEM SHALL
+  start a 10-second job; WHEN it completes THE SYSTEM SHALL roll the
+  scavenge chance (25%): on success it SHALL add one unit of an in-system
+  mineral to the fleet hold through the harvested-outfit path — preferring
+  the in-system minerals the rock's family resembles, else any in-system
+  mineral at random — write the harvested record and post what came up
+  (the hold's free-space clamp applying as it does on a flotsam pickup,
+  the message saying so when no unit fits); on failure it SHALL post that
+  the rock yielded nothing workable.
+
+- REQ-0030.9 WHEN the ship carries at least one repair component and its
+  hull is below maximum THE SYSTEM SHALL offer a repair action on the
+  flight HUD; WHEN it is activated THE SYSTEM SHALL consume one component
+  and restore 25% of the ship's maximum hull, capped at the maximum.
+
+- REQ-0030.10 THE SYSTEM SHALL read the flagship's crew as its hull's
+  required crew, minimum one (the captain — the pilot), the spare crew
+  being the difference; repair components SHALL persist in the save as an
+  optional field (a blob without it reads 0, the harvested block's
+  pattern).
+
+- REQ-0030.11 WHEN the boarded rock is depleted or leaves the field, or
+  WHEN the ship begins landing, hyperspace or a jump, or is destroyed, THE
+  SYSTEM SHALL cancel any running job and close the panel; a job is
+  anchored to its rock, not to distance — the rock's own drift never
+  cancels it (minables ride their ellipses and the field steps every
+  frame; a distance rule would cancel jobs within seconds on drift
+  alone).
+
+## Scenarios
+
+Each scenario is GIVEN-WHEN-THEN, cites a requirement ID and the test that
+executes it. Human review time goes to this section, not the code.
+
+- Scenario: every weapon chips a minable (REQ-0030.1; test
+  src/game/Weapons.test.ts)
+  GIVEN a weapon whose definition states hull damage and no minable
+  damage line
+  WHEN the definition parses
+  THEN the spec's minableDamage equals its hullDamage; WHEN a hit lands on
+  a minable the existing chain depletes it and drops its payload (the
+  Harvest.test.ts depletion tests, unchanged).
+
+- Scenario: depletion sheds fragments (REQ-0030.2; test
+  src/game/AsteroidOps.test.ts)
+  GIVEN the fragment spawn at a depletion point
+  WHEN the fragments step
+  THEN they drift outward within the recorded speed band, shrink into the
+  recorded scale band and expire within the recorded lifetime band; the
+  module touches no collision list and spawns no drops.
+
+- Scenario: the board key reaches ship, rock and nothing (REQ-0030.3,
+  REQ-0030.4; tests src/game/KeyBindings.test.ts,
+  src/game/AsteroidOps.test.ts, e2e/key-bindings.spec.ts)
+  GIVEN the binding table
+  WHEN it is read
+  THEN the board row exists with the default 'b' (keys.txt:11) and reset
+  restores it; GIVEN the dispatch decision
+  WHEN a ship is locked THEN the board-order path engages (the CanBoard
+  gate as the Board button carries it); WHEN an asteroid is locked inside
+  the board radius THEN the panel opens, and outside it the too-far hint
+  posts; WHEN nothing is locked THEN the hint names both targets. The e2e
+  leg (fast tier) presses 'b' with no lock in the browser and reads the
+  hint — the browser-bound property is the real key event through the
+  dispatch path.
+
+- Scenario: the panel's composition (REQ-0030.5, REQ-0030.6; test
+  src/game/AsteroidOps.test.ts)
+  GIVEN a minable whose payloads are Copper
+  WHEN its composition line is built
+  THEN it names Copper; GIVEN a "medium metal" rock in a system carrying
+  iron and silicon minables
+  WHEN the line is built
+  THEN it names the metal family and the metal minerals in-system (Iron)
+  as the resembles; the panel's DOM itself (layout, buttons, the progress
+  read) is for the owner's eyes, as FlightScreen.test.ts's header states.
+
+- Scenario: a captain-only job incapacitates the ship (REQ-0030.7,
+  REQ-0030.10; test src/game/AsteroidOps.test.ts)
+  GIVEN a flagship whose required crew is 1
+  WHEN the craft job starts
+  THEN the captain is the assigned member and the ship reads incapacitated
+  (the drift path, no controls); GIVEN a required crew of 3
+  WHEN the job starts
+  THEN a spare is assigned and the ship stays flyable; WHEN the job
+  completes the component count rises by one and the crew returns; WHEN
+  Cancel runs instead the count is unchanged and the crew returns.
+
+- Scenario: the scavenge roll (REQ-0030.8; test src/game/AsteroidOps.test.ts)
+  GIVEN a "small metal" rock and a system carrying iron and silicon
+  minables
+  WHEN the mineral pick runs with a seeded source
+  THEN an iron-family mineral is chosen while the system carries one, and
+  the silicon pick only when no metal mineral is in-system; WHEN the
+  chance roll fails, or the system carries no minables, the outcome is
+  the nothing-workable message; the unit lands through the hold's
+  free-space clamp (PlayerInfo's addHarvestedOutfit path) and the
+  harvested record is written on success.
+
+- Scenario: a component repairs the hull (REQ-0030.9; test
+  src/game/AsteroidOps.test.ts, src/game/SaveLoad.test.ts)
+  GIVEN a hull at half its maximum and one component
+  WHEN the repair action runs
+  THEN the hull rises by 25% of the maximum, capped at it, and the count
+  drops by one; GIVEN a save blob without the field
+  WHEN it loads
+  THEN the component count reads 0 (the harvested block's pattern).
+
+- Scenario: jobs end with their rock (REQ-0030.11; test
+  src/game/AsteroidOps.test.ts)
+  GIVEN a running job
+  WHEN the rock is depleted or leaves the field, or the ship lands, jumps,
+  enters hyperspace or is destroyed
+  THEN the job cancels and the panel closes; WHEN the rock drifts beyond
+  the board radius while the job runs
+  THEN the job continues (the anchor rule above).
+
+## Tasks
+
+- [ ] src/game/Weapons.ts — the minable-damage default (hull damage when
+      the line is unstated); the FlightScreen gap comment retires with it
+      (REQ-0030.1)
+- [ ] src/game/AsteroidOps.ts — the pure mechanics: the job state and its
+      step/cancel, the crew assignment and the incapacitated reading, the
+      family table and the scavenge pick, the composition lines, the
+      board-radius gate, the repair application, the fragment spawn/step
+      (REQ-0030.2, .4, .6, .7, .8, .9, .11)
+- [ ] src/game/KeyBindings.ts — the board command: the table row and the
+      'b' default (REQ-0030.3; the SPEC-0012 REQ-0012.2 amendment)
+- [ ] src/ui/FlightScreen.ts — the board dispatch (key and Board button),
+      the panel DOM and its keyboard precedence, the job stepping beside
+      stepCaptainRepair, the incapacitated drift, the HUD repair action,
+      the help line, the close-on-transition hooks (REQ-0030.3, .5, .7,
+      .8, .9, .11)
+- [ ] src/game/PlayerInfo.ts + src/game/SaveLoad.ts — the repair-component
+      count and its save round-trip (REQ-0030.10)
+- [ ] src/style.css — the panel and its buttons (REQ-0030.5)
+- [ ] docs — DESIGN.md §10 rows, the LIMITS.md entries (the B and V key
+      gaps, the orders bullet, the mining-hold bullet), the PARITY.md rows
+      (all REQs)
+- [ ] tests — the files below
+
+## Tests
+
+- src/game/Weapons.test.ts — REQ-0030.1 (the default parse; the pins that
+  recorded the old default-0 gap update with it).
+- src/game/AsteroidOps.test.ts — REQ-0030.2, .4, .6, .7, .8, .9, .11 (the
+  fragment bands, the radius gate, the composition lines, the job
+  completion/cancel and the crew assignment, the scavenge pick and chance,
+  the repair cap, the interruption rules).
+- src/game/KeyBindings.test.ts — REQ-0030.3 (the board row, the 'b'
+  default, the reset) with the SPEC-0012 amendment.
+- src/game/SaveLoad.test.ts — REQ-0030.10 (the round-trip; the blob
+  without the field reads 0).
+- e2e/key-bindings.spec.ts — REQ-0030.3 (the fast-tier leg above; the
+  tier-law comment rides the test per SPEC-0028).
+- The panel's DOM drawing needs the owner's eyes (the FlightScreen.test.ts
+  philosophy): the verify-web-work pass covers it before review.
+
+## Deviations
+
+- DESIGN.md §10 rows (proposed here, status flips at review):
+  1. The asteroid panel — board a rock for its composition, craft repair
+     components on a crew timer, scavenge regular asteroids by hand. The
+     reference has no row for any of it: its asteroids are scenery or
+     shootable minables, full stop. The owner asked for the mechanic and
+     pre-confirmed the deviation in the request ("add a spec that confirms
+     this and go", 2026-12-10).
+  2. The break-up fragments — the reference deletes the depleted minable
+     with its explosion and flotsam (Minable.cpp:251-283); the owner
+     asked to see rocks break into smaller rocks. The fragments are
+     visual only: no collision, no drops, the reference chain untouched.
+  3. The board key's asteroid extension — the reference's 'b' is
+     ship-only ("Board selected ship", keys.txt:11); the port's board
+     command also boards a locked rock inside the board radius. The ship
+     path is unchanged.
+- The crew reading is minimal and scoped: crew = the hull's required crew
+  (minimum 1 — the captain), spare = the difference, no hired-crew model.
+  Issue #32's crew vision (roles, food, rumors, the Ebon Hawk layer)
+  stays research and unscheduled; the owner's 2026-12-10 message describes
+  exactly this mechanic ("Only spare crew can make such things … if its
+  just the captain (you) it will mean the ship is temporarily
+  incapacitated") and is the explicit go-ahead #32 demands, scoped to it.
+  The parley's existing crew note (SPEC-0020 — "no crew model to receive
+  them") stands.
+- No material consumption: a component costs its 60 seconds and the crew
+  assignment, nothing else — the owner listed those costs and no rock
+  quantity; the rock is the workplace. Flagged for the owner: if rocks
+  should deplete into crafting, the minable's hull is the material pool
+  ready to read.
+- Tuning numbers, the owner's to adjust at review: the craft job is the
+  owner's stated 1 minute; the mine job (10 s), the scavenge chance
+  (25%), the harvest (1 unit — "small chance, small harvest" are the
+  owner's words, the numbers ours), the repair (+25% of max hull), the
+  board radius (rock radius + 40, mirroring BOARD_APPROACH_RADIUS) and
+  the fragments (3, scale 0.3-0.5, 2.5-4 s) are the port's picks. The
+  family table: the eleven metal minerals (Aluminum, Copper, Gold, Iron,
+  Lead, Neodymium, Platinum, Silver, Titanium, Tungsten, Uranium) read
+  metal; Silicon and Yottrite read rock.
+- Future, recorded not built: the owner's note that manual interaction
+  (3D, cockpit movement, EVA — the X3/X4 manner) could later replace the
+  panel's buttons.

@@ -25,10 +25,12 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
   the command's name and its currently bound key(s).
 - REQ-0012.2 THE SYSTEM SHALL list exactly the commands the port models —
   Show main menu, Forward thrust, Turn left, Turn right, Reverse, Stop your
-  ship, Fire primary weapon, Land on planet / station, Talk to selected
-  ship, Initiate hyperspace jump, Select next ship, View star map, Zoom in,
-  Zoom out, Abort flight — and SHALL NOT list commands the port does not
-  model (board, scan, the fleet orders, …).
+  ship, Fire primary weapon, Board selected ship, Land on planet /
+  station, Talk to selected ship, Initiate hyperspace jump, Select next
+  ship, View star map, Zoom in, Zoom out, Abort flight — and SHALL NOT
+  list commands the port does not model (scan, the fleet orders, …).
+  (Amended 2026-12-10: board is modeled — issue #70, the owner's "I want
+  the board key to work for ships"; SPEC-0030 REQ-0030.3, Decision 12.)
 - REQ-0012.3 WHEN the player clicks a row THE SYSTEM SHALL enter a capture
   state; WHEN a key is pressed while capturing THE SYSTEM SHALL bind that
   key to the command — replacing every key the command held — persist the
@@ -127,6 +129,16 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
     belongs to #25). The row is listed, unbound; the confirmation guard
     covers every rebind of it, binding included. If #25 later binds the menu
     key, the same guard covers that row.
+12. The board command is modeled (amended 2026-12-10, issue #70 — the
+    owner's "I want the board key to work for ships", following the #68
+    review's reading): "Board selected ship" joins the table with the
+    reference's default 'b' (keys.txt:11, 98) and its Controls-page row,
+    and its dispatch rides the binding table like every command
+    (REQ-0012.10). The ship path is unchanged — the board order the Board
+    button carries (SPEC-0018) with the CanBoard gate (AI.cpp:95-105). The
+    key's asteroid extension (board a locked rock inside the board radius)
+    is SPEC-0030 REQ-0030.3/.4's, a deviation recorded there — the
+    reference's 'b' is ship-only.
 
 ## Scenarios
 
@@ -205,6 +217,9 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
       (REQ-0012.3, .4, .6, .7, .9)
 - [x] e2e — rebind → honoured → persisted → reset (REQ-0012.1, .3, .5, .7,
       .8, .10)
+- [ ] KeyBindings.ts — the board command: the table row and the 'b'
+      default (REQ-0012.2 amendment, Decision 12; issue #70 / SPEC-0030
+      REQ-0030.3)
 
 ## Tests
 
