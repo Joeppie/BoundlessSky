@@ -34,6 +34,18 @@ as the version check. On a rejected push, fetch, rebase onto the new main, re-ru
 the gates (typecheck, tests, conformance), and push again. Never defer work on
 the theory that someone else holds the repo.
 
+A PR is never merged on a stale base. Immediately before the merge, the
+session owning the branch — or a build task dispatched for it — fetches,
+rebases onto the latest main, re-runs the gates (typecheck, tests,
+conformance) on the new base, and pushes with `--force-with-lease`; then
+the PR merges. The rebase is where base drift and conflicts get resolved,
+never the merge button: in principle the merge is conflict-less, and the
+tree the gates passed on is the tree that lands. A PR that conflicts at
+merge time, or whose gates last ran against an older main, is a procedure
+failure — record it, don't smooth it over. Standing rule in
+`docs/RECONCILIATION.md` § "Rebase before merge", generalising the
+conflict-rebase rule below from conflict-only to always.
+
 An open PR that goes CONFLICTING against main is rebased onto main by the
 session owning the branch, or a build task dispatched for it — the issue timer
 flags it but never touches branches. Resolution is mechanical, per the standing
@@ -54,6 +66,17 @@ escalates.
   anything is found, stop and handle it instead of committing.
 - **Run the TypeScript unit tests before committing.** `npx vitest run` must
   pass (together with `npm run typecheck`). Do not commit red tests.
+- **Spec numbers are unique — allocate against main and open branches, and
+  let the suite check.** One file per number (`NNNN-slug.md`); a number is
+  never reused; the next free number is the highest across main's specs and
+  every open PR's/branch's specs — a gap left by a renumber is held by an
+  in-flight branch, not free. `src/specs-numbering.test.ts` fails the suite
+  when two specs in the tree claim one number, or a branch adds a number
+  main already holds under another name; the pre-commit test rule and the
+  conformance R2 merge gate then stand between a duplicate and main. Main
+  is canon: on collision the in-flight branch renumbers before merging
+  (three duplicates in two days were caught only by reviewers —
+  docs/feedback-log.md, 2026-12-10).
 - **The endless-sky/ submodule is read-only.** Never edit it in place —
   content, data, images and sounds are served from it via the dev-server
   `/content/*` middleware and are never copied into this repo.
