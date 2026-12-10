@@ -86,11 +86,16 @@ describe('the command table (REQ-0012.2)', () => {
   });
 });
 
-describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => {
-  // The table mirrors src/ui/FlightScreen.ts handleKey/handleKeyUp and
-  // src/ui/MapScreen.ts handleKey exactly — the remap wraps what the port
-  // binds today (SPEC-0012 decision 6); #25 owns the keys.txt parity.
-  it('the flight keys match the hardcoded set', () => {
+describe('the defaults pin the reference\'s keys.txt set (REQ-0012.10, SPEC-0029)', () => {
+  // The table is the reference's keys.txt letters for the commands the port
+  // models (issue #25 / SPEC-0029): hail T (keys.txt:12), select next ship
+  // N (keys.txt:15), the shared letters (land L, jump J, map M, fire Tab,
+  // stop Shift+S) and the arrows — with the port's WASD aliases kept
+  // alongside the movement keys as the recorded deviation (DESIGN.md §10,
+  // issue #25 fork 1). H is unbound now that hail moved to T (the
+  // reference's H is a fleet order the port does not model — a recorded
+  // gap, docs/LIMITS.md); R stays inert (SPEC-0006).
+  it('the flight keys match the keys.txt parity set', () => {
     expect(DEFAULT_BINDINGS.menu).toEqual([]);
     expect(DEFAULT_BINDINGS.forward).toEqual([
       { key: 'w', shift: false }, { key: 'ArrowUp', shift: false },
@@ -110,8 +115,10 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(DEFAULT_BINDINGS.primary).toEqual([{ key: 'Tab' }]);
     expect(DEFAULT_BINDINGS.land).toEqual([{ key: 'l' }]);
     expect(DEFAULT_BINDINGS.jump).toEqual([{ key: 'j' }]);
-    expect(DEFAULT_BINDINGS.target).toEqual([{ key: 't' }]);
-    expect(DEFAULT_BINDINGS.hail).toEqual([{ key: 'h' }]);
+    // keys.txt:15 — "Select next ship" 110; keys.txt:12 — "Talk to
+    // selected ship" 116 (issue #25 fork 2: target T → N, hail H → T).
+    expect(DEFAULT_BINDINGS.target).toEqual([{ key: 'n' }]);
+    expect(DEFAULT_BINDINGS.hail).toEqual([{ key: 't' }]);
     expect(DEFAULT_BINDINGS.map).toEqual([{ key: 'm' }]);
     expect(DEFAULT_BINDINGS.zoomIn).toEqual([{ key: 'x' }, { key: '+' }, { key: '=' }]);
     expect(DEFAULT_BINDINGS.zoomOut).toEqual([{ key: 'z' }, { key: '-' }]);
@@ -121,9 +128,10 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(DEFAULT_BINDINGS.approach).toEqual([{ key: ' ' }]);
   });
 
-  it('the defaults match the old hardcoded checks key for key', () => {
-    // FlightScreen.handleKey's literals — the same events match the same
-    // commands as before the remap existed.
+  it('the defaults match the dispatch key for key', () => {
+    // The same events match the same commands the screens dispatch on —
+    // the reference's letters (SPEC-0029) with the port's aliases and
+    // port-only commands around them.
     expect(bindingMatches('map', ev('m'))).toBe(true);
     expect(bindingMatches('primary', ev('Tab'))).toBe(true);
     expect(bindingMatches('abort', ev('Escape'))).toBe(true);
@@ -132,8 +140,8 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(bindingMatches('stop', ev('ArrowDown', true))).toBe(true);
     expect(bindingMatches('jump', ev('j'))).toBe(true);
     expect(bindingMatches('land', ev('l'))).toBe(true);
-    expect(bindingMatches('target', ev('t'))).toBe(true);
-    expect(bindingMatches('hail', ev('h'))).toBe(true);
+    expect(bindingMatches('target', ev('n'))).toBe(true);
+    expect(bindingMatches('hail', ev('t'))).toBe(true);
     expect(bindingMatches('zoomIn', ev('+'))).toBe(true);
     expect(bindingMatches('zoomIn', ev('='))).toBe(true);
     expect(bindingMatches('zoomIn', ev('x'))).toBe(true);
@@ -145,7 +153,12 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(bindingMatches('reverse', ev('s'))).toBe(true);
     expect(bindingMatches('left', ev('a'))).toBe(true);
     expect(bindingMatches('right', ev('d'))).toBe(true);
-    // The old negative cases stay negative.
+    // The old keys the parity moved stay negative (issue #25 fork 2):
+    // hail no longer answers H (freed — a recorded gap), target no longer
+    // answers T (T is hail now).
+    expect(bindingMatches('hail', ev('h'))).toBe(false);
+    expect(bindingMatches('target', ev('t'))).toBe(false);
+    // The other negative cases stay negative.
     expect(bindingMatches('stop', ev('s'))).toBe(false);
     expect(bindingMatches('forward', ev('w', true))).toBe(false);
     expect(bindingMatches('zoomIn', ev('q'))).toBe(false);

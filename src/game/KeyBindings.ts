@@ -12,10 +12,11 @@
 //   - a command holds a set of key bindings — one captured key after a
 //     rebind (the reference's one-keycode-per-command model), the port's
 //     default aliases (W + ArrowUp) until then;
-//   - the defaults are the port's hardcoded bindings (src/ui/FlightScreen.ts
-//     handleKey/handleKeyUp, src/ui/MapScreen.ts handleKey) — issue #25 owns
-//     the keys.txt parity landing, and the reset control restores this table,
-//     so parity rides with it (SPEC-0012 decision 6);
+//   - the defaults are the reference's keys.txt letters for the commands the
+//     port models (issue #25 / SPEC-0029 — hail T, target N), with the
+//     port's WASD aliases kept alongside the arrows as a recorded deviation
+//     (DESIGN.md §10); the reset control restores this table (SPEC-0012
+//     decision 6);
 //   - storage is localStorage under 'boundless-sky:keys' — the web analogue
 //     of the config keys.txt (PreferencesPanel.cpp:1382).
 //
@@ -92,10 +93,20 @@ export interface KeyBinding {
   shift?: boolean;
 }
 
-// The defaults — the port's hardcoded bindings before the remap existed
-// (src/ui/FlightScreen.ts handleKey, src/ui/MapScreen.ts handleKey). The
-// menu command has no default key: the port opens the main menu by the
-// Menu-button click only (SPEC-0012 decision 11).
+// The defaults — the reference's keys.txt letters for the commands the port
+// models (issue #25 / SPEC-0029): hail on T (keys.txt:12 "Talk to selected
+// ship" 116), select next ship on N (keys.txt:15 "Select next ship" 110),
+// the letters the port already shared (land L, jump J, map M, fire Tab,
+// reverse S, stop Shift+S/Shift+Down) and the movement arrows with the
+// port's WASD aliases kept alongside them (the recorded deviation,
+// DESIGN.md §10 — the reference binds the arrows alone, keys.txt:2-4/:6).
+// The menu command has no default key: the port opens the main menu by the
+// Menu-button click only (SPEC-0012 decision 11), and Esc in flight stays
+// the abort command — the paused ships menu, SPEC-0015 (issue #25 fork 3).
+// H is unbound now that hail moved to T: the reference's H is "Fleet: Hold
+// position" (keys.txt:32), a command the port does not model (no escorts) —
+// a recorded gap (docs/LIMITS.md, issue #25 fork 4), as is R (nearest
+// hostile, inert since SPEC-0006).
 export const DEFAULT_BINDINGS: Record<CommandId, KeyBinding[]> = {
   menu: [],
   forward: [{ key: 'w', shift: false }, { key: 'ArrowUp', shift: false }],
@@ -105,9 +116,13 @@ export const DEFAULT_BINDINGS: Record<CommandId, KeyBinding[]> = {
   stop: [{ key: 's', shift: true }, { key: 'ArrowDown', shift: true }],
   primary: [{ key: 'Tab' }],
   land: [{ key: 'l' }],
-  hail: [{ key: 'h' }],
+  // keys.txt:12 — "Talk to selected ship" 116 (T). The port's old H moved
+  // here (issue #25 fork 2); H itself is a recorded gap (above).
+  hail: [{ key: 't' }],
   jump: [{ key: 'j' }],
-  target: [{ key: 't' }],
+  // keys.txt:15 — "Select next ship" 110 (N). The port's old T moved here
+  // (issue #25 fork 2): the command targets the nearest/cycling ship.
+  target: [{ key: 'n' }],
   map: [{ key: 'm' }],
   zoomIn: [{ key: 'x' }, { key: '+' }, { key: '=' }],
   zoomOut: [{ key: 'z' }, { key: '-' }],

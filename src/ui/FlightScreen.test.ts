@@ -10,6 +10,7 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import {
   flightHelpGroups,
+  statusKey,
   MINIMAP_DISPLAY_MODE,
   PLANET_LABEL_GOVERNMENT_FONT,
   PLANET_LABEL_LINE_ANGLES,
@@ -502,6 +503,33 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     clearKeyBinding('jump');
     const space = flightHelpGroups().find(([name]) => name === 'space');
     expect(space?.[1]).toContain('(unbound) jumps');
+  });
+});
+
+describe('the status messages\' key citations (issue #25 / SPEC-0029 REQ-0029.4)', () => {
+  // The target/hail status lines cite the live bindings, not hardcoded
+  // letters (the SPEC-0012 REQ-0012.9 rule extended): hail moved H → T and
+  // target T → N (keys.txt:12/:15), and a rebind moves the citation with
+  // them. The same storage idiom as the help-group tests above.
+  beforeEach(() => {
+    loadKeyBindings(new MapStorage());
+  });
+
+  it('the defaults cite the reference\'s letters', () => {
+    expect(statusKey('hail')).toBe('T');
+    expect(statusKey('target')).toBe('N');
+  });
+
+  it('a rebind moves the citation', () => {
+    setKeyBinding('hail', { key: 'g' });
+    expect(statusKey('hail')).toBe('G');
+    setKeyBinding('target', { key: 'b' });
+    expect(statusKey('target')).toBe('B');
+  });
+
+  it('an unbound command reads "(unbound)"', () => {
+    clearKeyBinding('target');
+    expect(statusKey('target')).toBe('(unbound)');
   });
 });
 

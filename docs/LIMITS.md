@@ -49,8 +49,16 @@ orbital positions, animated asteroids.
   into a direction it did not aim for. **No drag while coasting** — the ship
   keeps its momentum forever, exactly like the reference.
 - **The command model is the reference's** (Engine.cpp key handling +
-  AI.cpp's autopilot): W/Up thrust, S/Down reverse, A/D turn; **Shift+S** is
-  the STOP command (the reference's shift+BACK) — the reference's Stop order
+  AI.cpp's autopilot): the defaults are the reference's keys.txt letters
+  for the modeled commands (issue #25 / SPEC-0029) — W/Up thrust, S/Down
+  reverse, A/D turn, with WASD kept alongside the arrows as the port's
+  aliases (the recorded deviation, DESIGN.md §10: the reference binds the
+  arrows alone, keys.txt:2-4/:6, and strict parity would leave W/S/D/A
+  dead — the port models none of the reference's W/S/D/A commands);
+  **Shift+S** is
+  the STOP command (the reference's shift+BACK, Engine.cpp:2229-2246 —
+  the port's Shift+Down matches it; Shift+S is a recorded extra) — the
+  reference's Stop order
   runs until the ship is stopped (turn around + thrust, or reverse if that is
   faster), with the Full-Stop fudge. **The Stop order always completes**
   (issue #43 / SPEC-0022): the reference's close window (TurnToward,
@@ -86,6 +94,38 @@ orbital positions, animated asteroids.
   target stays. Not modeled: AUTOSTEER (auto-turn toward the target) and the
   map-panel travel-destination flow (the reference sets travel destinations
   from the star map; here the orbit-view click sets the target directly).
+- **The keys.txt binding gaps** (issue #25 fork 4 / SPEC-0029 — bind each
+  command when its command is modeled; until then the key stays unbound or
+  inert) — the reference's keys.txt binds commands this build does not
+  model, and their keys carry nothing here: R — Select nearest hostile ship
+  (keys.txt:16; inert since SPEC-0006, the command is not modeled); H, F,
+  Y, G, U, Z — the fleet orders (keys.txt:29-34; no escorts — H is freed
+  by the hail move to T, Z rides the port's zoom-out); E — Auto steer
+  (keys.txt:5; the AUTOSTEER gap above); Q / W — fire / select secondary
+  weapon (keys.txt:8-9; no secondary weapons — W is the forward-thrust
+  alias); S — Scan selected ship (keys.txt:13; the SCAN_CARGO NPC event
+  exists (src/game/NPC.ts) but no scan key — S is the reverse-thrust
+  alias); B — Board selected ship (keys.txt:11; the board order rides the
+  Board button — the ship-orders bullet); V — Select nearest asteroid
+  (keys.txt:17; asteroids are scenery and a selection marker here — no
+  player-side mining surface); D — Deploy / recall fighters (keys.txt:18;
+  no player fighters — fighters are traffic-only, #23 — D is the
+  turn-right alias); A — Fire afterburner (keys.txt:19; afterburner is not
+  modeled — A is the turn-left alias); C — Toggle cloaking device
+  (keys.txt:20; no cloaking — the bullet above); I — View player info
+  (keys.txt:22; the info surface exists — the planet-side panel and the
+  in-flight ships menu on Esc — but carries no separate flight key); / —
+  View message log (keys.txt:23; no message log); F11 — Toggle fullscreen
+  (the FullscreenButton chrome carries it on touch; no key); Caps Lock /
+  P / F3 — fast-forward, pause, performance info (the flight view runs at
+  a fixed 60 Hz with no time scaling); F1 — Show help (the help toggle
+  button carries it; no key); Mouse turning (hold) (keys.txt:35; the
+  pointer-hold gesture turns the ship — the owner's pointer scheme above —
+  but the reference's held-mouse command carries no key). The port's own
+  bindings keep their keys with no reference counterpart: zoom X / + / =
+  and Z / − (flight and map), the extra Shift+S stop (the reference's STOP
+  is shift+BACK only, Engine.cpp:2229-2246 — Shift+Down matches it), and
+  approach on Space (SPEC-0027 — keys.txt binds nothing to Space).
 - **Ship orders (the AI command buttons, issue #26 / SPEC-0018)** — with a
   ship targeted, the HUD's orders cluster offers **Destroy**,
   **Incapacitate** and **Board**: the ship's AI flies the order without
@@ -108,8 +148,11 @@ orbital positions, animated asteroids.
   outcome after initiation, Ship.cpp:2465-2507 — the order ends at
   initiation and reports the boarding, and issue #31's parley opens over
   it, the entry below). The orders are buttons-only: the reference's B
-  ("Board selected ship", keys.txt) rides with the key-bindings parity
-  issue.
+  ("Board selected ship", keys.txt:11) stays unbound — board is modeled as
+  a button order, not a bindable command (SPEC-0012 REQ-0012.2 lists it
+  among the unmodeled), so it rides the Board button until the port
+  models board as a command (issue #25 fork 4; SPEC-0029 records the
+  reading for the owner at review).
 - **Boarding parley (issue #31 / SPEC-0020)** — boarding a disabled enemy
   opens a parley surface (paused over the flight view): the player demands
   tribute with the promise to leave the target alone, and the target either
