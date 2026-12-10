@@ -804,6 +804,13 @@ export class Game {
     return this.flightView?.debugCredits() ?? null;
   }
 
+  // The self-repair debug hook (e2e self-repair.spec.ts, issue #33 /
+  // SPEC-0023): latch the player's disabled state the way the damage path
+  // produces it (FlightScreen's debug surface — no game-facing feature).
+  debugDisablePlayer(): boolean {
+    return this.flightView?.debugDisablePlayer() ?? false;
+  }
+
   // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
   // scripts/perf harness read these — the quest line is testable beyond the
   // UI without adding game-facing features) ---

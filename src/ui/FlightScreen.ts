@@ -158,6 +158,7 @@ import {
   assembleTrafficShip,
   trafficGivenName,
   crossesDisabledBoundary,
+  minimumHullFor,
   isCarriableHull,
   TRAFFIC_EXIT_RADIUS,
   type TrafficShip,
@@ -166,6 +167,7 @@ import {
   type TrafficVisual,
   type TrafficStepContext,
 } from '../game/Traffic';
+import { stepCaptainRepair } from '../game/CaptainRepair';
 import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
 import type { Mission } from '../game/Mission';
 import type { GameAction } from '../game/GameAction';
@@ -1170,10 +1172,19 @@ export class FlightScreen {
   private weaponSystem: WeaponSystem | null = null;
   private weaponInfoFailed = false;
   // The player's shields/hull — the reference's levels.shields/hull
-  // (Entity.cpp). No enemy fire exists yet (traffic return fire is out of
-  // scope — recorded gap), so nothing currently lands on it; the damage and
-  // destruction pipeline is the shared one and is unit-tested.
+  // (Entity.cpp). Traffic return fire lands on it (src/game/TrafficCombat.ts
+  // — the shared damage pipeline, unit-tested in Weapons.test.ts); the
+  // disabled latch and the captain's self-repair ride it (issue #33 /
+  // SPEC-0023).
   private playerCombat: Combatant | null = null;
+  // The player's disabled state (issue #33 / SPEC-0023): checkDisabledTransition
+  // latches it when the hull crosses the minimum-hull threshold; the captain's
+  // self-repair clears it at the repair target. While it holds, the ship
+  // drifts, commands nothing and fires nothing (REQ-0023.2/.3).
+  private playerDisabled = false;
+  // The player ship's minimum-hull threshold (minimumHullFor — Ship.cpp:
+  // 4660-4677), computed when the combatant is built.
+  private playerMinimumHull = 0;
   private gameOver = false;
   // Traffic ships' combat adapters, built lazily from the hull catalog
   // (shields/hull come from the ship model's attributes).
@@ -3109,9 +3120,20 @@ export class FlightScreen {
   // the whole of it) — the ship visibly stopping is the feedback, and the
   // disabled hail pools answer a hail (the hail site below).
   private checkDisabledTransition(targetId: string, actorIsPlayer: boolean): void {
+    // The player's own combatant (issue #33 / SPEC-0023): the disabled latch
+    // the captain's self-repair runs on, on the same boundary traffic runs
+    // (crossesDisabledBoundary). No combat rating rides it — the reference's
+    // rating arm is !IsYours (PlayerInfo.cpp:2891-2901), and the player's own
+    // ship never is.
+    const pc = this.playerCombat;
+    if (pc && targetId === pc.id) {
+      if (crossesDisabledBoundary(
+        { disabled: this.playerDisabled, minimumHull: this.playerMinimumHull },
+        pc.hull,
+      )) this.playerDisabled = true;
+      return;
+    }
     const entry = this.trafficCombatById.get(targetId);
-    // The player's own combatant is not here — the player's disabled state
-    // belongs to the game-over flow (docs/LIMITS.md), out of this package.
     if (!entry) return;
     const ship = entry.ship;
     if (ship.dead || !crossesDisabledBoundary(ship, entry.combat.hull)) return;
@@ -3139,6 +3161,36 @@ export class FlightScreen {
     // The success transition (NPC.cpp:508-516) would show the NPC's dialog
     // or conversation — no intro npc block carries one; the mission-level
     // on-complete conversation covers the reward.
+  }
+
+  // One step of a disabled player ship's movement — Ship::DoMovement's
+  // disabled arm (Ship.cpp:5546-5548: "Ships that can't move due to being
+  // disabled or a lack of energy should drift to a stop": velocity × (1 −
+  // dragForce)) plus the position integration. No turning, no thrust: the
+  // ship keeps its facing and bleeds speed under drag — the same drift
+  // traffic's disabled ships run (Traffic.ts's stepDisabledDrift).
+  private stepDisabledDrift(): void {
+    const physics = this.physics;
+    if (!physics) return;
+    const decay = 1 - physics.dragForce;
+    this.state.vx *= decay;
+    this.state.vy *= decay;
+    this.state.speed = speedOf(this.state);
+    this.state.x += this.state.vx;
+    this.state.y += this.state.vy;
+  }
+
+  // One step of the captain's self-repair (issue #33 / SPEC-0023): while
+  // disabled the hull rises at the fixed slow rate toward the repair-to-
+  // undisable target (src/game/CaptainRepair.ts); at the target the disabled
+  // state clears and control returns on the next step.
+  private stepCaptainRepair(): void {
+    if (!this.playerDisabled || this.gameOver) return;
+    const pc = this.playerCombat;
+    if (!pc) return;
+    const result = stepCaptainRepair(pc.hull, pc.maxHull, this.playerMinimumHull);
+    pc.hull = result.hull;
+    if (result.cleared) this.playerDisabled = false;
   }
 
   // T — target the nearest ship in the system.
@@ -3465,6 +3517,10 @@ export class FlightScreen {
   // generators add the regeneration rate, not the maximum — power.txt).
   private initPlayerCombat(): void {
     if (!this.shipInfo || this.playerCombat) return;
+    // The disabled threshold the player's combatant latches on (issue #33 /
+    // SPEC-0023) — the same computation traffic ships run at spawn
+    // (Traffic.ts's assembleTrafficShip).
+    this.playerMinimumHull = minimumHullFor(this.shipInfo.ship, this.shipInfo.outfits);
     this.playerCombat = {
       id: 'player',
       x: this.state.x,
@@ -3608,12 +3664,16 @@ export class FlightScreen {
     const pc = this.playerCombat;
     if (pc) {
       // The nemesis filter's player arm (AI.cpp:1634-1637): the player's
-      // owned ships. The player is never disabled or fleeing in this build
-      // (no player disable model — checkDisabledTransition routes traffic).
+      // owned ships. The player's disabled flag rides the view (issue #33 /
+      // SPEC-0023) — the disables/plunders fire gate (AI.cpp:4249-4251) and
+      // FindTarget's disabled reads (AI.cpp:1661-1665, :1682-1694) apply to
+      // the player as they do to any ship. The player never flees: fleeing
+      // is the AI's decision (ShouldFlee), and the player's is manual.
       observe(pc, PLAYER_GOVERNMENT, {
         player: true,
         armed: (this.weaponSystem?.mounts.length ?? 0) > 0,
         health: healthOf(pc),
+        disabled: this.playerDisabled,
       });
     }
     for (const ship of this.traffic) {
@@ -3894,6 +3954,22 @@ export class FlightScreen {
     return givenName;
   }
 
+  // Latch the player's disabled state the way the damage path produces it
+  // (issue #33 / SPEC-0023's e2e surface): the hull seeds below the
+  // minimum-hull threshold and checkDisabledTransition runs the same latch a
+  // hit's disable transition rides — the state a pirate volley leaves behind,
+  // deterministically (the live-fire path is racy: one big hit can carry the
+  // hull from above the threshold straight below zero). The debugSpawnOrderTarget
+  // seeding's pattern — the quest-line debug hooks' kind, no game-facing feature.
+  debugDisablePlayer(): boolean {
+    if (this.destroyed) return false;
+    const pc = this.playerCombat;
+    if (!pc) return false;
+    pc.hull = Math.max(0, this.playerMinimumHull - 1);
+    this.checkDisabledTransition(pc.id, false);
+    return this.playerDisabled;
+  }
+
   // Target the ship by the given name debugSpawnOrderTarget returned (the
   // e2e's deterministic target pick — the nearest-ship paths depend on the
   // sky's contents).
@@ -3988,6 +4064,12 @@ export class FlightScreen {
     projectiles: number;
     playerHull: number;
     playerShields: number;
+    // The disabled state the captain's self-repair rides (issue #33 /
+    // SPEC-0023's e2e surface): the latch, the ship's minimum-hull threshold
+    // and the live speed (the no-thrust and control-returns reads).
+    playerDisabled: boolean;
+    playerMinimumHull: number;
+    playerSpeed: number;
     gameOver: boolean;
     // The takeoff grace state (defect 1): true while the ship must still
     // clear the departure planet's radius before landing there. The e2e
@@ -4008,6 +4090,9 @@ export class FlightScreen {
       projectiles,
       playerHull: this.playerCombat?.hull ?? 0,
       playerShields: this.playerCombat?.shields ?? 0,
+      playerDisabled: this.playerDisabled,
+      playerMinimumHull: this.playerMinimumHull,
+      playerSpeed: this.state.speed,
       gameOver: this.gameOver,
       takeoffGrace: this.launchedFromPlanet && !this.clearedSpawnRadius,
       steps: this.perfSteps,
@@ -4041,8 +4126,11 @@ export class FlightScreen {
     pc.vy = this.state.vy;
     // Shield regeneration — 60 × the aggregated "shield generation" per second
     // (Ship.cpp:5004-5067), immediate (the reference's "shield delay" is 0 by
-    // default and is not parsed here — labeled in Weapons.ts).
-    regenerateShields(pc, (this.shipInfo?.shieldsPerSecond ?? 0) / 60);
+    // default and is not parsed here — labeled in Weapons.ts). A disabled ship
+    // regenerates nothing: the reference's DoGeneration gate (!isDisabled,
+    // Ship.cpp:4983) closes the whole recharge block (issue #33 / SPEC-0023).
+    if (!this.playerDisabled)
+      regenerateShields(pc, (this.shipInfo?.shieldsPerSecond ?? 0) / 60);
 
     // The traffic combatants, synced from the traffic state.
     const targets: Combatant[] = [];
@@ -4094,9 +4182,10 @@ export class FlightScreen {
       // The fire command: Tab held (keys.txt:7), blocked while the star map
       // or a fired action's panel takes the keyboard — or an attack order
       // (issue #26 / SPEC-0018) whose aim gate is open (REQ-0018.2/.3): the
-      // orders fire the ship's weapons automatically.
+      // orders fire the ship's weapons automatically. A disabled ship fires
+      // nothing (CannotAct, Ship.cpp:2973-2981 — issue #33 / SPEC-0023).
       firing: (this.firingHeld || this.orderAutoFireReady())
-        && !this.mapOpen && !this.timerOverlay,
+        && !this.mapOpen && !this.timerOverlay && !this.playerDisabled,
       // The turret aim target: the current target ship (T / the click / the
       // targeting row) — the reference's AimTurrets target (AI.cpp:3830-
       // 3864). While a ship order runs, the order's target leads: the ship
@@ -4150,9 +4239,11 @@ export class FlightScreen {
     this.stepTrafficCombat();
 
     // The player's destruction check — hull below 0 (Entity.cpp:237-240).
-    // Nothing damages the player yet (traffic return fire is out of scope —
-    // recorded gap), so this is a safety net that fires the moment any damage
-    // source is wired; the pipeline itself is unit-tested (Weapons.test.ts).
+    // Traffic return fire lands on the player (stepTrafficCombat above —
+    // src/game/TrafficCombat.ts), so this check is live, not a safety net;
+    // the pipeline itself is unit-tested (Weapons.test.ts). The disabled
+    // latch — hull below the minimum-hull threshold — rides the hit events'
+    // checkDisabledTransition (issue #33 / SPEC-0023).
     if (pc.hull < 0 && !this.gameOver) this.onPlayerDestroyed();
   }
 
@@ -5326,8 +5417,19 @@ export class FlightScreen {
       return;
     }
     const input = this.commandInput();
-    stepFlight(this.state, input, this.physics!);
+    if (this.playerDisabled && !this.gameOver) {
+      // A disabled ship does nothing but drift to a stop (issue #33 /
+      // SPEC-0023 — Ship.cpp:5546-5548, the drift traffic's disabled ships
+      // run): no thrust, no turning, velocity bled under drag.
+      this.stepDisabledDrift();
+    } else {
+      stepFlight(this.state, input, this.physics!);
+    }
     this.stepThrusterFlames(input);
+    // The captain's self-repair (issue #33 / SPEC-0023): while disabled, the
+    // hull rises slowly toward the repair-to-undisable target; at the target
+    // the disabled state clears and control returns.
+    this.stepCaptainRepair();
     this.trackTakeoffGrace();
     if (this.scene) stepScene(this.scene);
     // The traffic flies on the same physics every step (the reference advances
@@ -5784,8 +5886,16 @@ export class FlightScreen {
       // REQ-0018.8: the ship order's cancel rides the autopilot's rule — the
       // same raw-input read; the target stays selected.
       this.cancelShipOrder();
-      return keyboard;
+      // A disabled ship cannot act (CannotAct, Ship.cpp:2973-2981 — issue
+      // #33 / SPEC-0023): the manual command is suppressed; the cancels
+      // above still ride (the target stays selected).
+      return this.playerDisabled ? { ...NO_INPUT } : keyboard;
     }
+    // A disabled ship commands nothing — no order, no autopilot: it drifts
+    // (REQ-0023.2/.3, Ship.cpp:2973-2981; the jump/landing initiation gate
+    // Ship.cpp:5486-5491 rides the suppressed autopilot). The autopilot/order
+    // states stand; the manual input above still cancels them.
+    if (this.playerDisabled) return { ...NO_INPUT };
     // The active ship order's movement (REQ-0018.2/.3/.5) — orders and
     // autopilots are mutually exclusive (REQ-0018.10), so the order branch
     // runs before the autopilot's.
@@ -6795,6 +6905,11 @@ export class FlightScreen {
       // The game-over gap: the reference's post-destruction flow is not
       // modeled — the ship is left drifting with the destroyed message.
       text = 'destroyed';
+    } else if (this.playerDisabled) {
+      // The captain's self-repair (issue #33 / SPEC-0023) — the existing
+      // status line carries the readout: no new surface, and no game message
+      // posts on disable (the reference posts none).
+      text = 'disabled — the captain is repairing the hull';
     } else if (this.hyperspace) {
       // The interlude (issue #30 / SPEC-0026) reads as its own state — the
       // countdown overlay carries the running part.
