@@ -438,3 +438,44 @@ Lane C stands and is unchanged: the owner reads the spec diff (now carrying
 the reach amendment), answers the three open questions plus the amendment,
 and decides the merge; the spec status flips proposed → accepted at that
 review, not here.
+
+---
+
+## Owner decisions (round 2) — 2026-12-10, via the decision form
+
+The owner answered the open questions; all four are resolved. The two
+implementation ones landed in commit c15e602:
+
+1. **Reach** — keep the raw weapon range. The amendment stands (the owner's
+   "1.5x range may be ok" resolved to "keep raw weapon range" on the form):
+   the hold/close target stays the owner's "fire range," so shots connect.
+2. **Hold constants** — keep (150-unit floor, 90-step margin; "seem ok").
+3. **Minable orbit** — model it. The owner: "we kind of want to maintain a
+   decent orbit. I think the AI kind of does already in ES." Implemented:
+   SystemScene's stepScene now carries each minable's per-step displacement
+   as its velocity, exactly as the reference computes it (Minable.cpp:299-302,
+   `velocity = newPosition - position`), so the lock view's lead tracks an
+   orbiting minable instead of chasing its current spot. Minable motion is
+   unchanged (position stays ellipse-driven; vx/vy are derived for readers),
+   and the flotsam caller passes zero velocity regardless, so the change is
+   scoped to the lock view. Unit test added; mutation on the changed lines
+   100%.
+4. **Readout distance** — throttle. The owner: "throttle then, but I am
+   unsure of its necessity and correctness." Implemented: the readout
+   refreshes at ~150ms (READOUT_THROTTLE_MS) but at once when the target
+   changes, so re-targeting is never stale and the distance and range state
+   stay consistent (both ride the same write). Display only — the assist and
+   the ring fly on the live state. On the owner's doubt: the necessity is
+   mild (the flicker is only while moving, and the speed readout beside it
+   already flickers the same way), and the correctness is unaffected (it is a
+   display throttle; no gameplay path reads it).
+
+**Gates after the round.** typecheck clean; vitest 1500/1500; conformance
+fast fails=0; e2e 38/38 on a clean low-load run (--workers=6 — an earlier
+run showed unrelated timeouts because a concurrent mutation run oversubscribed
+the 32-core box, load average 39, not a regression; the known mobile #50
+flake passes under low load); mutation: TargetLock 81.03%, KeyBindings
+84.15%, SystemScene changed lines 100%.
+
+Lane C stands: the owner reads the spec diff and decides the merge; the spec
+status flips proposed → accepted at that review.
