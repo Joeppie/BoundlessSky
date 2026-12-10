@@ -522,7 +522,7 @@ test('the warp interlude breaks the jump: countdown, Linger, ships menu, then th
   await expect(menu.locator('.playerinfo-cargo')).toHaveCount(0);
   const held = await countdown.textContent();
   await page.waitForTimeout(600);
-  expect(await countdown.textContent(), 'the countdown runs while the menu is open').toBe(held);
+  expect(await countdown.textContent(), 'the countdown holds while the menu is open').toBe(held);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden({ timeout: 10_000 });
 
