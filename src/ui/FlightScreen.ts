@@ -174,11 +174,15 @@ import {
   boardApproachSteer,
   boardDecision,
   ASTEROID_BOARD_RADIUS,
+  BOARD_LOCKOUT_SECONDS,
   boardClosingSpeed,
   canBoardAsteroid,
   depletedRockDeparts,
   inSystemMinerals,
+  initMineState,
   jobShouldCancel,
+  mineRoll,
+  mineSuccessChance,
   pickMineableMineral,
   pickScavengeMineral,
   rollScavenge,
@@ -194,6 +198,7 @@ import {
   type AsteroidJobKind,
   type CrewAssignment,
   type DebrisFragment,
+  type MineState,
 } from '../game/AsteroidOps';
 import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
 import type { Mission } from '../game/Mission';
@@ -1148,6 +1153,11 @@ export class FlightScreen {
   // its element hides, it drops out of the collision list and the miners'
   // targets, and its payload has dropped as flotsam.
   private minableStates = new Map<AsteroidInstance, MinableInstance>();
+  // The per-rock mining-economy state (REQ-0030.8, the owner's 2026-12-10
+  // redesign): the chunks mined and the value left in a rock while you are
+  // in-system. The rock carries it across re-boarding; a planet landing or
+  // hyperspace (both advance time) clears it.
+  private rockMineStates = new Map<AsteroidInstance, MineState>();
   // The harvesting definitions the scene carried (FlightScene): the minable
   // hull/payload state and the harvest outfits' mass/sprite/"minable" flag.
   private minableDefs: Map<string, MinableInfo> = new Map();
@@ -1167,6 +1177,10 @@ export class FlightScreen {
     instance: AsteroidInstance;
     job: AsteroidJob | null;
     assignment: CrewAssignment | null;
+    // The boarding lockout countdown (REQ-0030.8): steps left before any
+    // action is possible after landing on the rock (five seconds, the
+    // owner). Zero once it has run; the action buttons read it.
+    lockoutSteps: number;
   } | null = null;
   // The tether's bookkeeping (REQ-0030.12/.13): the rock's position at the
   // last step (the ship advances by the difference) and the deferral flag —
@@ -1786,6 +1800,9 @@ export class FlightScreen {
         this.minableDefs = scene.minableDefs;
         this.harvestOutfits = scene.harvestOutfits;
         this.initMinableStates();
+        // A new scene means new rocks (REQ-0030.8): any mined state from the
+        // old system is spent — the rocks here are fresh.
+        this.rockMineStates.clear();
         this.spawnShip();
         this.initPlayerCombat();
         // The weapon specs load alongside the scene (the outfit catalog's
@@ -3744,7 +3761,19 @@ export class FlightScreen {
     actions.appendChild(mkButton('Close', () => this.closeAsteroidPanel()));
     panel.appendChild(actions);
     this.element.appendChild(panel);
-    this.asteroidPanel = { index, instance, job: null, assignment: null };
+    this.asteroidPanel = {
+      index,
+      instance,
+      job: null,
+      assignment: null,
+      // The lockout (REQ-0030.8): five seconds of landing systems settling
+      // before any action — the owner's "before we can even do anything at
+      // all". It counts down in stepAsteroidPanel.
+      lockoutSteps: BOARD_LOCKOUT_SECONDS * STEPS_PER_SECOND,
+    };
+    // The rock's mining-economy state is readied at the landing (the climb
+    // and the value left persist while you are in-system).
+    this.rockMineState(instance);
     this.panelRockPrev = { x: instance.x, y: instance.y };
     this.panelDepletedPending = false;
     this.asteroidPanelEl = panel;
@@ -3795,6 +3824,30 @@ export class FlightScreen {
     this.refreshAsteroidPanel();
   }
 
+  // The rock's mining-economy state, readied lazily at first touch (the
+  // landing readies it too): the climb counts and the value left, carried
+  // while the rock stays in-system.
+  private rockMineState(instance: AsteroidInstance): MineState {
+    let state = this.rockMineStates.get(instance);
+    if (!state) {
+      state = initMineState();
+      this.rockMineStates.set(instance, state);
+    }
+    return state;
+  }
+
+  // The mined overflow past the hold's fit (REQ-0030.8, the owner's
+  // 2026-12-10 rule: "anything mined beyond cargo capacity gets thrown into
+  // space as jettison"): the excess spawns as drifting flotsam boxes at the
+  // rock — recoverable, the same boxes a destroyed minable drops.
+  private jettisonOverflow(mineral: string, count: number, rock: AsteroidInstance): void {
+    if (count <= 0) return;
+    this.flotsamItems.push(...spawnFlotsam(
+      [{ outfit: mineral, count }],
+      rock.x, rock.y, 0, 0, Math.random,
+    ));
+  }
+
   // Start the panel's job (REQ-0030.7/.8): the crew assignment decides
   // whether the ship stays flyable; the job takes the ship's attention —
   // an autopilot or an order in flight ends (the one-command-slot rule,
@@ -3802,15 +3855,23 @@ export class FlightScreen {
   private startPanelJob(kind: AsteroidJobKind): void {
     const panel = this.asteroidPanel;
     if (!panel || panel.job) return;
+    // The boarding lockout (REQ-0030.8): nothing happens until the five
+    // seconds of landing systems have run.
+    if (panel.lockoutSteps > 0) return;
     if (this.landing || this.hyperspace || this.gameOver) return;
     // A minable's hull scales the mine job's time to the rock's hardness
     // (REQ-0030.8, the owner's 2026-12-10 amendment); a regular asteroid
-    // and the repair job carry no hull (the fixed base).
+    // and the repair job carry no hull (the fixed base). The climb reads
+    // the chunks already mined from the rock — each makes the next job
+    // dearer (×1.2 and +1 s, after the crew scaling).
     const hull = panel.instance.minable
       ? this.minableDefs.get(panel.instance.name)?.hull
       : undefined;
+    const chunksMined = panel.instance.minable
+      ? this.rockMineState(panel.instance).chunksMined
+      : 0;
     const { job, assignment } = startAsteroidJob(
-      kind, panel.index, this.shipInfo?.requiredCrew ?? 1, hull,
+      kind, panel.index, this.shipInfo?.requiredCrew ?? 1, hull, chunksMined,
     );
     panel.job = job;
     panel.assignment = assignment;
@@ -3834,42 +3895,80 @@ export class FlightScreen {
       this.setStatusMessage(`Repair component fabricated — ${this.player.repairParts} carried.`);
       this.audio.play('soft');
     } else {
-      // The mine job (REQ-0030.8): a minable yields its own composition
-      // (the rock's hardness already scaled the job's time); a regular
-      // asteroid scavenges its family's in-system minerals. Both roll the
-      // scavenge chance. Mining never depletes the rock — the sustainable
-      // way to work a minable; shooting it is what depletes it.
-      const def = panel.instance.minable
-        ? this.minableDefs.get(panel.instance.name)
-        : undefined;
-      if (!rollScavenge(Math.random)) {
-        this.setStatusMessage('The rock yielded nothing workable.');
-      } else {
-        const mineral = def !== undefined
-          ? pickMineableMineral(def, Math.random)
-          : pickScavengeMineral(
-              asteroidFamily(panel.instance.name),
-              this.systemMineralNames(),
-              Math.random,
-            );
+      // The mine job (REQ-0030.8, the owner's 2026-12-10 redesign): a
+      // minable is worked by the mining economy — one chance roll per job
+      // (the harder the rock, the rarer the success), a chunk of its
+      // composition per success, the climb escalating the next job, and the
+      // rock's value capped while you are in-system. A regular asteroid
+      // keeps the flat scavenge roll. Anything mined past the hold's fit is
+      // jettisoned into space as drifting flotsam — never left in the rock.
+      if (panel.instance.minable) {
+        const def = this.minableDefs.get(panel.instance.name);
+        const state = this.rockMineState(panel.instance);
+        const mineral = pickMineableMineral(def, Math.random);
         if (mineral === null) {
-          this.setStatusMessage(def !== undefined
-            ? 'This rock carries no minable minerals — the job yielded nothing.'
-            : 'This system carries no minable minerals — the rock yielded nothing.');
+          this.setStatusMessage('This rock carries no minable minerals — the job yielded nothing.');
         } else {
-          const added = this.player.addHarvestedOutfit(mineral, SCAVENGE_AMOUNT);
-          if (added > 0) {
-            this.player.recordHarvest(mineral);
-            this.setStatusMessage(`Mined ${added} ${mineral} from the rock.`);
-            this.audio.play('soft');
+          const value = this.harvestOutfits.get(mineral)?.cost ?? 0;
+          const chance = mineSuccessChance(
+            def !== undefined ? def.hull : undefined,
+          );
+          const result = mineRoll(state, value, chance, Math.random);
+          this.rockMineStates.set(panel.instance, result.state);
+          if (result.success) {
+            this.deliverMineYield(mineral, result.units, panel.instance);
+          } else if (result.depleted) {
+            this.setStatusMessage('The rock is worked out — its value is spent.');
           } else {
-            this.setStatusMessage(`The hold has no space — the ${mineral} stays in the rock.`);
+            this.setStatusMessage('The drill found nothing — the rock holds more; try again.');
+          }
+        }
+      } else {
+        const family = asteroidFamily(panel.instance.name);
+        if (!rollScavenge(Math.random)) {
+          this.setStatusMessage('The rock yielded nothing workable.');
+        } else {
+          const mineral = pickScavengeMineral(
+            family,
+            this.systemMineralNames(),
+            Math.random,
+          );
+          if (mineral === null) {
+            this.setStatusMessage('This system carries no minable minerals — the rock yielded nothing.');
+          } else {
+            this.deliverMineYield(mineral, SCAVENGE_AMOUNT, panel.instance);
           }
         }
       }
     }
     this.refreshAsteroidPanel();
     this.refreshRepairButton();
+  }
+
+  // Deliver a mined yield: the hold takes what fits, the rest is thrown into
+  // space as jettison (REQ-0030.8, the owner's 2026-12-10 rule) — drifting
+  // flotsam boxes at the rock, recoverable like any other drop.
+  private deliverMineYield(
+    mineral: string,
+    units: number,
+    rock: AsteroidInstance,
+  ): void {
+    const added = this.player.addHarvestedOutfit(mineral, units);
+    const overflow = units - added;
+    if (added > 0) this.player.recordHarvest(mineral);
+    this.jettisonOverflow(mineral, overflow, rock);
+    if (added > 0 && overflow > 0) {
+      this.setStatusMessage(
+        `Mined ${added} ${mineral} — the hold is full; ${overflow} jettisoned into space.`,
+      );
+    } else if (added > 0) {
+      this.setStatusMessage(`Mined ${added} ${mineral} from the rock.`);
+    } else {
+      this.setStatusMessage(
+        `The hold has no space — ${units} ${mineral} jettisoned into space.`,
+      );
+    }
+    this.audio.play('soft');
   }
 
   // The panel's engine step (REQ-0030.11): the interruption rules read
@@ -3892,6 +3991,12 @@ export class FlightScreen {
       this.closeAsteroidPanel(hadJob && rockGone ? 'The boarded rock is gone.' : undefined);
       return;
     }
+    // The boarding lockout (REQ-0030.8): the five seconds of landing systems
+    // settling count down here; the actions read the counter.
+    if (panel.lockoutSteps > 0) {
+      panel.lockoutSteps -= 1;
+      if (panel.lockoutSteps === 0) this.refreshAsteroidPanel();
+    }
     if (!panel.job) return;
     if (stepAsteroidJob(panel.job)) this.finishPanelJob();
     else this.refreshAsteroidPanel();
@@ -3903,12 +4008,18 @@ export class FlightScreen {
     const panel = this.asteroidPanel;
     if (!panel) return;
     const job = panel.job;
+    // The boarding lockout (REQ-0030.8): the actions stay disabled until
+    // the five seconds of landing systems have run.
+    const locked = panel.lockoutSteps > 0;
     if (this.asteroidPanelCrew) {
-      this.asteroidPanelCrew.style.display = job ? '' : 'none';
+      this.asteroidPanelCrew.style.display = job || locked ? '' : 'none';
       if (job) {
         this.asteroidPanelCrew.textContent = job.assignedCrew === 'captain'
           ? 'The captain is working the rock — the ship is adrift until the job ends.'
           : 'A spare crew member is working the rock — the ship stays under your control.';
+      } else if (locked) {
+        this.asteroidPanelCrew.textContent =
+          `Landing clamps settling — actions in ${Math.ceil(panel.lockoutSteps / STEPS_PER_SECOND)}s.`;
       }
     }
     if (this.asteroidPanelJob) {
@@ -3924,8 +4035,8 @@ export class FlightScreen {
         this.asteroidPanelJobFill.style.width = `${fraction.toFixed(1)}%`;
       }
     }
-    if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job);
-    if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job);
+    if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job) || locked;
+    if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job) || locked;
     if (this.asteroidPanelCancel) this.asteroidPanelCancel.style.display = job ? '' : 'none';
   }
 
@@ -6340,6 +6451,8 @@ export class FlightScreen {
     // The handover ends any active ship order (REQ-0018.8's target-lost arm
     // would end it on arrival; the jump ends it now).
     this.order = null;
+    // Hyperspace advances time (REQ-0030.8): the rocks' mined state resets.
+    this.rockMineStates.clear();
     // The warp-state report (issue #30 / SPEC-0026 REQ-0026.7): the app's save
     // gate reads it — a save attempted in warp is refused with a clear message.
     this.onWarpStateChange?.(true);
@@ -6455,6 +6568,9 @@ export class FlightScreen {
     this.autopilot = null;
     // The handover ends any active ship order (as beginJump does).
     this.order = null;
+    // Landing advances time (REQ-0030.8): the rocks' mined state resets —
+    // they are fresh rock again on departure.
+    this.rockMineStates.clear();
   }
 
   private stepLanding(): void {

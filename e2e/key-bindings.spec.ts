@@ -394,4 +394,12 @@ test('the board command flies the ship to a locked rock and opens its panel (SPE
   // The approach closes and holds inside the board band; the panel opens
   // on arrival (REQ-0030.4) — poll the DOM, no fixed wait.
   await expect(page.locator('.flight-asteroid-panel')).toBeVisible({ timeout: 60_000 });
+  // The boarding lockout (REQ-0030.16): the countdown posts and the
+  // actions stay disabled while the landing systems settle — the panel's
+  // DOM state, which only the browser shows.
+  await expect(page.locator('.flight-asteroid-crew')).toContainText('Landing clamps settling');
+  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeDisabled();
+  // The five seconds run out and the actions enable (the poll is the wait).
+  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeEnabled({ timeout: 15_000 });
+  await expect(page.locator('.flight-asteroid-crew')).toBeHidden();
 });

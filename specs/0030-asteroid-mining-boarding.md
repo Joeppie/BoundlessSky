@@ -164,16 +164,21 @@ note; it is never deleted.
   but it should be scaled depending on how hard the asteroid itself is ...
   silicon is quick, but e.g. uranium takes proportionally just as long as
   the amount of damage taken to break these asteroids would in EndlessSky").
-  Mining a minable is the sustainable way to work it: it never depletes the
-  rock (shooting it does). WHEN the job completes THE SYSTEM SHALL roll the
-  scavenge chance (25%): on success it SHALL add one unit to the fleet hold
-  through the harvested-outfit path — a minable yields one of its own
-  composition's minerals, a regular asteroid prefers the in-system minerals
-  its family resembles, else any in-system mineral at random — write the
-  harvested record and post what came up (the hold's free-space clamp
-  applying as it does on a flotsam pickup, the message saying so when no
-  unit fits); on failure it SHALL post that the rock yielded nothing
-  workable.
+  Mining a minable is the sustainable way to work it — blasting a rock up
+  is the wasteful path (the owner, 2026-12-10: "simply destroying them is
+  wasteful"). WHEN the job completes on a minable THE SYSTEM SHALL run the
+  mining economy (REQ-0030.15): one chance roll scaled to the rock's
+  hardness, a chunk of the rock's composition on success, the climb making
+  the next job dearer. WHEN the job completes on a regular asteroid THE
+  SYSTEM SHALL roll the scavenge chance (25%): on success it SHALL add one
+  unit, preferring the in-system minerals its family resembles, else any
+  in-system mineral at random. Either way the yield lands through the
+  harvested-outfit path, writes the harvested record and posts what came
+  up; anything mined beyond the hold's fit SHALL be jettisoned into space
+  as drifting flotsam at the rock — recoverable like any other drop, never
+  left in the rock (the owner, 2026-12-10: "anything mined beyond cargo
+  capacity gets thrown into space as jettison"); on a failed roll it SHALL
+  post that the rock yielded nothing workable.
 
 - REQ-0030.9 WHEN the ship carries at least one repair component and its
   hull is below maximum THE SYSTEM SHALL offer a repair action on the
@@ -229,6 +234,37 @@ note; it is never deleted.
   what this requirement closes: the row hid for asteroid locks, so the
   button surface the spec and the docs promised never rendered for a
   rock, and touch had no Board button at all.
+
+- REQ-0030.15 Mining a minable is a per-rock economy (the owner's
+  2026-12-10 redesign): the total yield value any one rock gives is capped
+  at 2× yottrite — 400,000 credits, "the value of mining 2 yottrite" — so a
+  common rock yields a large amount (silicon, 400/unit: 1000 units) but
+  never more value than the rarest. Each mining job is one chance roll:
+  the harder the rock (the higher its hull), the lower the success —
+  MINE_ODDS_BASE × √(reference hull / hull), clamped to a band, silicon
+  succeeding three times in four and yottrite about once in nine ("for
+  yottrite, which is 'harder' to mine, you have to roll more often"); a
+  failed roll yields nothing and the crew re-rolls. A success yields a
+  chunk of the rock's composition (MINE_CHUNK_SIZE units, capped by the
+  value left), and each chunk mined makes the next job dearer — ×1.2 and
+  +1 s per chunk, applied after the crew scaling so a big crew cannot
+  divide the climb away ("more and more expensive to keep mining an
+  asteroid ... asteroids naturally deplete"). When the rock's value is
+  spent it reads worked out: no further yield. The 3-crew target holds:
+  ~50 silicon "relatively easily" in a few quick jobs.
+
+- REQ-0030.16 Each rock carries its mined state — the chunks mined (the
+  climb) and the value left — while the ship is in-system: re-boarding the
+  same rock reads the state on (the owner, 2026-12-10: leaving and coming
+  back does not pause the game, "and thus is risky"). A planet landing or
+  hyperspace travel — both advance time — resets every rock's state; so
+  does a new system's scene arriving. WHEN the ship lands on an asteroid
+  THE SYSTEM SHALL lock the panel's actions — craft and mine — for five
+  seconds (BOARD_LOCKOUT_SECONDS, the owner: "a 5-second lockout after
+  landing on an asteroid before we can even do anything at all"): the
+  buttons disabled and the countdown posted, the landing systems settling.
+  The close and cancel stay reachable — trapping the ship aboard for five
+  seconds is not the reading, flagged for the owner.
 
 ## Scenarios
 
@@ -322,20 +358,48 @@ executes it. Human review time goes to this section, not the code.
   THEN an iron-family mineral is chosen while the system carries one, and
   the silicon pick only when no metal mineral is in-system; WHEN the
   chance roll fails, or the system carries no minables, the outcome is
-  the nothing-workable message; the unit lands through the hold's
-  free-space clamp (PlayerInfo's addHarvestedOutfit path) and the
-  harvested record is written on success.
+  the nothing-workable message; the unit lands through the harvested-outfit
+  path and the harvested record is written on success — anything beyond the
+  hold's fit is jettisoned into space as flotsam, never left in the rock.
 
 - Scenario: mining a minable — the sustainable way, timed by hardness
-  (REQ-0030.8; test src/game/AsteroidOps.test.ts)
+  (REQ-0030.8, REQ-0030.15; test src/game/AsteroidOps.test.ts)
   GIVEN a minable whose hull harvesting.txt states (silicon 360, uranium
   2880)
   WHEN its mine job's duration is read
   THEN the base is the hull over the mine rate (silicon quick at 6 s,
   uranium proportionally longer at 48 s), crew dropping it toward the floor
-  as ever; WHEN it completes on a successful roll THE SYSTEM SHALL yield one
-  of the rock's own composition minerals (not the family pool); and mining
-  never depletes the rock — blasting it is what depletes it.
+  as ever; WHEN it completes on a successful roll it yields a chunk of the
+  rock's own composition minerals (not the family pool); and the rock is
+  worked by value, not blasted — blasting it is what destroys it.
+
+- Scenario: the mining economy — chance, chunk, climb, cap
+  (REQ-0030.15; test src/game/AsteroidOps.test.ts)
+  GIVEN the value cap of 400,000 credits (2× yottrite)
+  WHEN a rock's deposit is read THEN a silicon rock allows 1000 units, a
+  uranium rock 80, a yottrite rock 2 — the common rock giving more units
+  but never more value; GIVEN rocks of increasing hull
+  WHEN the success chance is read
+  THEN it falls with hardness (silicon 3/4, uranium about 1/4, yottrite
+  about 1/9, clamped to a band); GIVEN chunks already mined
+  WHEN the next job's time is read THEN it has climbed ×1.2 and +1 s per
+  chunk after the crew scaling; GIVEN a seeded roll
+  WHEN it fails THEN nothing is yielded and the state stands (re-roll);
+  WHEN it succeeds THEN a chunk lands (capped by the value left), the climb
+  counts up, and the rock reads worked out once the value is spent. The
+  3-crew target holds: ~50 silicon in a few jobs under a minute.
+
+- Scenario: the rock remembers, time resets, landing locks out
+  (REQ-0030.16; test src/game/AsteroidOps.test.ts for the state and the
+  lockout constant, e2e/key-bindings.spec.ts's boarding leg for the
+  lockout's DOM state; the view's resets ride the verify-web-work pass)
+  GIVEN a rock mined while in-system
+  WHEN the ship re-boards it THEN the climb and the value left read on;
+  WHEN the ship lands on a planet or jumps THEN every rock's state resets
+  (time advanced); GIVEN the ship has just landed on a rock
+  WHEN the panel opens THEN the craft and mine actions stay disabled for
+  five seconds with the countdown posted, while close and cancel stay
+  reachable.
 
 - Scenario: a component repairs the hull (REQ-0030.9; test
   src/game/AsteroidOps.test.ts, src/game/SaveLoad.test.ts)
@@ -445,22 +509,31 @@ executes it. Human review time goes to this section, not the code.
       and it yields the rock's own composition (pickMineableMineral), never
       depleting it (the sustainable way to work a minable); the hull-scaled
       timing and composition pins
+- [x] FlightScreen + AsteroidOps — the mining-economy redesign (the
+      owner's 2026-12-10 greenlight): the per-rock value cap (400,000 —
+      2× yottrite), the hardness-scaled chance roll, the chunk per success,
+      the ×1.2 + 1 s climb after crew scaling, the per-rock mined state
+      (carried across re-boarding, reset by landing/hyperspace/new scene),
+      the 5-second boarding lockout, and the jettison of mined overflow
+      into drifting flotsam (REQ-0030.8, .15, .16); the economy pins
 
 ## Tests
 
 - src/game/Weapons.test.ts — REQ-0030.1 (the default parse; the pins that
   recorded the old default-0 gap update with it).
 - src/game/AsteroidOps.test.ts — REQ-0030.2, .4, .6, .7, .8, .9, .11, .12,
-  .13 (the fragment bands, the radius gate, the composition lines, the job
-  completion/cancel and the crew assignment, the scavenge pick and chance,
-  the repair cap, the interruption rules, the tether delta across a wrap
-  jump, the departs decision).
+  .13, .15, .16 (the fragment bands, the radius gate, the composition
+  lines, the job completion/cancel and the crew assignment, the scavenge
+  pick and chance, the repair cap, the interruption rules, the tether delta
+  across a wrap jump, the departs decision, the mining economy — cap,
+  chance, chunk, climb, depletion — and the lockout constant).
 - src/game/KeyBindings.test.ts — REQ-0030.3 (the board row, the 'b'
   default, the reset) with the SPEC-0012 amendment.
 - src/game/SaveLoad.test.ts — REQ-0030.10 (the round-trip; the blob
   without the field reads 0).
 - e2e/key-bindings.spec.ts — REQ-0030.3 (the fast-tier leg above; the
-  tier-law comment rides the test per SPEC-0028).
+  tier-law comment rides the test per SPEC-0028) and REQ-0030.16's
+  lockout DOM state (the boarding leg's countdown-and-disable assertions).
 - The panel's DOM drawing needs the owner's eyes (the FlightScreen.test.ts
   philosophy): the verify-web-work pass covers it before review.
 

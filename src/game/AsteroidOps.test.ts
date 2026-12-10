@@ -11,7 +11,16 @@ import {
   BOARD_MAX_CLOSING,
   BOARD_MIN_CLOSING,
   DEBRIS_COUNT,
+  BOARD_LOCKOUT_SECONDS,
+  MINE_CHUNK_SIZE,
+  MINE_CLIMB_FACTOR,
+  MINE_CLIMB_STEP_SECONDS,
   MINE_HULL_RATE,
+  MINE_ODDS_BASE,
+  MINE_ODDS_MAX,
+  MINE_ODDS_MIN,
+  MINE_ODDS_REFERENCE_HULL,
+  MINE_VALUE_CAP,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_MIN_SECONDS,
   REPAIR_PART_HULL_FRACTION,
@@ -32,6 +41,11 @@ import {
   jobSeconds,
   jobTotalSteps,
   mineralFamily,
+  initMineState,
+  mineDepositUnits,
+  mineJobSeconds,
+  mineRoll,
+  mineSuccessChance,
   pickMineableMineral,
   pickScavengeMineral,
   rollScavenge,
@@ -46,7 +60,7 @@ import {
 import { createFlightState, makeShipPhysics, stepFlight, NO_INPUT } from './FlightSim';
 import type { PhysicsInputs } from './FlightSim';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
-import type { AsteroidFamily, AsteroidJobKind, BoardDecision, DebrisFragment } from './AsteroidOps';
+import type { AsteroidFamily, AsteroidJobKind, BoardDecision, DebrisFragment, MineState } from './AsteroidOps';
 
 // The Shuttle's real values from FlightSim.test.ts — the physics the
 // boarding approach's convergence pins run on (maxVelocity 13.375 u/step =
@@ -156,6 +170,19 @@ describe('the job timing (REQ-0030.7, .8)', () => {
     done = stepAsteroidJob(job);
     expect(done).toBe(true);
     expect(job.elapsedSteps).toBe(job.totalSteps);
+  });
+
+  it('the job duration reads the kind, the hull and the climb', () => {
+    // The repair job: the owner's full minute at one crew member.
+    const repair = startAsteroidJob('repair', 0, 1);
+    expect(repair.job.totalSteps).toBe(60 * STEPS_PER_SECOND);
+    // A minable's mine job: the hardness base, climbed by the chunks mined.
+    const mine = startAsteroidJob('scavenge', 0, 3, 360, 2);
+    expect(mine.job.totalSteps)
+      .toBe(mineJobSeconds(360, 3, 2) * STEPS_PER_SECOND);
+    // The climb is observable through the job: two chunks dearer than none.
+    const fresh = startAsteroidJob('scavenge', 0, 3, 360, 0);
+    expect(mine.job.totalSteps).toBeGreaterThan(fresh.job.totalSteps);
   });
 });
 
@@ -585,6 +612,133 @@ describe('the scavenge pick (REQ-0030.8)', () => {
     // The roll succeeds below the chance and fails at it.
     expect(rollScavenge(seqRand([0.24]))).toBe(true);
     expect(rollScavenge(seqRand([0.25]))).toBe(false);
+  });
+});
+
+describe('the mining economy (REQ-0030.8, the owner 2026-12-10 redesign)', () => {
+  it('the value cap is 2× yottrite, and the deposit is value-capped', () => {
+    expect(MINE_VALUE_CAP).toBe(400_000);
+    // A mineral worth V credits allows floor(cap / V) units.
+    expect(mineDepositUnits(400)).toBe(1000);     // silicon — a large amount
+    expect(mineDepositUnits(5000)).toBe(80);      // uranium
+    expect(mineDepositUnits(200_000)).toBe(2);    // yottrite — "mine 2 yottrite"
+    expect(mineDepositUnits(0)).toBe(0);          // a worthless mineral: no deposit
+  });
+
+  it('the success chance falls with hardness — yottrite rolls more often', () => {
+    // The reference hull is silicon's (360): the base odds at it.
+    expect(MINE_ODDS_REFERENCE_HULL).toBe(360);
+    expect(mineSuccessChance(360)).toBeCloseTo(MINE_ODDS_BASE, 6);
+    // The harder the rock, the rarer the success (√ scaling).
+    expect(mineSuccessChance(2880)).toBeCloseTo(MINE_ODDS_BASE * Math.sqrt(360 / 2880), 6);
+    expect(mineSuccessChance(18_000)).toBeLessThan(mineSuccessChance(2880));
+    expect(mineSuccessChance(2880)).toBeLessThan(mineSuccessChance(360));
+    // A regular asteroid (no hull) reads the base odds.
+    expect(mineSuccessChance(undefined)).toBe(MINE_ODDS_BASE);
+    // The guard's other edge: hull 0 also reads the base odds, not
+    // √(360/0) = ∞ clamped to the band's top.
+    expect(mineSuccessChance(0)).toBe(MINE_ODDS_BASE);
+    // The band clamps — an absurdly soft or hard rock stays in the band.
+    expect(mineSuccessChance(1e9)).toBeGreaterThanOrEqual(MINE_ODDS_MIN);
+    expect(mineSuccessChance(1)).toBeLessThanOrEqual(MINE_ODDS_MAX);
+  });
+
+  it('the climb escalates each job ×1.2 + 1 s per chunk mined, after crew scaling', () => {
+    const base = jobSeconds('scavenge', 3, 360);
+    // The first chunk (n=0) is the crew-scaled hardness base, un-climbed.
+    expect(mineJobSeconds(360, 3, 0)).toBeCloseTo(base, 6);
+    // Each chunk mined: ×1.2 and +1 s — a big crew cannot divide it away.
+    expect(mineJobSeconds(360, 3, 1)).toBeCloseTo(base * MINE_CLIMB_FACTOR + MINE_CLIMB_STEP_SECONDS, 6);
+    expect(mineJobSeconds(360, 3, 5))
+      .toBeCloseTo(base * Math.pow(MINE_CLIMB_FACTOR, 5) + 5 * MINE_CLIMB_STEP_SECONDS, 6);
+    // Monotone — the more mined, the dearer the next job.
+    expect(mineJobSeconds(360, 3, 2)).toBeGreaterThan(mineJobSeconds(360, 3, 1));
+    // The floor holds on the first job even at a huge crew (the logical minimum).
+    expect(mineJobSeconds(360, 300, 0)).toBeGreaterThanOrEqual(SCAVENGE_MIN_SECONDS);
+  });
+
+  it('a success yields a chunk and climbs; a failure yields nothing', () => {
+    const state = initMineState(); // 400,000 credits of deposit
+    expect(state.chunksMined).toBe(0);
+    expect(state.valueRemaining).toBe(MINE_VALUE_CAP);
+    // Success (the draw under the chance), silicon at 400/unit: a chunk.
+    const win = mineRoll(state, 400, 0.75, seqRand([0.5]));
+    expect(win.success).toBe(true);
+    expect(win.units).toBe(MINE_CHUNK_SIZE);
+    expect(win.state.chunksMined).toBe(1);
+    expect(win.state.unitsMined).toBe(MINE_CHUNK_SIZE);
+    expect(win.state.valueRemaining).toBe(MINE_VALUE_CAP - MINE_CHUNK_SIZE * 400);
+    expect(win.depleted).toBe(false);
+    // The original state is not mutated — the view keys the rock's state.
+    expect(state.chunksMined).toBe(0);
+    // Failure (the draw at/over the chance): nothing yielded, nothing climbed.
+    const loss = mineRoll(state, 400, 0.75, seqRand([0.9]));
+    expect(loss.success).toBe(false);
+    expect(loss.units).toBe(0);
+    expect(loss.state).toBe(state);
+    expect(loss.depleted).toBe(false);
+  });
+
+  it('the chunk caps at the deposit left, and the rock depletes', () => {
+    // Yottrite at 200,000/unit: the 400k cap allows exactly 2 units — the
+    // chunk (12) caps at 2 and depletes the rock in one success.
+    const state = initMineState();
+    const win = mineRoll(state, 200_000, 0.11, seqRand([0.05]));
+    expect(win.success).toBe(true);
+    expect(win.units).toBe(2);
+    expect(win.depleted).toBe(true);
+    // A depleted rock yields nothing more, however lucky the roll.
+    const again = mineRoll(win.state, 200_000, 0.99, seqRand([0.0]));
+    expect(again.success).toBe(false);
+    expect(again.depleted).toBe(true);
+  });
+
+  it('a mineral worth more than the value left reads worked out', () => {
+    // 150 credits left, a 400/unit mineral: no whole unit is affordable.
+    const state: MineState = { chunksMined: 0, unitsMined: 0, valueRemaining: 150 };
+    const roll = mineRoll(state, 400, 0.99, seqRand([0.0]));
+    expect(roll.success).toBe(false);
+    expect(roll.depleted).toBe(true);
+  });
+
+  it('the roll boundaries — the draw at the chance, the spent rock, the worthless mineral', () => {
+    const state = initMineState();
+    // The draw lands exactly on the chance: it fails (>= is the failure).
+    const edge = mineRoll(state, 400, 0.75, seqRand([0.75]));
+    expect(edge.success).toBe(false);
+    expect(edge.depleted).toBe(false);
+    // A worked-out rock reads worked out however the roll lands.
+    const spent: MineState = { chunksMined: 3, unitsMined: 36, valueRemaining: 0 };
+    const spentLoss = mineRoll(spent, 400, 0.75, seqRand([0.9]));
+    expect(spentLoss.success).toBe(false);
+    expect(spentLoss.depleted).toBe(true);
+    const spentWin = mineRoll(spent, 400, 0.75, seqRand([0.1]));
+    expect(spentWin.success).toBe(false);
+    expect(spentWin.depleted).toBe(true);
+    // A mineral worth nothing yields nothing — the rock reads worked out.
+    const worthless = mineRoll(state, 0, 0.99, seqRand([0.0]));
+    expect(worthless.success).toBe(false);
+    expect(worthless.units).toBe(0);
+    expect(worthless.depleted).toBe(true);
+  });
+
+  it('the 50-silicon target: a 3-crew vessel reaches ~50 in a few easy jobs', () => {
+    // The owner's target: ~50 silicon "relatively easily" on 3 crew. A chunk
+    // of 12 → ~4 successes; the climb keeps those jobs quick (the base is small).
+    let state: MineState = initMineState();
+    let totalSeconds = 0;
+    for (let chunk = 0; chunk < 4 && state.unitsMined < 50; chunk += 1) {
+      totalSeconds += mineJobSeconds(360, 3, state.chunksMined);
+      state = mineRoll(state, 400, mineSuccessChance(360), seqRand([0.5])).state;
+    }
+    expect(state.unitsMined).toBeGreaterThanOrEqual(48); // ~50 silicon
+    expect(totalSeconds).toBeLessThan(60);                // "relatively easily"
+  });
+
+  it('the boarding lockout is five seconds', () => {
+    // The owner's rule: "a 5-second lockout after landing on an asteroid
+    // before we can even do anything at all" (REQ-0030.16).
+    expect(BOARD_LOCKOUT_SECONDS).toBe(5);
   });
 });
 

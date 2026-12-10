@@ -190,10 +190,21 @@ orbital positions, animated asteroids.
   full base, more crew drop it asymptotically toward a 2 s floor): craft
   60 s; a regular asteroid's mine 30 s, a minable's mine scaled to its hull
   (the damage to break it) over a rate, so soft rocks are quick and hard
-  ones slow. A mine rolls a 25% chance for one unit through the
-  harvested-outfit path — a minable yields its own composition, a regular
-  asteroid a family-similar in-system mineral — and never depletes the
-  rock (shooting it does), Cancel and Close. The crew reading is minimal —
+  ones slow. A mine on a minable is the owner's per-rock economy (SPEC-0030
+  REQ-0030.15): one chance roll per job scaled to hardness (silicon ~3/4,
+  uranium ~1/4, yottrite ~1/9), a chunk of the rock's composition per
+  success, each chunk climbing the next job's time ×1.2 + 1 s (after the
+  crew scaling, so a big crew cannot divide it away), and the rock's total
+  yield value capped at 400,000 credits (2× yottrite) — the rock reads
+  worked out once the value is spent; a planet landing or hyperspace
+  (time advancing) resets every rock's state, re-boarding the same rock
+  does not (REQ-0030.16). A mine on a regular asteroid rolls the 25%
+  scavenge chance for one unit, a family-similar in-system mineral.
+  Anything mined beyond the hold's fit is jettisoned into space as
+  drifting flotsam at the rock (recoverable, like any drop). Landing on
+  a rock locks the panel's actions for 5 seconds (the landing systems
+  settling); Cancel and Close stay reachable throughout. The crew reading
+  is minimal —
   the hull's required crew, minimum one (the captain); a captain-only job
   incapacitates the ship (the disabled drift path, no controls) until the
   job ends, a spare-crew job leaves it flyable. Jobs are anchored to the
@@ -205,8 +216,8 @@ orbital positions, animated asteroids.
   4096 wrap jump, the ship warping with the rock — while thrust stays
   free; an unmanned job carries the ship with the rock instead of stopping
   it. Components are saved (an
-  optional save field) and spent from the flight HUD at +25% of max hull
-  each. A depleted minable sheds cosmetic rock fragments beside the
+  optional save field) and spent from the flight HUD at +10% of max hull
+  each (one kit per attempt, the owner's "+10% for each further repair"). A depleted minable sheds cosmetic rock fragments beside the
   reference's explosion and flotsam (DESIGN.md §10). Reductions: no
   material consumption (the job costs its time and the crew assignment
   only), no crew roles (issue #32 stays research), and the panel's buttons

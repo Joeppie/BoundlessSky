@@ -224,21 +224,26 @@ export function assignCrew(requiredCrew: number): CrewAssignment {
 }
 
 // Start one job: the timing and the crew assignment together — the view
-// gates the start on the board radius (canBoardAsteroid). A mine job on a
-// minable carries the rock's hull so its time reads the rock's hardness; a
-// regular asteroid and the repair job carry none (the fixed base).
+// gates the start on the board radius (canBoardAsteroid). A mine job carries
+// the rock's hull (its hardness scales the base) and the chunks already mined
+// (the climb escalates the time); a regular asteroid carries no hull and a
+// repair job neither, so both read the fixed base.
 export function startAsteroidJob(
   kind: AsteroidJobKind,
   asteroidIndex: number,
   requiredCrew: number,
   hull?: number,
+  chunksMined?: number,
 ): { job: AsteroidJob; assignment: CrewAssignment } {
   const assignment = assignCrew(requiredCrew);
+  const seconds = kind === 'repair'
+    ? jobSeconds('repair', assignment.crewCount)
+    : mineJobSeconds(hull, assignment.crewCount, chunksMined ?? 0);
   const job: AsteroidJob = {
     kind,
     asteroidIndex,
     elapsedSteps: 0,
-    totalSteps: jobTotalSteps(kind, assignment.crewCount, hull),
+    totalSteps: seconds * STEPS_PER_SECOND,
     assignedCrew: assignment.assigned,
   };
   return { job, assignment };
@@ -433,6 +438,152 @@ export function pickMineableMineral(
 // The scavenge chance roll (REQ-0030.8): true on the small-chance success.
 export function rollScavenge(rand: () => number): boolean {
   return rand() < SCAVENGE_CHANCE;
+}
+
+// --- the mining economy (REQ-0030.8, the owner's 2026-12-10 redesign) -------
+//
+// Mining an asteroid is the sustainable way to work it — the owner's design:
+// a per-rock, chance-based extraction with diminishing returns, so rocks
+// deplete naturally, the rare minerals stay rare, and blasting a rock up
+// front is the wasteful path ("simply destroying them is wasteful").
+//
+//   - Value cap: the total yield value any one rock gives is capped at 2×
+//     yottrite (400,000 — "the value of mining 2 yottrite"), so a common
+//     rock (silicon, 400/unit) yields a large amount (1000 units) but never
+//     more value than the rarest rock.
+//   - Chance: each mining job is one roll; the harder the rock (the higher
+//     its hull), the lower the success — "for yottrite, which is 'harder' to
+//     mine, you have to roll more often." A failure yields nothing; you
+//     re-roll.
+//   - Chunk: a successful job yields a chunk of the deposit, not one unit,
+//     so a 3-crew vessel gets ~50 silicon "relatively easily" in a few jobs.
+//   - Climb: each chunk mined makes the next job dearer — the time ×1.2 and
+//     +1 s per chunk, applied AFTER crew scaling so a big crew cannot divide
+//     the climb away ("more and more expensive to keep mining an asteroid ...
+//     asteroids naturally deplete").
+//   - State: the rock remembers its mined state while you are in-system;
+//     hyperspace or a planet landing (which advance time) reset it, re-boarding
+//     the same rock does not (that does not pause the game — "and thus is
+//     risky").
+//   - Jettison: anything mined beyond the hold's fit is thrown into space.
+
+// The value cap: the most total yield value any one rock gives — 2× yottrite.
+export const MINE_VALUE_CAP = 400_000;
+
+// The boarding lockout: after landing on an asteroid, nothing can be done
+// for five seconds (the owner, 2026-12-10: "a 5-second lockout after
+// landing on an asteroid before we can even do anything at all"). The panel
+// counts it down; the action buttons stay disabled meanwhile.
+export const BOARD_LOCKOUT_SECONDS = 5;
+
+// The chunk: the units a successful job yields, capped by the deposit left.
+// Tunable — at 12 a 3-crew vessel reaches ~50 silicon in ~4 jobs.
+export const MINE_CHUNK_SIZE = 12;
+
+// The climb: each chunk mined makes the next job dearer by ×this factor and
+// +this many seconds (applied after crew scaling).
+export const MINE_CLIMB_FACTOR = 1.2;
+export const MINE_CLIMB_STEP_SECONDS = 1;
+
+// The odds: the success chance scales with the rock's softness. A rock of
+// MINE_ODDS_REFERENCE_HULL (silicon, 360) succeeds MINE_ODDS_BASE of the
+// time; harder rocks scale by √(reference/hull), clamped to the band. A rock
+// with no hull (a regular asteroid) reads the base odds.
+export const MINE_ODDS_BASE = 0.75;
+export const MINE_ODDS_REFERENCE_HULL = 360;
+export const MINE_ODDS_MIN = 0.05;
+export const MINE_ODDS_MAX = 0.95;
+
+// The deposit: measured in VALUE, not units — a rock's composition can mix
+// minerals of different worth, and the owner's cap reads "the value that can
+// be gotten out of one asteroid" (2× yottrite, 400,000 credits). Each
+// successful chunk draws its units × the mineral's value off the remaining
+// value; when none is left the rock is worked out. mineDepositUnits reads the
+// units a single-mineral rock allows (silicon 1000, yottrite 2).
+export function initMineState(): MineState {
+  return { chunksMined: 0, unitsMined: 0, valueRemaining: MINE_VALUE_CAP };
+}
+
+// The units a single-mineral rock's deposit allows — the whole cap in units
+// of one mineral (silicon 1000, uranium 80, yottrite 2). A display helper;
+// the roll itself reads valueRemaining directly.
+export function mineDepositUnits(mineralValue: number): number {
+  if (mineralValue <= 0) return 0;
+  return Math.floor(MINE_VALUE_CAP / mineralValue);
+}
+
+// The per-rock mining state the rock carries while you are in-system —
+// reset by hyperspace or a planet landing (time advancing), not by
+// re-boarding. chunksMined drives the climb; valueRemaining is the value left.
+export interface MineState {
+  chunksMined: number;
+  unitsMined: number;
+  valueRemaining: number;
+}
+
+// The success chance for a rock of this hull (undefined/≤0 — a regular
+// asteroid — reads the base odds). Harder rock, rarer success.
+export function mineSuccessChance(hull: number | undefined): number {
+  if (hull === undefined || hull <= 0) return MINE_ODDS_BASE;
+  const chance = MINE_ODDS_BASE * Math.sqrt(MINE_ODDS_REFERENCE_HULL / hull);
+  return Math.min(MINE_ODDS_MAX, Math.max(MINE_ODDS_MIN, chance));
+}
+
+// The seconds the next mining job takes: the crew-scaled hardness base
+// (jobSeconds), climbed ×1.2 and +1 s per chunk already mined. The climb
+// lands after crew scaling, so a big crew makes the early jobs quick but
+// cannot divide the climb away — keeping at one rock grows dearer.
+export function mineJobSeconds(
+  hull: number | undefined,
+  crewCount: number,
+  chunksMined: number,
+): number {
+  const base = jobSeconds('scavenge', crewCount, hull);
+  const n = Math.max(0, Math.floor(chunksMined));
+  return base * Math.pow(MINE_CLIMB_FACTOR, n) + n * MINE_CLIMB_STEP_SECONDS;
+}
+
+// The outcome of one mining roll. A success yields a chunk's units (capped
+// by the deposit left) and climbs; a failure yields nothing — re-roll.
+// depleted reads when the deposit is exhausted (the rock is worked out).
+export interface MineRollResult {
+  success: boolean;
+  units: number;
+  state: MineState;
+  depleted: boolean;
+}
+
+// One roll of the rock's chance, at this mineral's worth per unit. The
+// state is not mutated — a success reads a new state; the view keeps the
+// rock's state keyed to it. A success yields a chunk's units, capped by the
+// deposit's remaining value (a unit worth more than the value left yields
+// nothing — the rock reads worked out).
+export function mineRoll(
+  state: MineState,
+  mineralValue: number,
+  chance: number,
+  rand: () => number,
+): MineRollResult {
+  if (state.valueRemaining <= 0) {
+    return { success: false, units: 0, state, depleted: true };
+  }
+  if (rand() >= chance) {
+    return { success: false, units: 0, state, depleted: false };
+  }
+  const affordable = mineralValue > 0
+    ? Math.floor(state.valueRemaining / mineralValue)
+    : 0;
+  const units = Math.min(MINE_CHUNK_SIZE, affordable);
+  if (units <= 0) {
+    // The value left is under one unit — nothing more to get.
+    return { success: false, units: 0, state, depleted: true };
+  }
+  const next: MineState = {
+    chunksMined: state.chunksMined + 1,
+    unitsMined: state.unitsMined + units,
+    valueRemaining: state.valueRemaining - units * mineralValue,
+  };
+  return { success: true, units, state: next, depleted: next.valueRemaining <= 0 };
 }
 
 // --- the repair application (REQ-0030.9) ------------------------------------
