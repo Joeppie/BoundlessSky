@@ -454,6 +454,14 @@ describe('SaveLoad', () => {
         expect(decoded).toBeNull();
       }
     }
+    // A stated zero is a valid count — the guard rejects negatives only
+    // (the mutation gate's fix seed: a `<=` guard rejects the zero that
+    // an older or hand-written blob carries).
+    const zero = decodeSave(encodeSave({ ...blob, repairParts: 0 }));
+    expect(zero).not.toBeNull();
+    const zeroRestored = new PlayerInfo();
+    restore(zeroRestored, zero!);
+    expect(zeroRestored.repairParts).toBe(0);
   });
 
   it('round-trips a resolved mission deadline', () => {

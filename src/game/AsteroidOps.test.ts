@@ -34,7 +34,7 @@ import {
   tetherDelta,
 } from './AsteroidOps';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
-import type { AsteroidFamily, AsteroidJobKind, BoardDecision } from './AsteroidOps';
+import type { AsteroidFamily, AsteroidJobKind, BoardDecision, DebrisFragment } from './AsteroidOps';
 
 // A rand source over a fixed sequence — the draws are the test's.
 function seqRand(values: number[]): () => number {
@@ -169,8 +169,12 @@ describe('the families and the composition (REQ-0030.6)', () => {
   });
 
   it('the harvested minerals split the eleven metals from the two rocks', () => {
-    expect(mineralFamily('Iron')).toBe('metal');
-    expect(mineralFamily('Tungsten')).toBe('metal');
+    // The whole table — every served metal reads metal, the two rocky reads
+    // read rock, and anything else reads null (the mutation gate's fix seed:
+    // a member emptied from the set silently drops that mineral's family).
+    for (const metal of ['Aluminum', 'Copper', 'Gold', 'Iron', 'Lead',
+      'Neodymium', 'Platinum', 'Silver', 'Titanium', 'Tungsten', 'Uranium'])
+      expect(mineralFamily(metal), metal).toBe('metal');
     expect(mineralFamily('Silicon')).toBe('rock');
     expect(mineralFamily('Yottrite')).toBe('rock');
     expect(mineralFamily('Unobtainium')).toBeNull();
@@ -194,6 +198,9 @@ describe('the families and the composition (REQ-0030.6)', () => {
     expect(similarInSystemMinerals('metal', system)).toEqual(['Iron', 'Lead']);
     expect(similarInSystemMinerals('rock', system)).toEqual(['Silicon']);
     expect(similarInSystemMinerals(null, system)).toEqual([]);
+    // A family-less rock resembles nothing — not even an unknown-family
+    // mineral slips into the list (the mutation gate's fix seed).
+    expect(similarInSystemMinerals(null, ['Iron', 'Unobtainium'])).toEqual([]);
   });
 });
 
@@ -284,5 +291,41 @@ describe('the depletion fragments (REQ-0030.2)', () => {
     // Run past the longest lifetime: nothing is left.
     for (let i = 0; i < 240; ++i) living = stepDebrisFragments(living);
     expect(living).toHaveLength(0);
+  });
+
+  // The mutation gate's fix seeds for the drift band: the bands read as a
+  // linear interpolation of the draw (a direction-only pin cannot see a
+  // mutated angle, a magnitude-only pin cannot see a mutated component).
+  it('the drift reads the bands exactly — angle, speed and lifetime', () => {
+    // Fragment 0 draws angle 0.125 (π/4 — both components equal), speed 0.5
+    // (the band's middle: 40 + 0.5 × 50 = 65 u/s) and lifetime 0.5 (the
+    // band's middle: 150 + 0.5 × 90 = 195 steps).
+    const frags = spawnDebrisFragments('asteroid/copper/spin', 0, 0,
+      seqRand([0.125, 0.5, 0.5, 0.5, 0.25, 0.75, 0.1, 0.9, 0.3]));
+    const f = frags[0];
+    const speed = 65 / STEPS_PER_SECOND;
+    const comp = Math.SQRT1_2 * speed; // π/4 splits the speed equally
+    expect(f.vx).toBeCloseTo(comp, 9);
+    expect(f.vy).toBeCloseTo(comp, 9);
+    expect(f.lifetimeSteps).toBe(195);
+    // One step drifts by exactly the per-step velocity — the sign included
+    // (a flipped += reads as a change too, in the wrong direction).
+    const living = stepDebrisFragments([f]);
+    expect(living).toHaveLength(1);
+    expect(living[0].x).toBeCloseTo(comp, 9);
+    expect(living[0].y).toBeCloseTo(comp, 9);
+  });
+
+  it('a fragment leaves at its lifetime, not a step later', () => {
+    // The expiry reads strictly: at ageSteps === lifetimeSteps the fragment
+    // is gone (the boundary is the only place `<` and `<=` differ).
+    const frag: DebrisFragment = {
+      sprite: 'asteroid/copper/spin', x: 0, y: 0, vx: 1, vy: 0,
+      ageSteps: 0, lifetimeSteps: 2, scale: 0.4,
+    };
+    let living = stepDebrisFragments([frag]);
+    expect(living).toHaveLength(1); // age 1 < 2 — still drifting
+    living = stepDebrisFragments(living);
+    expect(living).toHaveLength(0); // age 2 === 2 — gone
   });
 });
