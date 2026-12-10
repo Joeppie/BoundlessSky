@@ -45,9 +45,21 @@ test.describe('mobile flight controls', () => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await reachShipyard(page);
     await buyAndFly(page);
-    // Traffic seeds five seconds after system entry — long enough to have a
-    // ship to target by now.
-    await page.waitForTimeout(6000);
+    // Traffic seeds on the first engine step after the async fleet-data
+    // loads resolve (FlightScreen.initTrafficFleet), and the arrival rolls
+    // keep spawning after that — a fixed wait bets on the machine being
+    // idle enough for the loads to finish in time (they outlast it under
+    // parallel load). Wait for the first traffic ship to actually exist:
+    // every ship in-system gets a sprite in .flight-traffic the moment it
+    // spawns, so the targeting row below is asked with a ship present —
+    // the feedback that answers is the "Targeted" message (the per-frame
+    // status line would overwrite a "No ships" one before it can be read).
+    await expect
+      .poll(async () => page.locator('.flight-traffic [data-ship]').count(), {
+        timeout: 45_000,
+        message: 'a traffic ship spawns in-system',
+      })
+      .toBeGreaterThan(0);
 
     await expect(page.locator('.flight-touch-fire')).toBeVisible();
     await expect(page.locator('.flight-touch-target')).toHaveCount(3);
@@ -72,7 +84,8 @@ test.describe('mobile flight controls', () => {
     await fire.dispatchEvent('pointerup');
     await expect(fire).not.toHaveClass(/is-held/);
 
-    // The targeting row reports back (a ship targeted, or none in-system).
+    // The targeting row reports back — with a ship present (waited for
+    // above), Nearest answers with the "Targeted" message.
     await page.locator('.flight-touch-target', { hasText: 'Nearest' }).click();
     const feedback =
       ((await page.locator('.flight-message').textContent()) ?? '') +
