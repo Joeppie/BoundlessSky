@@ -6,7 +6,7 @@ import { parseStarMasses } from '../data/StarsData.ts';
 import { parseMinables } from '../data/MinablesData.ts';
 import { buildScene, objectPeriod, stepScene } from './SystemScene.ts';
 import { createFlightState, makeShipPhysics, stepFlight } from './FlightSim.ts';
-import { ASTEROID_BOARD_RADIUS, BOARD_CLOSING_SPEED, boardApproachSteer, STEPS_PER_SECOND } from './AsteroidOps.ts';
+import { ASTEROID_BOARD_RADIUS, boardApproachSteer, boardClosingSpeed, stepTethered, STEPS_PER_SECOND } from './AsteroidOps.ts';
 import { Date } from '../util/Date.ts';
 
 function loadRutilicus() {
@@ -312,23 +312,26 @@ describe('the boarding approach on the real field (SPEC-0030 REQ-0030.4)', () =>
     });
     // The ship 800u out, at rest, facing the rock (the rock at -y from it).
     const state = createFlightState(target.x, target.y + 800, 0);
+    const startClosing = boardClosingSpeed(800);
     let steps = 0;
     let landed = false;
     let maxRel = 0;
     for (; steps < 60 * 60; steps += 1) {
       stepScene(scene);
-      stepFlight(state, boardApproachSteer(state, physics, target, BOARD_CLOSING_SPEED), physics);
       const dist = Math.hypot(target.x - state.x, target.y - state.y);
+      // The view reads the closing from the distance each step (REQ-0030.4).
+      stepFlight(state, boardApproachSteer(state, physics, target, boardClosingSpeed(dist)), physics);
       maxRel = Math.max(maxRel, Math.hypot(state.vx - target.vx, state.vy - target.vy));
-      if (dist <= ASTEROID_BOARD_RADIUS) {
+      const newDist = Math.hypot(target.x - state.x, target.y - state.y);
+      if (newDist <= ASTEROID_BOARD_RADIUS) {
         landed = true;
         break;
       }
     }
     expect(landed,
       `the approach lands on the real minable orbit within the 60 s budget (${steps} steps)`).toBe(true);
-    // Gentle: the relative speed never exceeds the closing band plus the
-    // tracking slack (a ram reads far above it).
-    expect(maxRel).toBeLessThanOrEqual(BOARD_CLOSING_SPEED / STEPS_PER_SECOND + 2);
+    // Gentle: the relative speed never exceeds the opening closing (the
+    // distance-read ceiling) plus the tracking slack — a ram reads above it.
+    expect(maxRel).toBeLessThanOrEqual(startClosing / STEPS_PER_SECOND + 2);
   });
 });

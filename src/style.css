@@ -3443,15 +3443,20 @@ button { font-family: inherit; }
 .flight-help-line { flex: 1 1 auto; }
 
 /* The asteroid panel (SPEC-0030, issue #71) — the boarded rock's operations
-   surface: centered over the flight view, not modal (the flight keys reach
-   the ship; REQ-0030.5). The parley panel's look, minus the scrim. */
+   surface: off-center over the flight view, not modal (the flight keys reach
+   the ship; REQ-0030.5). The owner, 2026-12-10: "the menu is PRECISELY in
+   the middle, I can enver se emy ship" — the camera rides the ship at the
+   screen's center, so a centered panel hides the very ship being boarded.
+   The panel anchors to the right of the view (and below the header on
+   narrow screens, where there is no side to anchor to), leaving the ship
+   visible beside it. The parley panel's look, minus the scrim. */
 .flight-asteroid-panel {
   position: fixed;
-  left: 50%;
+  right: 1.5rem;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   z-index: 20;
-  width: calc(100% - 2rem);
+  width: calc(100% - 3rem);
   max-width: 24rem;
   background: rgba(4, 8, 16, 0.96);
   border: 1px solid var(--border);
@@ -3460,6 +3465,17 @@ button { font-family: inherit; }
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+}
+
+@media (max-width: 880px) {
+  /* No side to anchor to — below the header, the ship (the view's center)
+     stays visible under it. */
+  .flight-asteroid-panel {
+    right: auto;
+    left: 50%;
+    top: 3.2rem;
+    transform: translateX(-50%);
+  }
 }
 
 .flight-asteroid-title {

@@ -7,7 +7,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ASTEROID_BOARD_RADIUS,
-  BOARD_CLOSING_SPEED,
+  boardClosingSpeed,
+  BOARD_MAX_CLOSING,
+  BOARD_MIN_CLOSING,
   DEBRIS_COUNT,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_PART_HULL_FRACTION,
@@ -33,6 +35,7 @@ import {
   startAsteroidJob,
   stepAsteroidJob,
   stepDebrisFragments,
+  stepTethered,
   tetherDelta,
 } from './AsteroidOps';
 import { createFlightState, makeShipPhysics, stepFlight, NO_INPUT } from './FlightSim';
@@ -54,6 +57,11 @@ const SHUTTLE_INPUTS: PhysicsInputs = {
   inertiaReduction: 1,
   dragReduction: 1,
 };
+
+// A representative mid-range closing for the steering pins — the view reads
+// the closing from the distance via boardClosingSpeed (REQ-0030.4); the
+// steering itself takes it as a parameter, so the pins fix one.
+const APPROACH_CLOSING = boardClosingSpeed(500); // 100 u/s
 
 // A rand source over a fixed sequence — the draws are the test's.
 function seqRand(values: number[]): () => number {
@@ -154,7 +162,7 @@ describe('the boarding approach (REQ-0030.4)', () => {
     const state = createFlightState(0, 200, 0);
     const rock = { x: 900, y: 0, vx: 5, vy: 0 };
     const jitter = physics.acceleration; // one step of thrust, u/step
-    const bound = BOARD_CLOSING_SPEED / STEPS_PER_SECOND + 2 * jitter + 1e-9;
+    const bound = APPROACH_CLOSING / STEPS_PER_SECOND + 2 * jitter + 1e-9;
     let prevDist = Math.hypot(rock.x - state.x, rock.y - state.y);
     let maxClosing = 0;
     let steps = 0;
@@ -162,7 +170,7 @@ describe('the boarding approach (REQ-0030.4)', () => {
     for (; steps < 60 * 40; steps += 1) {
       rock.x += rock.vx;
       rock.y += rock.vy;
-      stepFlight(state, boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED), physics);
+      stepFlight(state, boardApproachSteer(state, physics, rock, APPROACH_CLOSING), physics);
       const dist = Math.hypot(rock.x - state.x, rock.y - state.y);
       maxClosing = Math.max(maxClosing, prevDist - dist);
       prevDist = dist;
@@ -204,7 +212,7 @@ describe('the boarding approach (REQ-0030.4)', () => {
       rock.y = R * Math.sin(theta);
       rock.vx = -R * omega * Math.sin(theta);
       rock.vy = R * omega * Math.cos(theta);
-      stepFlight(state, boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED), physics);
+      stepFlight(state, boardApproachSteer(state, physics, rock, APPROACH_CLOSING), physics);
       const dist = Math.hypot(rock.x - state.x, rock.y - state.y);
       farthest = Math.max(farthest, dist);
       if (dist <= ASTEROID_BOARD_RADIUS) {
@@ -222,13 +230,13 @@ describe('the boarding approach (REQ-0030.4)', () => {
   it('a matched ship rides with the rock — no input', () => {
     const physics = makeShipPhysics(SHUTTLE_INPUTS);
     const rock = { x: 100, y: 0, vx: 2, vy: 0 };
-    // The desired velocity: the rock's plus the closing component (1 u/step)
-    // toward the rock at +x — (3, 0). The ship already flies it.
+    // The desired velocity: the rock's plus the closing component toward
+    // the rock at +x — the ship already flies it.
     const state = createFlightState(0, 0, 90);
-    state.vx = 3;
+    state.vx = 2 + APPROACH_CLOSING / STEPS_PER_SECOND;
     state.vy = 0;
-    state.speed = 3;
-    expect(boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED)).toEqual(NO_INPUT);
+    state.speed = state.vx;
+    expect(boardApproachSteer(state, physics, rock, APPROACH_CLOSING)).toEqual(NO_INPUT);
   });
 
   it('turns toward the velocity error, and reverses when it lies behind', () => {
@@ -236,14 +244,14 @@ describe('the boarding approach (REQ-0030.4)', () => {
     // Facing 270° — away from the error (the rock at +x reads 90°).
     const away = createFlightState(0, 0, 270);
     const withReverse = makeShipPhysics({ ...SHUTTLE_INPUTS, reverseThrust: 5 });
-    const reversed = boardApproachSteer(away, withReverse, rock, BOARD_CLOSING_SPEED);
+    const reversed = boardApproachSteer(away, withReverse, rock, APPROACH_CLOSING);
     // The error lies behind (facingDot −1) and the hull has reverse
     // thrusters — the attack rule's reverse arm, shape included.
     expect(reversed.reverse).toBe(true);
     expect(reversed.thrust).toBe(false);
     expect(reversed.stop).toBe(false);
     // Without them the ship turns toward the error instead.
-    const plain = boardApproachSteer(away, makeShipPhysics(SHUTTLE_INPUTS), rock, BOARD_CLOSING_SPEED);
+    const plain = boardApproachSteer(away, makeShipPhysics(SHUTTLE_INPUTS), rock, APPROACH_CLOSING);
     expect(plain.reverse).toBe(false);
     // The coast return, not the thrust arm (a forced thrust condition
     // fires here) — and the stop literal stands.
@@ -257,7 +265,7 @@ describe('the boarding approach (REQ-0030.4)', () => {
     // The rock at +x, still; the ship faces up — the error lies lateral
     // (facingDot 0), clear of the reverse band's edge.
     const lateral = createFlightState(0, 0, 0);
-    const input = boardApproachSteer(lateral, physics, { x: 100, y: 0, vx: 0, vy: 0 }, BOARD_CLOSING_SPEED);
+    const input = boardApproachSteer(lateral, physics, { x: 100, y: 0, vx: 0, vy: 0 }, APPROACH_CLOSING);
     // facingDot 0 is not < −0.75: no reverse (a +0.75 threshold would
     // reverse here); the ship turns toward the error and coasts.
     expect(input.reverse).toBe(false);
@@ -271,19 +279,37 @@ describe('the boarding approach (REQ-0030.4)', () => {
     // faces up — the error lies ahead (facingDot +1). A flipped facingDot
     // term or a forced reverse condition reverses instead of thrusting.
     const ahead = createFlightState(0, 0, 0);
-    const input = boardApproachSteer(ahead, physics, { x: 0, y: -100, vx: 0, vy: -2 }, BOARD_CLOSING_SPEED);
+    const input = boardApproachSteer(ahead, physics, { x: 0, y: -100, vx: 0, vy: -2 }, APPROACH_CLOSING);
     expect(input.thrust).toBe(true);
     expect(input.reverse).toBe(false);
     expect(input.stop).toBe(false);
     // Within a step of the match the ship coasts — thrusting would
     // overshoot the error (the overshoot guard's coast arm).
     const nearly = createFlightState(0, 0, 90);
-    // The rock at +x, still: the desired velocity is (1, 0); the ship
-    // already flies (0.95, 0) — err 0.05, inside one step of thrust.
-    nearly.vx = 0.95;
-    nearly.speed = 0.95;
-    const coast = boardApproachSteer(nearly, physics, { x: 100, y: 0, vx: 0, vy: 0 }, BOARD_CLOSING_SPEED);
+    // The rock at +x, still: the desired velocity is the closing component
+    // (close, 0); the ship flies just under it — the error inside one step
+    // of thrust, so the ship coasts.
+    const close = APPROACH_CLOSING / STEPS_PER_SECOND;
+    nearly.vx = close - 0.05;
+    nearly.speed = nearly.vx;
+    const coast = boardApproachSteer(nearly, physics, { x: 100, y: 0, vx: 0, vy: 0 }, APPROACH_CLOSING);
     expect(coast.thrust).toBe(false);
+  });
+
+  it('does not thrust toward an error it is not facing — the dot stays a cosine', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    // The ship faces up; the error lies 60° off the bow with a large
+    // magnitude (|err| = 4): the normalized dot reads 0.5 — below the thrust
+    // threshold, so the ship turns toward the error instead of thrusting. A
+    // facingDot not normalized by err scales it by err² (0.5 × 16 = 8) and
+    // would thrust toward an error the bow is not on.
+    const state = createFlightState(0, 0, 0); // facing up
+    // The rock along (√3/2, −1/2), 1000u out, still; closing 240 u/s puts
+    // the 4 u/step closing component along that direction.
+    const rock = { x: Math.sqrt(3) * 500, y: -500, vx: 0, vy: 0 };
+    const input = boardApproachSteer(state, physics, rock, 240);
+    expect(input.thrust).toBe(false);
+    expect(input.turn).not.toBe(0);
   });
 
   it('the ship at the rock reads no input — the view\'s backstop guard', () => {
@@ -292,7 +318,7 @@ describe('the boarding approach (REQ-0030.4)', () => {
     // dist 0: the view opens the panel on arrival before steering, so the
     // guard is the backstop — an emptied return would read as a corrupted
     // facing downstream (stepFlight turns on the undefined).
-    expect(boardApproachSteer(state, physics, { x: 50, y: 50, vx: 1, vy: 0 }, BOARD_CLOSING_SPEED))
+    expect(boardApproachSteer(state, physics, { x: 50, y: 50, vx: 1, vy: 0 }, APPROACH_CLOSING))
       .toEqual(NO_INPUT);
   });
 
@@ -310,7 +336,17 @@ describe('the boarding approach (REQ-0030.4)', () => {
     expect(boardApproachSteer(state, physics, rock, 120)).toEqual(NO_INPUT);
     // At 60 u/s the same ship is NOT matched — the component halves and
     // the error reads a u/step along the diagonal.
-    expect(boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED)).not.toEqual(NO_INPUT);
+    expect(boardApproachSteer(state, physics, rock, 60)).not.toEqual(NO_INPUT);
+  });
+
+  it('the closing speed reads the distance — fast to intercept, gentle to land', () => {
+    // The owner's "the speed left to help intercept is too low": the closing
+    // covers the gap in about BOARD_APPROACH_SECONDS, floored at the gentle
+    // landing speed and capped at the fast-intercept one.
+    expect(boardClosingSpeed(0)).toBe(BOARD_MIN_CLOSING);
+    expect(boardClosingSpeed(100)).toBe(BOARD_MIN_CLOSING); // 20 → floored
+    expect(boardClosingSpeed(500)).toBe(100); // in band
+    expect(boardClosingSpeed(3000)).toBe(BOARD_MAX_CLOSING); // 600 → capped
   });
 });
 
@@ -324,6 +360,57 @@ describe('the tether and the boarded rock (REQ-0030.12, .13)', () => {
     const jump = tetherDelta({ x: 2040, y: 0 }, { x: -2048, y: 0 });
     expect(jump.dx).toBe(-4088);
     expect(jump.dy).toBe(0);
+  });
+
+  // The owner's 2026-12-10 complaint: "it doesnt actually tie my ship to the
+  // asteoird!!! a menu opens and my ship just sits there, drifting." The
+  // tether ties the ship: the rock's velocity carries it (no drift) and the
+  // wrap jump shifts it (it warps with the rock).
+  it('ties the ship to the rock — the offset holds across drift and the wrap', () => {
+    const WRAP = 4096;
+    const FIELD_HALF = 2048;
+    // A regular asteroid drifting +x/+y at 5 u/step near the field's corner;
+    // the ship tied beside it at offset (+7, +7), velocity matched (as after
+    // attach). Both axes wrap within the five frames.
+    const rock = { x: 2040, y: 2040, vx: 5, vy: 5 };
+    let rockPrev = { x: 2040, y: 2040 };
+    const ship = { x: 2047, y: 2047, vx: 5, vy: 5 };
+    const offset0 = { x: ship.x - rock.x, y: ship.y - rock.y }; // (7, 7)
+    // Five frames in the view's order — stepFlight integrates the ship's
+    // velocity, stepScene moves the rock (wrapping at the edges), stepTether
+    // matches the velocity and shifts the wrap excess.
+    for (let i = 0; i < 5; i += 1) {
+      ship.x += ship.vx;
+      ship.y += ship.vy;
+      rockPrev = { x: rock.x, y: rock.y };
+      rock.x += rock.vx;
+      rock.y += rock.vy;
+      if (rock.x >= FIELD_HALF) rock.x -= WRAP;
+      if (rock.y >= FIELD_HALF) rock.y -= WRAP;
+      stepTethered(ship, rockPrev, rock);
+      // The offsets hold — the ship is tied to the rock on both axes, drift
+      // and wrap included (the y shift carries the y wrap jump).
+      expect(ship.x - rock.x, `frame ${i} x`).toBeCloseTo(offset0.x, 6);
+      expect(ship.y - rock.y, `frame ${i} y`).toBeCloseTo(offset0.y, 6);
+    }
+    // The velocity stays matched — it never bled to a stop or drifted.
+    expect(ship.vx).toBe(5);
+    expect(ship.vy).toBe(5);
+  });
+
+  it('a minable\'s ellipse step carries the ship with its displacement', () => {
+    // A minable's velocity IS its per-step displacement (Minable::Move):
+    // the shift reads zero and the velocity match alone carries the ship.
+    const rockPrev = { x: 100, y: 0 };
+    const rock = { x: 101.5, y: 0.8, vx: 1.5, vy: 0.8 };
+    const ship = { x: 105, y: 2, vx: 0, vy: 0 };
+    stepTethered(ship, rockPrev, rock);
+    expect(ship.vx).toBe(1.5);
+    expect(ship.vy).toBe(0.8);
+    // delta = (1.5, 0.8) = velocity → the shift is zero; stepFlight carries
+    // the ship by the velocity next frame.
+    expect(ship.x).toBe(105);
+    expect(ship.y).toBe(2);
   });
 
   it('a depleted minable departs only when it is no longer boarded', () => {

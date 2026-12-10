@@ -41,12 +41,20 @@ export const STEPS_PER_SECOND = 60;
 // on drift alone).
 export const ASTEROID_BOARD_RADIUS = 57.5;
 
-// The boarding approach's closing speed (units per second) — the low speed
-// the approach keeps toward the rock while matching its velocity (the
-// owner's 2026-12-10 direction: "keep a low speed towards the asteroid so
-// its easier to land on it quickly"). Flagged tuning, like the module's
+// The boarding approach's closing speed (units per second) reads the
+// distance (REQ-0030.4, the owner's 2026-12-10 follow-on: "the speed left
+// to help intercept is too low"): fast enough to intercept quickly from
+// far, gentle enough to land soft up close — the closing covers the gap
+// in about BOARD_APPROACH_SECONDS, floored at the gentle-landing speed and
+// capped at the fast-intercept one. Flagged tuning, like the module's
 // other numbers.
-export const BOARD_CLOSING_SPEED = 60;
+export const BOARD_APPROACH_SECONDS = 5;
+export const BOARD_MIN_CLOSING = 40;
+export const BOARD_MAX_CLOSING = 300;
+
+export function boardClosingSpeed(dist: number): number {
+  return Math.min(BOARD_MAX_CLOSING, Math.max(BOARD_MIN_CLOSING, dist / BOARD_APPROACH_SECONDS));
+}
 
 // The repair-component job (REQ-0030.7): the owner's stated minute.
 export const REPAIR_COMPONENT_SECONDS = 60;
@@ -67,6 +75,29 @@ export function tetherDelta(
   next: { x: number; y: number },
 ): { dx: number; dy: number } {
   return { dx: next.x - prev.x, dy: next.y - prev.y };
+}
+
+// One engine step of the tether (REQ-0030.12, the owner's 2026-12-10
+// direction: the ship is TIED to the rock, not carried beside it). The
+// rock's per-step velocity carries the ship — the view's stepFlight
+// integrates it, so the ship rides the rock and does not drift off — and
+// the field's wrap jump, which is not in the rock's velocity (a regular
+// asteroid's position jumps at the edge while its drift stands), shifts
+// the ship's position by the jump's excess, so it warps with the rock.
+// Together the two moves add up to exactly the rock's displacement per
+// step: velocity on the normal steps, velocity plus the shift on the jump
+// step. Thrust stays free — the view applies it on top, and the match
+// re-reads the rock's velocity each step.
+export function stepTethered(
+  ship: { x: number; y: number; vx: number; vy: number },
+  rockPrev: { x: number; y: number },
+  rock: { x: number; y: number; vx: number; vy: number },
+): void {
+  const delta = tetherDelta(rockPrev, rock);
+  ship.vx = rock.vx;
+  ship.vy = rock.vy;
+  ship.x += delta.dx - rock.vx;
+  ship.y += delta.dy - rock.vy;
 }
 
 // The boarded rock's deferral (REQ-0030.13): a depleted minable departs

@@ -83,32 +83,44 @@ note; it is never deleted.
   band, mirroring the ship board's BOARD_APPROACH_RADIUS (ShipOrders.ts).
   WHEN outside it THE SYSTEM SHALL fly the flagship to the rock by
   matching its motion: the approach matches the rock's velocity and keeps
-  a low constant closing speed toward the rock, and opens the panel on
-  arrival inside the radius (the owner's direction, 2026-12-10 — first
-  "should work quite similarly to how we match a target's trajectory for
-  weapons lock, as well as for landing on a planet", then, the
-  weapon-lock-style pursuit having proved unable to land on a moving
-  rock: "it should match speed perfectly so it can land on it, similar to
-  how AI attacks it, but instead keep a low speed towards the asteroid so
-  its easier to land on it quickly, which is necessary for quickly moving
-  asteroids"). Pure pursuit cannot hold a band around a moving rock — the
-  ship must ride the rock's motion. The approach rides the autopilot
-  command slot (the one-command rule, REQ-0018.10); any manual maneuver
-  key, a re-press of the board command, the rock leaving the field or
-  depleting, or a phase change ends it; the re-press cancels with a
-  report.
+  a closing speed toward the rock that reads the distance — fast enough to
+  intercept quickly from far, gentle enough to land soft up close — and
+  opens the panel when the ship has landed on the rock (the owner's
+  direction, 2026-12-10 — first "should work quite similarly to how we
+  match a target's trajectory for weapons lock, as well as for landing on
+  a planet", then, the weapon-lock-style pursuit having proved unable to
+  land on a moving rock: "it should match speed perfectly so it can land
+  on it, similar to how AI attacks it, but instead keep a low speed
+  towards the asteroid so its easier to land on it quickly, which is
+  necessary for quickly moving asteroids", then, the fixed closing
+  having proved too slow and the menu having opened at the band edge
+  rather than with the ship on the rock: "the speed left to help intercept
+  is too low" and "once we are 'attached' to the asteroid or 'landed on'
+  it, then the menu should open"). The approach closes to the landing
+  distance — the rock's radius plus a margin, the ship visibly at the
+  rock — not to the board band's edge; the board command activated inside
+  the board radius but outside the landing distance docks first. Pure
+  pursuit cannot hold a band around a moving rock — the ship must ride the
+  rock's motion. The approach rides the autopilot command slot (the
+  one-command rule, REQ-0018.10); any manual maneuver key, a re-press of
+  the board command, the rock leaving the field or depleting, or a phase
+  change ends it; the re-press cancels with a report.
 
 - REQ-0030.5 WHEN the asteroid panel is open THE SYSTEM SHALL show the
   rock's name, its composition line (REQ-0030.6) and its actions — Make
   repair component, Mine (regular asteroids only), Cancel while a job
-  runs, Close; the panel SHALL stay centered on screen while a job runs
-  and SHALL NOT block the flight keys (the ship stays flyable — the
-  spare-crew case); WHEN Escape or Close is activated THE SYSTEM SHALL
-  leave the panel and cancel any running job; WHEN the panel is switched
-  to another rock while a job runs THE SYSTEM SHALL post the job's end
-  message (the crew returns; no component is fabricated — the review's
-  finding 4); the star map, the ships menu
-  and the parley SHALL keep the keyboard ahead of the panel.
+  runs, Close; the panel SHALL stay on screen while a job runs and SHALL
+  NOT cover the flagship — the camera rides the ship at the screen's
+  center, so a centered panel hides the very ship the owner is boarding
+  (the owner, 2026-12-10: "the menu is PRECISELY in the middle, I can
+  enver se emy ship") — anchored off-center (right of the view on wide
+  screens, below the header on narrow ones); the panel SHALL NOT block
+  the flight keys (the ship stays flyable — the spare-crew case); WHEN
+  Escape or Close is activated THE SYSTEM SHALL leave the panel and cancel
+  any running job; WHEN the panel is switched to another rock while a job
+  runs THE SYSTEM SHALL post the job's end message (the crew returns; no
+  component is fabricated — the review's finding 4); the star map, the
+  ships menu and the parley SHALL keep the keyboard ahead of the panel.
 
 - REQ-0030.6 WHEN the panel opens on a minable THE SYSTEM SHALL state its
   composition as the payload minerals harvesting.txt gives it; WHEN it
@@ -156,16 +168,23 @@ note; it is never deleted.
   would cancel jobs within seconds on drift alone). A minable depleted
   while its panel is open leaves its body behind until the panel closes
   (REQ-0030.13), so depletion alone no longer ends a job.
-- REQ-0030.12 WHILE the panel is open on a rock, THE SYSTEM SHALL drift the
-  ship with that rock: every engine step the ship's position advances by
-  the rock's per-step displacement — the regular drift, the minable's
-  ellipse motion, or the field's wrap jump (the reference's field repeats
-  every WRAP = 4096, AsteroidField.h's tiling; the port keeps the
-  periodicity in its centered square, docs/LIMITS.md, and the jump carries
-  the ship with the rock). The coupling is positional: thrust and turning
-  stay free while boarded. An unmanned job (REQ-0030.7) carries the ship
-  with the rock instead of bleeding it to a stop. The coupling ends when
-  the panel closes.
+- REQ-0030.12 WHILE the panel is open on a rock, THE SYSTEM SHALL tie the
+  ship to that rock: every engine step the ship rides the rock's motion —
+  its velocity matches the rock's per-step velocity (the regular drift,
+  the minable's ellipse motion), so the ship does not drift off the rock
+  (the owner, 2026-12-10: "it doesnt actually tie my ship to the
+  asteoird!!! a menu opens and my ship just sits there, drifting"), and
+  the field's wrap jump — which is not in the rock's velocity, a regular
+  asteroid's position jumping at the edge while its drift stands — shifts
+  the ship's position by the jump's excess, so the ship warps with the
+  rock (the reference's field repeats every WRAP = 4096, AsteroidField.h's
+  tiling; the port keeps the periodicity in its centered square,
+  docs/LIMITS.md). The attach step stops the relative closing: the ship
+  comes to rest on the rock as the menu opens. Thrust and turning stay
+  free while boarded — the view applies them on top, and the match
+  re-reads the rock's velocity each step. An unmanned job (REQ-0030.7)
+  carries the ship with the rock instead of bleeding it to a stop. The
+  tie ends when the panel closes.
 - REQ-0030.13 A minable depleted while its panel is open SHALL NOT leave
   the field while boarded: its payload drops once as flotsam, its body
   stays in the field inert (out of collisions and targeting), any running
@@ -349,12 +368,17 @@ executes it. Human review time goes to this section, not the code.
       the touch Board button, the help lines; the mobile e2e thumb leg
       (REQ-0030.14 — the review's blocking finding)
 - [x] FlightScreen + AsteroidOps — the boarding approach: the autopilot's
-      'board' mode, arrival opening the panel, the cancels of REQ-0030.4;
-      the steering as amended 2026-12-10 — boardApproachSteer matches the
-      rock's velocity and keeps a low closing speed toward it (the pure
-      pursuit could not land on a moving rock); the switch-cancel message
-      (REQ-0030.5, the review's finding 4); the e2e boarding-approach leg
-      and the convergence pin
+      'board' mode, the cancels of REQ-0030.4; the steering as amended
+      2026-12-10 — boardApproachSteer matches the rock's velocity and keeps
+      a distance-read closing speed (boardClosingSpeed: fast to intercept,
+      gentle to land); the approach lands the ship on the rock (LAND_HOLD —
+      the rock's radius plus the ship's) and the panel opens on landing,
+      the board command inside the radius docking first; the tether as
+      amended — stepTethered ties the ship to the rock (velocity match +
+      wrap-jump shift, no drift); the switch-cancel message (REQ-0030.5,
+      the review's finding 4); the panel off-center so the ship stays
+      visible (REQ-0030.5); the e2e boarding-approach leg, the convergence
+      and real-field pins, the tether and closing pins
 
 ## Tests
 

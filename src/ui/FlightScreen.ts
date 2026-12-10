@@ -174,7 +174,7 @@ import {
   boardApproachSteer,
   boardDecision,
   ASTEROID_BOARD_RADIUS,
-  BOARD_CLOSING_SPEED,
+  boardClosingSpeed,
   canBoardAsteroid,
   depletedRockDeparts,
   inSystemMinerals,
@@ -188,7 +188,7 @@ import {
   stepDebrisFragments,
   STEPS_PER_SECOND,
   similarInSystemMinerals,
-  tetherDelta,
+  stepTethered,
   type AsteroidJob,
   type AsteroidJobKind,
   type CrewAssignment,
@@ -478,9 +478,11 @@ const SHIP_BOX_H = 35;
 // default zoom, an asteroid sprite ~35×35.
 const SHIP_RADIUS = 16;
 const ASTEROID_RADIUS = 17.5;
-// The boarding approach's hold band (REQ-0030.4): just inside the board
-// radius, so arrival opens the panel without a second maneuver.
-const BOARD_HOLD = ASTEROID_BOARD_RADIUS - 12;
+// The boarding approach's landing distance (REQ-0030.4, the owner's
+// "once we are 'attached' to the asteroid or 'landed on' it, then the menu
+// should open"): the rock's radius plus the ship's — the ship's hull at the
+// rock's surface, visibly landed, not parked at the board band's edge.
+const LAND_HOLD = ASTEROID_RADIUS + SHIP_RADIUS;
 // The flotsam box's world radius — the 30px box sprite at the reference's
 // half-size draw (SPRITE_WORLD_SCALE). The pickup bound adds the reference's
 // radius-5 collection circle around the box (Engine.cpp:2689) — the bound
@@ -3588,16 +3590,20 @@ export class FlightScreen {
       this.engageShipOrder('board');
       return;
     }
-    if (decision === 'open-panel' && rockLive && index >= 0) {
+    // Inside the radius the panel opens at once when the ship has already
+    // landed on the rock; otherwise the command docks first — the owner's
+    // "once we are 'attached' to the asteroid or 'landed on' it, then the
+    // menu should open" (REQ-0030.4). Outside it, the command flies the
+    // ship to the rock: the boarding approach matches the rock's velocity
+    // and keeps a closing speed that reads the distance (REQ-0030.4, the
+    // owner's 2026-12-10 direction); a re-press cancels with a report.
+    // The approach refuses the unmanned ship like every engagement
+    // (REQ-0030.7).
+    if (decision === 'open-panel' && rockLive && index >= 0 && distance <= LAND_HOLD) {
       this.openAsteroidPanel(rock, index);
       return;
     }
-    if (decision === 'hint-too-far') {
-      // Outside the radius the command flies the ship to the rock — the
-      // boarding approach matches the rock's velocity and keeps a low
-      // closing speed toward it (REQ-0030.4, the owner's 2026-12-10
-      // direction); a re-press cancels with a report. The unmanned ship
-      // refuses like every engagement (REQ-0030.7).
+    if ((decision === 'open-panel' || decision === 'hint-too-far') && rockLive && index >= 0) {
       if (this.boardUnmanned) {
         this.unmannedHint();
         return;
@@ -3894,18 +3900,26 @@ export class FlightScreen {
       this.panelRockPrev = null;
       return;
     }
-    const next = { x: panel.instance.x, y: panel.instance.y };
+    const rock = panel.instance;
+    const next = { x: rock.x, y: rock.y };
     if (!this.panelRockPrev) {
+      // The attach step (REQ-0030.12): the velocity matches from the first
+      // step — the relative closing stops and the ship comes to rest on
+      // the rock as the menu opens.
       this.panelRockPrev = next;
+      this.state.vx = rock.vx;
+      this.state.vy = rock.vy;
+      this.state.speed = speedOf(this.state);
       return;
     }
-    // The coupling is positional (REQ-0030.12): the ship advances by the
-    // rock's per-step displacement — drift, ellipse or the wrap jump — and
-    // thrust stays free. The unmanned drift path runs before this and is
-    // unaffected: the displacement rides on top of it.
-    const delta = tetherDelta(this.panelRockPrev, next);
-    this.state.x += delta.dx;
-    this.state.y += delta.dy;
+    // The tie (REQ-0030.12, the owner's 2026-12-10 direction: the ship is
+    // tied to the rock, not carried beside it): the rock's per-step
+    // velocity carries the ship — stepFlight integrates it — and the wrap
+    // jump's excess shifts the position, so the ship warps with the rock
+    // and never drifts off it. Thrust stays free: the view applied it on
+    // top this step; the match re-reads the rock's velocity each step.
+    stepTethered(this.state, this.panelRockPrev, rock);
+    this.state.speed = speedOf(this.state);
     this.panelRockPrev = next;
   }
 
@@ -7231,17 +7245,18 @@ export class FlightScreen {
       return { ...NO_INPUT };
     }
     const dist = Math.hypot(rock.x - this.state.x, rock.y - this.state.y);
-    if (dist <= BOARD_HOLD) {
-      // Arrival: the panel opens, the approach ends.
+    if (dist <= LAND_HOLD) {
+      // Arrival — the ship has landed on the rock: the panel opens, the
+      // approach ends, the tether ties the ship from the next step.
       this.autopilot = null;
       this.boardApproachRock = null;
       this.openAsteroidPanel(rock, index);
       return { ...NO_INPUT };
     }
     // The velocity-matching steering (REQ-0030.4, the owner's amended
-    // direction): the rock reads as its position and per-step velocity —
-    // the same fields the lock view carries.
-    return boardApproachSteer(this.state, this.physics, rock, BOARD_CLOSING_SPEED);
+    // direction): the closing speed reads the distance — fast to intercept
+    // from far, gentle to land up close.
+    return boardApproachSteer(this.state, this.physics, rock, boardClosingSpeed(dist));
   }
 
   private toggleApproach(): void {
