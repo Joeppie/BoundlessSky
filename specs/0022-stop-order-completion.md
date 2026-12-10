@@ -1,13 +1,17 @@
 # SPEC-0022 — the Stop order always completes (the reference's idle-gate freeze)
 
-Status: proposed — issue #43 ("flight view: the Stop order can hang — status
+Status: accepted — issue #43 ("flight view: the Stop order can hang — status
 stuck at 'stopping…'", owner, 2026-12-09) dispatched the investigation; this
-spec is the behaviour change it lands. The status flips at review per the
-template — and the review carries a parity question only the owner can
-answer: the defect is the reference's own (verified against upstream master,
-unchanged), so the issue's premise "the reference's Stop always completes"
-does not hold, and completing the stop here deviates from the reference in
-exactly the states where the reference freezes.
+spec is the behaviour change it lands. The owner's decisions (2026-12-09)
+flip it per the template: keep the fix (the recorded deviation answers the
+spec's parity question — the defect is the reference's own, verified against
+upstream master and unchanged, so the issue's premise "the reference's Stop
+always completes" does not hold, and completing the stop here deviates from
+the reference in exactly the states where the reference freezes); the
+review's escalate-to-owner verdict (PR #54, 2026-12-09T22:19:48Z) settled on
+flip + merge; the mutation gate ran on the change set as the owner directed
+(added-lines 92.59%, 25/27 killed, the two survivors recorded equivalent —
+docs/feedback-log.md).
 Pin: agentic-stack@6eff31d (templates/spec.md verified identical to
 specs/TEMPLATE.md at that commit).
 
