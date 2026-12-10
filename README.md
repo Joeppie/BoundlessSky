@@ -101,9 +101,17 @@ keyboard-only; the touch scheme is ours:
 
 - **Thrust & steer**: hold anywhere off a planet — the ship turns toward your
   finger and thrusts until you lift. Release to coast.
-- **Fire**: hold the round Fire button (the Tab key's equivalent).
+- **Fire**: hold the round Fire button (the Tab key's equivalent). With a
+  target locked, holding Fire also flies the ship for you — it keeps the
+  target inside firing range (matching its speed when it pulls away) until
+  you steer by hand.
+- **Approach**: the button above Fire flies to your target and holds firing
+  range there (the Space key's equivalent on desktop); press it again to
+  take back the controls.
 - **Target**: the Next / Nearest / Enemy row picks a ship; the Enemy button
-  uses the same government test combat uses for friendly fire.
+  uses the same government test combat uses for friendly fire. The targeted
+  ship carries a ring in its relation's colour, and the Fire button's ring
+  shows the lock's range state.
 - **Map**: the header's Map button opens the star map — plot a course there to
   jump.
 - **Fullscreen**: the corner switch, on every screen. iOS Safari has no page

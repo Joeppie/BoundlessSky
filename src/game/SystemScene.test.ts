@@ -257,6 +257,22 @@ describe('stepScene (the reference AsteroidField::Step / Minable::Move)', () => 
     });
   });
 
+  it('carries the per-step orbital velocity of a minable (the reference Minable::Move)', () => {
+    const mine = scene.asteroids.filter(a => a.minable);
+    const before = mine.map(a => ({ x: a.x, y: a.y }));
+    stepScene(scene);
+    mine.forEach((a, i) => {
+      // Minable.cpp:301 — velocity = newPosition - position: the step's
+      // displacement along the ellipse. The target lock reads it, so the
+      // assist leads an orbiting minable. Before this the minable's vx/vy
+      // read zero and the lead fell back to the current position.
+      expect(a.vx).toBeCloseTo(a.x - before[i].x, 9);
+      expect(a.vy).toBeCloseTo(a.y - before[i].y, 9);
+      // The rock is actually moving along its orbit (not a stale zero).
+      expect(Math.hypot(a.vx, a.vy)).toBeGreaterThan(0);
+    });
+  });
+
   it('wraps the regular asteroids inside the field square', () => {
     const regular = scene.asteroids.filter(a => !a.minable);
     // Put one asteroid at the edge of the field moving outward.

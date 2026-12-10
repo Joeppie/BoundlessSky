@@ -1,7 +1,9 @@
-// The on-screen flight controls for touch devices: a hold-to-fire button and
-// the targeting row, over a map you steer by holding (the map's own gesture,
-// in FlightScreen). Everything else already has a touch path: the header's
-// Map button, the bottom bar's Land/Jump/Abort, and the planet taps.
+// The on-screen flight controls for touch devices: a hold-to-fire button,
+// the Approach button (issue #61 / SPEC-0027 — fly to the locked target and
+// hold firing range), the targeting row, and the Fire button's lock ring —
+// over a map you steer by holding (the map's own gesture, in FlightScreen).
+// Everything else already has a touch path: the header's Map button, the
+// bottom bar's Land/Jump/Abort, and the planet taps.
 
 export interface TouchControlsOptions {
   onFireStart: () => void;
@@ -9,10 +11,18 @@ export interface TouchControlsOptions {
   onTargetNext: () => void;
   onTargetNearest: () => void;
   onTargetEnemy: () => void;
+  onApproach: () => void;
 }
+
+// The Fire button's lock-ring state (SPEC-0027 REQ-0027.14): no ring
+// without a lock, a ring while the lock is outside the firing reach, a bright
+// solid ring while inside it.
+export type LockRingState = 'none' | 'out' | 'in';
 
 export class TouchControls {
   readonly element: HTMLDivElement;
+  private readonly fireButton: HTMLButtonElement;
+  private lastLockState: LockRingState | null = null;
 
   constructor(options: TouchControlsOptions) {
     const root = document.createElement('div');
@@ -32,6 +42,21 @@ export class TouchControls {
       button.addEventListener('click', action);
       targets.appendChild(button);
     }
+
+    // The Approach button (SPEC-0027): always visible above the Fire
+    // button — the touch path to the Approach action (Space on desktop).
+    // It toggles: engaging it again cancels (FlightScreen.toggleApproach).
+    const approach = document.createElement('button');
+    approach.type = 'button';
+    approach.className = 'flight-touch-approach';
+    approach.textContent = 'Approach';
+    approach.setAttribute(
+      'aria-label',
+      'Approach target — fly to the locked target and hold firing range',
+    );
+    approach.addEventListener('click', options.onApproach);
+    // The browser's long-press menu must never eat the tap.
+    approach.addEventListener('contextmenu', (event) => event.preventDefault());
 
     const fire = document.createElement('button');
     fire.type = 'button';
@@ -59,9 +84,19 @@ export class TouchControls {
     fire.addEventListener('pointercancel', release);
     // The browser's long-press menu must never eat the gesture.
     fire.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.fireButton = fire;
 
-    root.append(targets, fire);
+    root.append(targets, approach, fire);
     this.element = root;
+  }
+
+  // The Fire button's lock ring (REQ-0027.14). Change-detected: the classes
+  // ride only when the state changes.
+  setLockState(state: LockRingState): void {
+    if (state === this.lastLockState) return;
+    this.lastLockState = state;
+    this.fireButton.classList.toggle('is-lock-out', state === 'out');
+    this.fireButton.classList.toggle('is-lock-in', state === 'in');
   }
 
   // The star map covers the whole screen while it is open — hide the controls

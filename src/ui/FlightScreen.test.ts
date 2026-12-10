@@ -467,6 +467,17 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     expect(line).toContain('Destroy / Incapacitate / Board');
   });
 
+  it('the weapons group names the Approach action and the fire-held assist (SPEC-0027)', () => {
+    // Issue #61: the Approach action (Space / the touch button) and the
+    // fire-held range-keeping are the player-facing halves of the target
+    // lock; the help line names both so the shortcut is learnable without
+    // the spec.
+    const weapons = flightHelpGroups().find(([name]) => name === 'weapons');
+    const line = weapons?.[1] ?? '';
+    expect(line).toContain('flies to the target and holds firing range');
+    expect(line).toContain('keeps the lock without manual input');
+  });
+
   it('the lines read the live bindings, not hardcoded strings (REQ-0012.9)', () => {
     // Rebind jump J → K and map M → N: the help follows.
     setKeyBinding('jump', { key: 'k' });

@@ -26,7 +26,8 @@
 //     position and wraps at WRAP.
 //   Minable::Place / Minable::Move — minables on their belt ellipses:
 //     Step() advances theta by angularMomentum / radius², recomputes the
-//     radius from the ellipse equation and re-places the object.
+//     radius from the ellipse equation, re-places the object, and carries the
+//     step's displacement as its velocity (Minable.cpp:299-302).
 //
 // Everything here is deterministic per date and seed: the same (system, date,
 // masses, seed) always places the same objects. The reference's own RNG stream
@@ -348,8 +349,19 @@ export function stepScene(scene: ScenePlacement): void {
       asteroid.theta += asteroid.angularMomentum / (asteroid.radius * asteroid.radius);
       asteroid.radius = asteroid.orbitScale
         / (1 + asteroid.eccentricity * Math.cos(asteroid.theta));
-      asteroid.x = asteroid.radius * Math.cos(asteroid.theta + asteroid.rotation);
-      asteroid.y = asteroid.radius * Math.sin(asteroid.theta + asteroid.rotation);
+      // The velocity this step's motion implies — the reference computes it
+      // the same way (Minable::Move, Minable.cpp:299-302: velocity =
+      // newPosition - position, "so that its motion blur will be rendered
+      // correctly"). The target lock reads it (FlightScreen's asteroidLock),
+      // so the fire assist leads an orbiting minable instead of chasing its
+      // current position. Position stays ellipse-driven; vx/vy are derived
+      // here for readers, never used to move the rock.
+      const newX = asteroid.radius * Math.cos(asteroid.theta + asteroid.rotation);
+      const newY = asteroid.radius * Math.sin(asteroid.theta + asteroid.rotation);
+      asteroid.vx = newX - asteroid.x;
+      asteroid.vy = newY - asteroid.y;
+      asteroid.x = newX;
+      asteroid.y = newY;
     } else {
       asteroid.x += asteroid.vx;
       asteroid.y += asteroid.vy;

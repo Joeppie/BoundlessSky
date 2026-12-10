@@ -197,6 +197,13 @@ import {
   orderStatusText,
   repairFriendlyTarget,
 } from '../game/ShipOrders';
+import {
+  type LockRangeState,
+  type TargetLockView,
+  approachLockInput,
+  lockStatus,
+  targetLockAssistInput,
+} from '../game/TargetLock';
 import { Personality } from '../game/Personality';
 import {
   alliesPresent,
@@ -451,6 +458,10 @@ const NPC_ENTRY_RADIUS = 1000;
 // judder; a hold = steer").
 const TAP_HOLD_MS = 220;
 const TAP_DRAG_PX = 8;
+// The target readout's distance is rewritten every frame and flickers while
+// the ship or target moves; the readout refreshes at this interval instead
+// (display only — the assist and the ring fly on the live state).
+const READOUT_THROTTLE_MS = 150;
 // The reference's MAX_THRUST_HELD_FRAMES (Ship.cpp:99) — the thruster-held
 // frame cap the flame scale reads (ThrustHeldFraction = held / 12, Ship.cpp:
 // 3812-3816).
@@ -792,9 +803,25 @@ export function flightHelpGroups(): [string, string][] {
     ['flying', `${K('forward')} thrust — ${K('reverse')} reverse (stops the fastest way, then backs up) — ${K('left')} / ${K('right')} turn — ${K('stop')} stop`],
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
-    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — click an asteroid to select it`],
-    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it`],
+    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
+}
+
+// The range state's words for the target readout (SPEC-0027 REQ-0027.13) —
+// the HUD register: short, plain. 'none' reads empty: the cluster hides
+// without a lock, so the state never surfaces.
+function lockStateWords(state: LockRangeState): string {
+  switch (state) {
+    case 'in-range':
+      return 'in range';
+    case 'out-of-range':
+      return 'out of range';
+    case 'out-of-reach':
+      return 'out of reach';
+    default:
+      return '';
+  }
 }
 
 // The stand-in kinds for a sprite that has not loaded yet (issue #6 /
@@ -863,7 +890,7 @@ export function warpStretch(pct: number): WarpStretch {
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
-type Autopilot = 'stop' | 'land' | 'jump' | null;
+type Autopilot = 'stop' | 'land' | 'jump' | 'approach' | null;
 
 // The active ship order (issue #26 / SPEC-0018), typed with the view's full
 // TrafficShip target: the order logic reads the OrderTarget subset (state,
@@ -1047,13 +1074,24 @@ export class FlightScreen {
   // The ship-orders cluster (issue #26 / SPEC-0018): the targeted ship's
   // readout and the three AI command buttons, inside the weapons group
   // (SPEC-0025). Hidden while no ship is targeted (refreshOrdersHud).
+  // SPEC-0027 extends the readout to any lock — ship or asteroid — with
+  // the distance and the range state; the order buttons stay ship-only.
   private ordersCluster: HTMLElement | null = null;
   private ordersTargetText: HTMLElement | null = null;
+  private ordersRow: HTMLElement | null = null;
   private destroyOrderButton: HTMLButtonElement | null = null;
   private incapacitateOrderButton: HTMLButtonElement | null = null;
   private boardOrderButton: HTMLButtonElement | null = null;
   private lastOrdersHidden: boolean | null = null;
   private lastOrdersLabel = '';
+  // The readout's distance is rewritten every frame and flickers while the
+  // ship or target moves; the label is throttled to ~150ms (ordersLabelAt) and
+  // refreshed at once when the target changes (ordersLockName), so re-targeting
+  // never shows a stale readout. Display only — the assist and the ring fly on
+  // the live state.
+  private ordersLabelAt = 0;
+  private ordersLockName = '';
+  private lastOrdersRowVisible: boolean | null = null;
   private lastOrderButtonsKey = '';
 
   // --- weapons and effects (src/game/Weapons.ts, src/render/EffectsLayer.ts) ---
@@ -1447,6 +1485,7 @@ export class FlightScreen {
     this.ordersTargetText = ordersTarget;
     const ordersRow = document.createElement('div');
     ordersRow.className = 'flight-orders-row';
+    this.ordersRow = ordersRow;
     this.destroyOrderButton = this.makeOrderButton('destroy', 'Destroy');
     this.incapacitateOrderButton = this.makeOrderButton('incapacitate', 'Incapacitate');
     this.boardOrderButton = this.makeOrderButton('board', 'Board');
@@ -1523,6 +1562,9 @@ export class FlightScreen {
         onTargetNext: () => this.targetNextShip(),
         onTargetNearest: () => this.targetNearestShip(),
         onTargetEnemy: () => this.targetEnemyShip(),
+        // SPEC-0027: the touch path to the Approach action — the same
+        // toggle Space runs.
+        onApproach: () => this.toggleApproach(),
       });
       // Anchored to the map row, not the screen: the controls then sit above
       // the bottom bar in every orientation, however tall the bar wraps.
@@ -3080,8 +3122,18 @@ export class FlightScreen {
     }
     if (!this.shipTargetMarker) {
       this.shipTargetMarker = document.createElementNS(SVG_NS, 'circle');
-      this.shipTargetMarker.setAttribute('class', 'flight-target-ring');
       this.worldGroup.appendChild(this.shipTargetMarker);
+    }
+    // The relation's outline colour — the reference's ship-target-outline
+    // palette (interfaces.txt:151-157) — and the in-range mark (SPEC-0027
+    // REQ-0027.15): the dashed ring goes solid once the lock is inside the
+    // firing reach. Change-detected, like the position writes around it.
+    const relation = this.trafficShipRadarType(this.targetShip);
+    const inBand = this.currentLockStatus().state === 'in-range';
+    const cls = `flight-target-ring flight-target-ring--${relation}`
+      + (inBand ? ' flight-target-ring--in-range' : '');
+    if (this.shipTargetMarker.getAttribute('class') !== cls) {
+      this.shipTargetMarker.setAttribute('class', cls);
     }
     this.shipTargetMarker.setAttribute('cx', String(this.targetShip.state.x));
     this.shipTargetMarker.setAttribute('cy', String(this.targetShip.state.y));
@@ -3117,8 +3169,18 @@ export class FlightScreen {
     }
     if (!this.asteroidTargetMarker) {
       this.asteroidTargetMarker = document.createElementNS(SVG_NS, 'circle');
-      this.asteroidTargetMarker.setAttribute('class', 'flight-target-ring');
       this.worldGroup.appendChild(this.asteroidTargetMarker);
+    }
+    // The in-range mark (SPEC-0027 REQ-0027.15) — the asteroid carries no
+    // relation colour; the dashed ring goes solid inside the firing reach
+    // like the ship's. Read off the rock's own distance: a ship lock takes
+    // precedence for the assist, but this ring marks the rock itself.
+    const rockView = this.asteroidLock(instance);
+    const inBand = rockView !== null
+      && lockStatus(this.state, rockView, this.playerWeaponReach().maxRange).state === 'in-range';
+    const cls = 'flight-target-ring' + (inBand ? ' flight-target-ring--in-range' : '');
+    if (this.asteroidTargetMarker.getAttribute('class') !== cls) {
+      this.asteroidTargetMarker.setAttribute('class', cls);
     }
     this.asteroidTargetMarker.setAttribute('cx', String(instance.x));
     this.asteroidTargetMarker.setAttribute('cy', String(instance.y));
@@ -5521,6 +5583,23 @@ export class FlightScreen {
     // autopilots are mutually exclusive (REQ-0018.10), so the order branch
     // runs before the autopilot's.
     if (this.order) return this.orderInput();
+    // The Approach autopilot (SPEC-0027 / REQ-0027.8): close on the lock
+    // without the chase bound, then hold station inside the firing reach.
+    if (this.autopilot === 'approach') return this.approachAutopilotInput();
+    // The fire assist (SPEC-0027 / REQ-0027.3): fire held with a lock and
+    // nothing else owning the movement — no order (above), no autopilot
+    // (the branches below), no manual input (returned above) — the assist
+    // keeps the lock inside the firing reach. It yields per step: the manual
+    // rule above has already returned for any input this step. The gates
+    // mirror the fire command's (stepWeapons): game over, the map and a
+    // fired action's panel — a held fire key's auto-repeat can re-arm
+    // firingHeld after the ship is destroyed, and the assist must not fly
+    // the wreck.
+    if (!this.autopilot && this.firingHeld && !this.gameOver
+      && !this.mapOpen && !this.timerOverlay) {
+      const assist = this.targetLockAssist();
+      if (assist) return assist;
+    }
     if (!this.autopilot) return keyboard;
 
     if (this.autopilot === 'stop') {
@@ -6098,6 +6177,141 @@ export class FlightScreen {
     );
   }
 
+  // --- the target lock (issue #61 / SPEC-0027) --------------------------------
+
+  // The lock view: the selected target — a ship (taking precedence) or an
+  // asteroid, per the owner's "this also goes for asteroids" (REQ-0027.1).
+  // Null when nothing is selected or the lock is gone — the ship destroyed
+  // or left the system, the minable depleted (the gone rules read the
+  // traffic state here, with it). An asteroid's velocities are its own: a
+  // regular rock carries its drift, a minable carries its per-step orbital
+  // velocity (SystemScene's stepScene computes it the way the reference's
+  // Minable::Move does), so the lead tracks an orbiting minable instead of
+  // chasing its current spot — the owner's "maintain a decent orbit".
+  private lockView(): TargetLockView | null {
+    const ship = this.targetShip;
+    if (ship && !ship.dead && this.traffic.includes(ship)) {
+      return {
+        kind: 'ship',
+        x: ship.state.x,
+        y: ship.state.y,
+        vx: ship.state.vx,
+        vy: ship.state.vy,
+        gone: false,
+        name: ship.givenName,
+      };
+    }
+    const rock = this.targetAsteroid;
+    return this.asteroidLock(rock);
+  }
+
+  // The asteroid as a lock view (null when it is gone — a depleted minable
+  // has left the field). Shared by lockView and the asteroid marker's
+  // in-band mark (SPEC-0027).
+  private asteroidLock(rock: AsteroidInstance | null): TargetLockView | null {
+    if (!rock || (rock.minable && this.minableStates.get(rock)?.depleted)) return null;
+    return {
+      kind: 'asteroid',
+      x: rock.x,
+      y: rock.y,
+      vx: rock.vx,
+      vy: rock.vy,
+      gone: false,
+      name: rock.name,
+    };
+  }
+
+  // The lock's range state for the readout and the indicators (REQ-0027.2,
+  // REQ-0027.13).
+  private currentLockStatus(): ReturnType<typeof lockStatus> {
+    return lockStatus(this.state, this.lockView(), this.playerWeaponReach().maxRange);
+  }
+
+  // The fire assist's command for this step, or null when the assist does
+  // not apply (REQ-0027.3): no physics, no lock, or no guns aboard (the
+  // assist's job is keeping the ship inside its weapons' reach — an unarmed
+  // hull's reach reads zero). The manual-input and order/autopilot gates
+  // ride commandInput — they return before this is read.
+  private targetLockAssist(): FlightInput | null {
+    if (!this.physics) return null;
+    const lock = this.lockView();
+    if (!lock) return null;
+    const reach = this.playerWeaponReach();
+    if (reach.maxRange <= 0) return null;
+    return targetLockAssistInput(
+      this.state,
+      this.physics,
+      lock,
+      reach.maxRange,
+      reach.projectileSpeed,
+    );
+  }
+
+  // One step of the Approach autopilot (REQ-0027.8): close on the lock
+  // without the chase bound, then hold station inside the firing reach. The
+  // lock lost — destroyed or left (REQ-0027.10) — ends the approach with a
+  // report.
+  private approachAutopilotInput(): FlightInput {
+    const lock = this.lockView();
+    if (!lock || !this.physics) {
+      this.autopilot = null;
+      this.setStatusMessage('Approach ended — target lost.');
+      return { ...NO_INPUT };
+    }
+    const reach = this.playerWeaponReach();
+    return approachLockInput(
+      this.state,
+      this.physics,
+      lock,
+      reach.maxRange,
+      reach.projectileSpeed,
+    );
+  }
+
+  // The Approach action (REQ-0027.8-11) — Space or the touch button. It
+  // engages in the autopilot command slot: cancelling any active ship
+  // order (the one-command rule, REQ-0018.10) and replacing a stop/land/jump
+  // autopilot; any manual maneuver input cancels it (the existing autopilot
+  // rule in commandInput). Engaging it again toggles it off.
+  private toggleApproach(): void {
+    if (this.autopilot === 'approach') {
+      this.autopilot = null;
+      this.setStatusMessage('Approach cancelled.');
+      return;
+    }
+    if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
+    const lock = this.lockView();
+    if (!lock) {
+      // REQ-0027.11: a hint, nothing engaged. The message, not the status
+      // line — the per-frame status readout would overwrite it.
+      this.setStatusMessage('Target a ship (T) or click one, then Approach.');
+      return;
+    }
+    this.cancelShipOrder();
+    this.autopilot = 'approach';
+    this.setStatusMessage(`Approaching ${lock.name}…`);
+  }
+
+  // The target lock's live state — the e2e's assertions read it (the
+  // Approach autopilot's engagement, the lock's name and range state).
+  debugTargetLock(): {
+    approachActive: boolean;
+    lockName: string | null;
+    rangeState: LockRangeState | null;
+    dist: number;
+    firingHeld: boolean;
+  } {
+    const lock = this.lockView();
+    const status = this.currentLockStatus();
+    return {
+      approachActive: this.autopilot === 'approach',
+      lockName: lock?.name ?? null,
+      rangeState: lock ? status.state : null,
+      dist: status.dist,
+      firingHeld: this.firingHeld,
+    };
+  }
+
   private lastShipTransform = '';
   private lastShipOpacity = '';
   private lastShipWarpGlow: boolean | null = null;
@@ -6325,6 +6539,14 @@ export class FlightScreen {
     this.refreshNav();
     this.refreshControls();
     this.refreshOrdersHud();
+    // The touch Fire button's lock ring (SPEC-0027 REQ-0027.14): the ring
+    // tracks the lock's range state — none / out of the reach / in it.
+    if (this.touchControls) {
+      const lockState = this.currentLockStatus().state;
+      this.touchControls.setLockState(
+        lockState === 'none' ? 'none' : lockState === 'in-range' ? 'in' : 'out',
+      );
+    }
     this.updateWarpStreaks();
   }
 
@@ -6375,6 +6597,11 @@ export class FlightScreen {
       text = orderStatusText(this.order, this.order.target.givenName);
     } else if (this.autopilot === 'stop') {
       text = 'stopping…';
+    } else if (this.autopilot === 'approach') {
+      // The Approach autopilot's readout (SPEC-0027) — the lock's name,
+      // the way the orders' readout names theirs.
+      const lock = this.lockView();
+      text = lock ? `approaching ${lock.name}…` : 'approaching…';
     } else if (this.autopilot === 'land' && this.targetPlanet) {
       text = `flying to ${this.targetPlanet.planet.name}`;
     } else if (this.autopilot === 'jump' && this.warpTarget) {
@@ -6482,18 +6709,41 @@ export class FlightScreen {
   // runs 60×/sec and these writes land once per change.
   private refreshOrdersHud(): void {
     if (!this.ordersCluster || !this.ordersTargetText) return;
-    const ship = this.targetShip && !this.targetShip.dead ? this.targetShip : null;
-    const hidden = !ship;
+    // The cluster shows for any lock — ship or asteroid (SPEC-0027,
+    // REQ-0027.13); hidden while no lock exists.
+    const lock = this.lockView();
+    const hidden = !lock;
     if (hidden !== this.lastOrdersHidden) {
       this.ordersCluster.style.display = hidden ? 'none' : '';
       this.lastOrdersHidden = hidden;
     }
-    if (!ship) return;
-    const label = `Target: ${ship.givenName}`;
-    if (label !== this.lastOrdersLabel) {
+    if (!lock) return;
+    // The readout: the lock's name, its distance in world units and its
+    // range state (REQ-0027.13) — "Target: <name> — 1240u · in range". The
+    // distance is rewritten every frame and flickers while moving, so the
+    // label is throttled to ~150ms — but a changed target refreshes at once,
+    // so re-targeting never shows a stale readout (and the distance and state
+    // stay consistent, both riding the same write).
+    const status = this.currentLockStatus();
+    const label = `Target: ${lock.name} — ${Math.round(status.dist)}u · ${lockStateWords(status.state)}`;
+    const now = performance.now();
+    const targetChanged = lock.name !== this.ordersLockName;
+    if (label !== this.lastOrdersLabel
+      && (targetChanged || now - this.ordersLabelAt >= READOUT_THROTTLE_MS)) {
       this.ordersTargetText.textContent = label;
       this.lastOrdersLabel = label;
+      this.ordersLabelAt = now;
+      this.ordersLockName = lock.name;
     }
+    // The order buttons are ship-only — they are ship orders (REQ-0018);
+    // an asteroid lock shows the readout alone.
+    const ship = lock.kind === 'ship' ? this.targetShip : null;
+    const rowVisible = !!ship;
+    if (rowVisible !== this.lastOrdersRowVisible && this.ordersRow) {
+      this.ordersRow.style.display = rowVisible ? '' : 'none';
+      this.lastOrdersRowVisible = rowVisible;
+    }
+    if (!ship) return;
     // The gates: Destroy/Incapacitate need a flyable ship and a living
     // target; Board carries CanBoard's disabled gate (REQ-0018.4). The
     // active order's button lights up (the status readout names it too).
@@ -6962,12 +7212,24 @@ export class FlightScreen {
       this.engageStop();
       return true;
     }
+    // The Approach action (issue #61 / SPEC-0027): Space by default — the
+    // reference binds nothing to Space (keys.txt carries no SDLK_SPACE
+    // entry), so the binding costs no parity. Toggle: engaging it again
+    // cancels; manual input cancels (the autopilot rule). The toggle rides
+    // the press, not the auto-repeat: a held Space key repeats keydown at
+    // the OS rate, and an unguarded toggle would flicker on and off until
+    // the key lifts.
+    if (bindingMatches('approach', event)) {
+      event.preventDefault();
+      if (!event.repeat) this.toggleApproach();
+      return true;
+    }
     // The reference's jump key is 'j' (keys.txt:14 "Initiate hyperspace
-    // jump" 106) — and only 'j': keys.txt binds nothing to Space (no
-    // SDLK_SPACE entry), so Space is inert in the flight view as in the
-    // reference (issue #10, SPEC-0006). R's reference command is "Select
-    // nearest hostile ship" (keys.txt:16, 114), which the port does not
-    // model; R stays inert rather than jump.
+    // jump" 106) — and only 'j'. Space was inert here as in the reference
+    // (issue #10, SPEC-0006) until SPEC-0027 gave it the port's own
+    // Approach command. R's reference command is "Select nearest hostile
+    // ship" (keys.txt:16, 114), which the port does not model; R stays
+    // inert rather than jump.
     if (bindingMatches('jump', event)) {
       event.preventDefault();
       this.engageJump();
