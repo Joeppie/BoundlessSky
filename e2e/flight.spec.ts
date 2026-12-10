@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect, type Page } from '@playwright/test';
 
 // The flight view — the reference's command model: manual thrust/turn with
@@ -126,6 +127,7 @@ async function dismissVisibleConversation(page: Page): Promise<void> {
   }
 }
 
+// e2e-tier because: real key input (held W) drives the live flight loop; the speed readout rides the rendered HUD.
 test('manual flight: thrust accelerates, releasing coasts at constant speed', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -149,6 +151,7 @@ test('manual flight: thrust accelerates, releasing coasts at constant speed', as
   await expect(page.locator('.flight-status')).toHaveText('coasting');
 });
 
+// e2e-tier because: real key input (Shift+S) through the flight view key handling.
 test('Shift+S: the stop command brings the ship to a full stop', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -158,6 +161,7 @@ test('Shift+S: the stop command brings the ship to a full stop', async ({ page }
   expect(await speedReadout(page)).toBe(0);
 });
 
+// e2e-tier because: real pointer clicks on the star chart plus the flight-to-landing multi-screen ritual.
 test('click a planet to target it; L flies there and lands', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -221,6 +225,7 @@ test('click a planet to target it; L flies there and lands', async ({ page }) =>
   await expect(page.locator('.planet-menu-screen:not(.is-leaving) .planet-menu-title')).toHaveText('New Boston');
 });
 
+// e2e-tier because: real pointer input on the map overlay and the jump ritual across the system switch.
 test('star map: plot a course on the map, then the jump autopilot flies it', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -298,6 +303,7 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   }).toPass({ timeout: 20_000, intervals: [250] });
 });
 
+// e2e-tier because: real key input — the flight view key bindings under pressed and held keys.
 test('Space and R are not jump keys; J still jumps', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -345,6 +351,7 @@ test('Space and R are not jump keys; J still jumps', async ({ page }) => {
 // placeholder state). Two journeys: the stand-ins hold the sky while the
 // sprites never arrive, and they swap out once the sprites load.
 
+// e2e-tier because: content serving — every /content image fetch is aborted and the stand-ins must hold.
 test('sprite placeholders: a system whose sprites never arrive still reads as a system', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -373,6 +380,7 @@ test('sprite placeholders: a system whose sprites never arrive still reads as a 
   await expect(page.locator('.flight-traffic .flight-glow').first()).toBeVisible();
 });
 
+// e2e-tier because: real image loads from the content routes — the stand-ins swap once the sprites arrive.
 test('sprite placeholders: the stand-ins swap out once the sprites load', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -401,6 +409,7 @@ test('sprite placeholders: the stand-ins swap out once the sprites load', async 
 // state intact on close (issue #28 / SPEC-0015). The reference binds Esc
 // to its main menu; the owner chose the ships menu (issue #28) — the
 // journey pins the port's behaviour.
+// e2e-tier because: real key input (Escape) and the flight-to-ships-menu-to-flight multi-screen ritual.
 test('Escape in flight opens the ships menu, paused; closing returns to the same flight', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilotAndBuyShip(page);
@@ -460,6 +469,7 @@ test('Escape in flight opens the ships menu, paused; closing returns to the same
 // Space or a click keeps the warp looping (the Linger semantics,
 // owner-confirmed 2026-12-09); the ships menu (#28's surface) opens paused
 // over the break; expiry runs the system switch as before.
+// e2e-tier because: the jump multi-screen ritual — countdown, Linger and the ships menu mid-jump on the live loop.
 test('the warp interlude breaks the jump: countdown, Linger, ships menu, then the switch', async ({ page }) => {
   test.setTimeout(240_000);
   await startPilotAndBuyShip(page);
@@ -544,6 +554,7 @@ test('the warp interlude breaks the jump: countdown, Linger, ships menu, then th
 // alternative). The Menu button over an interrupted jump keeps the game's
 // warp state (Game.inWarp survives the flight view's unmount — the save is
 // refused in that limbo too), so the refusal reads in the menu's status.
+// e2e-tier because: real clicks and keys during warp; the refusal is read from the browser localStorage registry.
 test('saving during warp is refused with a clear message', async ({ page }) => {
   test.setTimeout(240_000);
   await startPilotAndBuyShip(page);

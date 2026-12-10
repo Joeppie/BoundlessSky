@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // The ship orders end to end (issue #26 / SPEC-0018): the three AI command
@@ -81,6 +82,7 @@ async function orderState(page: Page): Promise<{ kind: string; phase: string; ta
   );
 }
 
+// e2e-tier because: real button clicks and key input over the live combat loop until the kill lands.
 test('Destroy: the order pursues, fires automatically and destroys the target; manual input cancels it', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { hullFraction: 0.05 });
@@ -108,6 +110,7 @@ test('Destroy: the order pursues, fires automatically and destroys the target; m
     .toBe('destroyed');
 });
 
+// e2e-tier because: real button clicks over the live combat loop until the target disables and the order holds.
 test('Incapacitate: the order fires until the target is disabled, then holds', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { hullFraction: 0.05 });
@@ -128,6 +131,7 @@ test('Incapacitate: the order fires until the target is disabled, then holds', a
   expect(held!.targetName).toBe(name);
 });
 
+// e2e-tier because: real button clicks over the live approach and docking maneuvers until the repair lands.
 test('Board: the gate refuses a live target; a disabled friendly is boarded and repaired', async ({ page }) => {
   await bootToFlight(page);
   // The gate (REQ-0018.4): a live target cannot be boarded — the button
@@ -157,6 +161,7 @@ test('Board: the gate refuses a live target; a disabled friendly is boarded and 
   expect(ship!.hull).toBeLessThanOrEqual(ship!.maxHull);
 });
 
+// e2e-tier because: the board-to-parley multi-screen ritual over the live flight loop.
 test('Board: against a disabled enemy the order initiates, ends, and opens the parley (issue #31)', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { disabled: true });

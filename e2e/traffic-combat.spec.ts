@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect } from '@playwright/test';
 
 // The traffic combat pipeline end to end: the test swarm's hostile ships
@@ -6,6 +7,7 @@ import { test, expect } from '@playwright/test';
 // hold the AI at behavior level; this proves the wiring: spawn → aim → fire →
 // damage lands on the player's combatant.
 
+// e2e-tier because: the live combat loop — a spawned swarm fires and the damage shows on the rendered flight view.
 test('a hostile swarm shoots: damage or fire shows up within ten seconds', async ({ page }) => {
   await page.goto('/');
   await page.locator('.menu-screen .menu-button--primary').click();

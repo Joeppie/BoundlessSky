@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // The corner HUD (issue #50, SPEC-0024): fixed top-right, out of flow, never
@@ -70,6 +71,7 @@ async function hudScrollContribution(page): Promise<number> {
   });
 }
 
+// e2e-tier because: computed layout geometry and a real pointer click-through of the fixed corner element.
 test('the HUD is fixed, in the corner, and takes no clicks', async ({ page }) => {
   await reachShipyard(page);
   await settle(page);
@@ -103,6 +105,7 @@ test('the HUD is fixed, in the corner, and takes no clicks', async ({ page }) =>
   expect(under).toBe(false);
 });
 
+// e2e-tier because: measured element geometry — the header box versus the HUD box in a real viewport.
 test('the flight header reserves the HUD corner; the geometry holds', async ({ page }) => {
   await reachShipyard(page);
   await buyAndFly(page);
@@ -135,6 +138,7 @@ test('the flight header reserves the HUD corner; the geometry holds', async ({ p
   expect(await hudScrollContribution(page)).toBe(0);
 });
 
+// e2e-tier because: computed layout under the touch-controls flag — the stepped position in a real viewport.
 test('on touch the HUD steps below the fullscreen button', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
   await page.setViewportSize({ width: 844, height: 390 });
@@ -166,6 +170,7 @@ test('on touch the HUD steps below the fullscreen button', async ({ page }) => {
 
 // --- SPEC-0025 (issue #59): the fuel-capacity element -----------------------
 
+// e2e-tier because: measured element geometry — the readout box below the ring cluster in a real viewport.
 test('the fuel-capacity readout shows below the rings (SPEC-0025)', async ({ page }) => {
   await reachShipyard(page);
   await buyFirstShip(page);
@@ -205,6 +210,7 @@ test('the fuel-capacity readout shows below the rings (SPEC-0025)', async ({ pag
   await expect(page.locator('.corner-hud-energy, .corner-hud-heat')).toHaveCount(0);
 });
 
+// e2e-tier because: the omission is asserted on the rendered HUD after the live flight boot (a jsdom port is named in the inventory).
 test('a flagship without fuel capacity omits the fuel element (SPEC-0025)', async ({ page }) => {
   await reachShipyard(page);
   // The cheat menu (F2 — docs/LIMITS.md's testing tool): add the Dagger, a

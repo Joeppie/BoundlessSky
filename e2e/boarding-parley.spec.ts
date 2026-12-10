@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // The boarding parley end to end (issue #31 / SPEC-0020): boarding a
@@ -118,6 +119,7 @@ async function boardAndWaitForParley(page: Page, targetName: string) {
   return state!;
 }
 
+// e2e-tier because: the board order runs the live flight loop before the parley surface opens — a multi-screen ritual on real clicks.
 test('Acquiesce: a lone disabled enemy pays the demanded tribute and is left alone', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { disabled: true });
@@ -159,6 +161,7 @@ test('Acquiesce: a lone disabled enemy pays the demanded tribute and is left alo
   expect(await parleyState(page)).toBeNull();
 });
 
+// e2e-tier because: the ally check and the demand resolution ride the live flight loop — a multi-screen ritual on real clicks.
 test('Resist: a target with an ally alive and well refuses the demand', async ({ page }) => {
   await bootToFlight(page);
   // The ally first: a healthy same-government ship in-system (REQ-0020.3's
@@ -184,6 +187,7 @@ test('Resist: a target with an ally alive and well refuses the demand', async ({
   expect(ship!.disabled).toBe(true);
 });
 
+// e2e-tier because: the parley surface opens over the live flight view — a multi-screen ritual closed by real clicks.
 test('Leave: closing the parley without a demand pays nothing', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate', { disabled: true });

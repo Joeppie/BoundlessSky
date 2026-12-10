@@ -1,8 +1,10 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // The general rule: every action is a tappable button, not a keyboard shortcut.
 // This test drives the whole new-pilot flow with mouse clicks only.
 
+// e2e-tier because: the whole pilot-start ritual is driven by real pointer clicks across four screens.
 test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   await page.goto('/');
 
@@ -93,6 +95,7 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   expect(state.activeMissions).toContain('Intro [0]');
 });
 
+// e2e-tier because: real pointer clicks and typed text on the conversation name prompt (a jsdom port is named in the inventory).
 test('the name prompt confirm button follows the name fields', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });

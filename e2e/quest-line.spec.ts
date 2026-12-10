@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // End-to-end: the main quest line past the first offer. The headless walk
@@ -111,6 +112,7 @@ async function declineOffer(page: Page) {
   throw new Error('the decline conversation never reached [done]');
 }
 
+// e2e-tier because: the longest multi-screen ritual — every hop of land, conversation and offer in the quest chain.
 test('quest line: the transport chain from New Boston to Hestia', async ({ page }) => {
   await startPilotWithShuttle(page);
 

@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect, type Page } from '@playwright/test';
 
 // End-to-end: the full new-pilot flow — boot → NEW PILOT → scenario picker →
@@ -24,6 +25,7 @@ async function debugPlayer(page: Page) {
   });
 }
 
+// e2e-tier because: the full pilot-start ritual — menu, conversation, shipyard, quest — driven by real clicks.
 test('new pilot: start a scenario, buy a ship, accept the first quest', async ({ page }) => {
   await page.goto('/');
 
@@ -121,6 +123,7 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   expect(state.specialJames).toContain('old man');
 });
 
+// e2e-tier because: the pilot-start ritual decline branch, driven by real clicks across the same screens.
 test('new pilot: decline path keeps the pilot at the menu without a quest', async ({ page }) => {
   await page.goto('/');
 
