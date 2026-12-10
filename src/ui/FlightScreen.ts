@@ -173,6 +173,7 @@ import {
   asteroidFamily,
   boardDecision,
   canBoardAsteroid,
+  depletedRockDeparts,
   inSystemMinerals,
   jobShouldCancel,
   pickScavengeMineral,
@@ -184,6 +185,7 @@ import {
   stepDebrisFragments,
   STEPS_PER_SECOND,
   similarInSystemMinerals,
+  tetherDelta,
   type AsteroidJob,
   type AsteroidJobKind,
   type CrewAssignment,
@@ -1149,6 +1151,12 @@ export class FlightScreen {
     job: AsteroidJob | null;
     assignment: CrewAssignment | null;
   } | null = null;
+  // The tether's bookkeeping (REQ-0030.12/.13): the rock's position at the
+  // last step (the ship advances by the difference) and the deferral flag —
+  // a minable depleted while boarded departs at the panel's close, not at
+  // the depletion.
+  private panelRockPrev: { x: number; y: number } | null = null;
+  private panelDepletedPending = false;
   private asteroidPanelEl: HTMLElement | null = null;
   private asteroidPanelCrew: HTMLElement | null = null;
   private asteroidPanelJob: HTMLElement | null = null;
@@ -2725,9 +2733,15 @@ export class FlightScreen {
       : [];
     this.flotsamItems.push(...spawnFlotsam(drops, instance.x, instance.y, 0, 0, Math.random));
     // The minable leaves the field: its element hides (the collision list
-    // and the miners' targets filter depleted instances).
-    for (const entry of this.asteroidEls)
-      if (entry.instance === instance) entry.el.style.display = 'none';
+    // and the miners' targets filter depleted instances) — unless it is the
+    // boarded rock: REQ-0030.13 defers the departure to the panel's close,
+    // the body staying inert and visible meanwhile.
+    if (depletedRockDeparts(this.asteroidPanel?.instance === instance, true)) {
+      for (const entry of this.asteroidEls)
+        if (entry.instance === instance) entry.el.style.display = 'none';
+    } else {
+      this.panelDepletedPending = true;
+    }
     // The reference's explosion effects (Minable.cpp:254-264 — the minable's
     // `explode` lines); one explosion stands in for them.
     this.effects?.addExplosion(instance.x, instance.y, 0.8);
@@ -3650,6 +3664,8 @@ export class FlightScreen {
     panel.appendChild(actions);
     this.element.appendChild(panel);
     this.asteroidPanel = { index, instance, job: null, assignment: null };
+    this.panelRockPrev = { x: instance.x, y: instance.y };
+    this.panelDepletedPending = false;
     this.asteroidPanelEl = panel;
     this.audio.play('soft');
     this.refreshAsteroidPanel();
@@ -3659,6 +3675,16 @@ export class FlightScreen {
   // close is the leave: the job ends without its cancel message (the
   // panel going away is the feedback); the rock-gone interrupt posts one.
   private closeAsteroidPanel(message?: string): void {
+    // The boarded rock's deferral (REQ-0030.13): a minable depleted while
+    // boarded departs now — the close is when the ordinary departure takes
+    // the body (the payload already dropped at the depletion).
+    const panel = this.asteroidPanel;
+    if (panel && this.panelDepletedPending) {
+      for (const entry of this.asteroidEls)
+        if (entry.instance === panel.instance) entry.el.style.display = 'none';
+    }
+    this.panelDepletedPending = false;
+    this.panelRockPrev = null;
     if (this.asteroidPanel?.job) {
       this.asteroidPanel.job = null;
       this.asteroidPanel.assignment = null;
@@ -3755,8 +3781,7 @@ export class FlightScreen {
     if (!panel) return;
     const instance = panel.instance;
     const rockGone = !this.scene
-      || !this.scene.asteroids.includes(instance)
-      || (instance.minable && this.minableStates.get(instance)?.depleted === true);
+      || !this.scene.asteroids.includes(instance);
     if (jobShouldCancel({
       rockGone,
       systemChange: Boolean(this.landing) || Boolean(this.hyperspace),
@@ -3801,6 +3826,27 @@ export class FlightScreen {
     if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job);
     if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job);
     if (this.asteroidPanelCancel) this.asteroidPanelCancel.style.display = job ? '' : 'none';
+  }
+
+  private stepTether(): void {
+    const panel = this.asteroidPanel;
+    if (!panel || !this.state) {
+      this.panelRockPrev = null;
+      return;
+    }
+    const next = { x: panel.instance.x, y: panel.instance.y };
+    if (!this.panelRockPrev) {
+      this.panelRockPrev = next;
+      return;
+    }
+    // The coupling is positional (REQ-0030.12): the ship advances by the
+    // rock's per-step displacement — drift, ellipse or the wrap jump — and
+    // thrust stays free. The unmanned drift path runs before this and is
+    // unaffected: the displacement rides on top of it.
+    const delta = tetherDelta(this.panelRockPrev, next);
+    this.state.x += delta.dx;
+    this.state.y += delta.dy;
+    this.panelRockPrev = next;
   }
 
   // One engine step of the depletion fragments (REQ-0030.2) — the drift
@@ -5922,6 +5968,10 @@ export class FlightScreen {
     this.stepCaptainRepair();
     this.trackTakeoffGrace();
     if (this.scene) stepScene(this.scene);
+    // The tether (SPEC-0030 REQ-0030.12): the boarded ship advances with
+    // its rock — the rock's per-step displacement, the wrap jump included —
+    // right after the field moves.
+    this.stepTether();
     // The traffic flies on the same physics every step (the reference advances
     // every ship in Engine::Advance) — and the fleet rolls even with an empty
     // sky, because that is how ships arrive.

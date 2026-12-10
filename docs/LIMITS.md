@@ -184,8 +184,14 @@ orbital positions, animated asteroids.
   the hull's required crew, minimum one (the captain); a captain-only job
   incapacitates the ship (the disabled drift path, no controls) until the
   job ends, a spare-crew job leaves it flyable. Jobs are anchored to the
-  rock, not to distance (the rocks drift), and end when the rock depletes,
-  leaves the field or the ship lands/jumps. Components are saved (an
+  rock, not to distance (the rocks drift), and end when the rock leaves
+  the field or the ship lands/jumps — a minable depleted while boarded
+  leaves its body until the panel closes (REQ-0030.13). While the panel is
+  open the ship tethers to its rock (REQ-0030.12): the ship advances by
+  the rock's per-step displacement — the drift, the ellipse or the field's
+  4096 wrap jump, the ship warping with the rock — while thrust stays
+  free; an unmanned job carries the ship with the rock instead of stopping
+  it. Components are saved (an
   optional save field) and spent from the flight HUD at +25% of max hull
   each. A depleted minable sheds cosmetic rock fragments beside the
   reference's explosion and flotsam (DESIGN.md §10). Reductions: no

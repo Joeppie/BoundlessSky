@@ -130,13 +130,29 @@ note; it is never deleted.
   optional field (a blob without it reads 0, the harvested block's
   pattern).
 
-- REQ-0030.11 WHEN the boarded rock is depleted or leaves the field, or
-  WHEN the ship begins landing, hyperspace or a jump, or is destroyed, THE
-  SYSTEM SHALL cancel any running job and close the panel; a job is
-  anchored to its rock, not to distance — the rock's own drift never
-  cancels it (minables ride their ellipses and the field steps every
-  frame; a distance rule would cancel jobs within seconds on drift
-  alone).
+- REQ-0030.11 WHEN the boarded rock leaves the field, or WHEN the ship
+  begins landing, hyperspace or a jump, or is destroyed, THE SYSTEM SHALL
+  cancel any running job and close the panel; a job is anchored to its
+  rock, not to distance — the rock's own drift never cancels it (minables
+  ride their ellipses and the field steps every frame; a distance rule
+  would cancel jobs within seconds on drift alone). A minable depleted
+  while its panel is open leaves its body behind until the panel closes
+  (REQ-0030.13), so depletion alone no longer ends a job.
+- REQ-0030.12 WHILE the panel is open on a rock, THE SYSTEM SHALL drift the
+  ship with that rock: every engine step the ship's position advances by
+  the rock's per-step displacement — the regular drift, the minable's
+  ellipse motion, or the field's wrap jump (the reference's field repeats
+  every WRAP = 4096, AsteroidField.h's tiling; the port keeps the
+  periodicity in its centered square, docs/LIMITS.md, and the jump carries
+  the ship with the rock). The coupling is positional: thrust and turning
+  stay free while boarded. An unmanned job (REQ-0030.7) carries the ship
+  with the rock instead of bleeding it to a stop. The coupling ends when
+  the panel closes.
+- REQ-0030.13 A minable depleted while its panel is open SHALL NOT leave
+  the field while boarded: its payload drops once as flotsam, its body
+  stays in the field inert (out of collisions and targeting), any running
+  job continues on its own rules and the panel stays open; WHEN the panel
+  closes, THE SYSTEM SHALL let the ordinary departure take the body.
 
 ## Scenarios
 
@@ -217,6 +233,23 @@ executes it. Human review time goes to this section, not the code.
   WHEN it loads
   THEN the component count reads 0 (the harvested block's pattern).
 
+- Scenario: the tether carries the ship with its rock (REQ-0030.12; test
+  src/game/AsteroidOps.test.ts for the wrap-jump delta; the view's
+  application rides the verify-web-work pass)
+  GIVEN the panel open on a rock that moves or wraps
+  WHEN the field steps
+  THEN the ship's position advances by the rock's per-step displacement —
+  drift, ellipse or the 4096 wrap jump — while thrust and turning stay
+  free; the unmanned job carries the ship with the rock instead of
+  stopping it; closing the panel ends the coupling.
+- Scenario: a depleted boarded rock stays aboard (REQ-0030.13; test
+  src/game/AsteroidOps.test.ts for the departs decision; the deferral
+  rides the verify-web-work pass)
+  GIVEN the panel open on a minable
+  WHEN the minable is depleted
+  THEN its payload drops once as flotsam, its body stays in the field
+  inert, any job continues and the panel stays open; closing the panel
+  lets the ordinary departure take the body.
 - Scenario: jobs end with their rock (REQ-0030.11; test
   src/game/AsteroidOps.test.ts)
   GIVEN a running job
@@ -250,15 +283,21 @@ executes it. Human review time goes to this section, not the code.
       gaps, the orders bullet, the mining-hold bullet), the PARITY.md rows
       (all REQs)
 - [x] tests — the files below
+- [ ] src/game/AsteroidOps.ts + src/ui/FlightScreen.ts — the tether (the
+      per-step positional coupling, the wrap jump carrying the ship with
+      the rock, the unmanned drift carrying it) and the boarded rock's
+      deferral (depletion departs at close, not at depletion)
+      (REQ-0030.12, .13)
 
 ## Tests
 
 - src/game/Weapons.test.ts — REQ-0030.1 (the default parse; the pins that
   recorded the old default-0 gap update with it).
-- src/game/AsteroidOps.test.ts — REQ-0030.2, .4, .6, .7, .8, .9, .11 (the
-  fragment bands, the radius gate, the composition lines, the job
+- src/game/AsteroidOps.test.ts — REQ-0030.2, .4, .6, .7, .8, .9, .11, .12,
+  .13 (the fragment bands, the radius gate, the composition lines, the job
   completion/cancel and the crew assignment, the scavenge pick and chance,
-  the repair cap, the interruption rules).
+  the repair cap, the interruption rules, the tether delta across a wrap
+  jump, the departs decision).
 - src/game/KeyBindings.test.ts — REQ-0030.3 (the board row, the 'b'
   default, the reset) with the SPEC-0012 amendment.
 - src/game/SaveLoad.test.ts — REQ-0030.10 (the round-trip; the blob
@@ -285,6 +324,14 @@ executes it. Human review time goes to this section, not the code.
      ship-only ("Board selected ship", keys.txt:11); the port's board
      command also boards a locked rock inside the board radius. The ship
      path is unchanged.
+  4. The tether and the boarded rock's persistence — the reference has no
+     boarding at all, and its depleted minables leave the field with their
+     explosion (AsteroidField.cpp's Step erases them); the owner asked for
+     the ship to drift with its rock — the field's 4096 wrap kept (the
+     reference tiles it, AsteroidField.h; the port keeps the periodicity
+     in its centered square) and the wrap jump carrying the ship with the
+     rock — and for a boarded rock never to vanish mid-job (the owner's
+     decision 2026-12-10, the decision page).
 - The crew reading is minimal and scoped: crew = the hull's required crew
   (minimum 1 — the captain), spare = the difference, no hired-crew model.
   Issue #32's crew vision (roles, food, rumors, the Ebon Hawk layer)

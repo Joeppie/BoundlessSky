@@ -48,6 +48,24 @@ export const SCAVENGE_SECONDS = 10;
 export const SCAVENGE_CHANCE = 0.25;
 export const SCAVENGE_AMOUNT = 1;
 
+// The tether's per-step coupling (REQ-0030.12): the boarded ship advances
+// by its rock's displacement. A wrap jump reads as the jump it is (the
+// reference's field repeats every WRAP — AsteroidField.h — and the ship
+// warps with the rock); drift and ellipse motion read as themselves.
+export function tetherDelta(
+  prev: { x: number; y: number },
+  next: { x: number; y: number },
+): { dx: number; dy: number } {
+  return { dx: next.x - prev.x, dy: next.y - prev.y };
+}
+
+// The boarded rock's deferral (REQ-0030.13): a depleted minable departs
+// the field only when it is no longer boarded — while the panel is open
+// its body stays, inert and visible, until the close.
+export function depletedRockDeparts(boarded: boolean, depleted: boolean): boolean {
+  return depleted && !boarded;
+}
+
 // One repair component restores this fraction of the ship's maximum hull
 // (REQ-0030.9) — the owner's ask fixes the use, not the amount; flagged.
 export const REPAIR_PART_HULL_FRACTION = 0.25;

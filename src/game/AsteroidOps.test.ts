@@ -19,6 +19,7 @@ import {
   assignCrew,
   boardDecision,
   canBoardAsteroid,
+  depletedRockDeparts,
   inSystemMinerals,
   jobShouldCancel,
   jobTotalSteps,
@@ -30,6 +31,7 @@ import {
   startAsteroidJob,
   stepAsteroidJob,
   stepDebrisFragments,
+  tetherDelta,
 } from './AsteroidOps';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
 import type { AsteroidFamily, AsteroidJobKind, BoardDecision } from './AsteroidOps';
@@ -118,6 +120,26 @@ describe('the board gate and the dispatch decision (REQ-0030.3, .4)', () => {
       .toBe('hint-too-far');
     expect(boardDecision({ shipLocked: false, asteroidLocked: false, asteroidInRange: false }))
       .toBe('hint-none');
+  });
+});
+
+describe('the tether and the boarded rock (REQ-0030.12, .13)', () => {
+  it('the tether delta is the rock\'s per-step displacement, the wrap jump included', () => {
+    // A regular drift step reads as itself.
+    expect(tetherDelta({ x: 10, y: 10 }, { x: 10.25, y: 9.5 }))
+      .toEqual({ dx: 0.25, dy: -0.5 });
+    // A wrap jump reads as the jump: the rock at the square's edge stepping
+    // past it lands at the far side, and the ship warps with it.
+    const jump = tetherDelta({ x: 2040, y: 0 }, { x: -2048, y: 0 });
+    expect(jump.dx).toBe(-4088);
+    expect(jump.dy).toBe(0);
+  });
+
+  it('a depleted minable departs only when it is no longer boarded', () => {
+    expect(depletedRockDeparts(true, true)).toBe(false);
+    expect(depletedRockDeparts(false, true)).toBe(true);
+    expect(depletedRockDeparts(true, false)).toBe(false);
+    expect(depletedRockDeparts(false, false)).toBe(false);
   });
 });
 
