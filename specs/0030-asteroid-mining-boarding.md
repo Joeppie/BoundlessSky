@@ -43,8 +43,9 @@ Reference: endless-sky v0.11.4 (the pinned submodule):
 - AI.cpp:95-105 — CanBoard: the ship board path REQ-0030.3 leaves
   unchanged (the Board button's path — SPEC-0018, the parley — SPEC-0020).
 - Ship.cpp:2424-2430 — the friendly board's repair-to-undisable clamp.
-  Contrast only: the repair component's +25%-of-max formula is original,
-  not this clamp.
+  Contrast only: the repair component's +10%-of-max formula is original,
+  not this clamp (the owner's "minimum required to fly" anchor is an open
+  reading — REQ-0030.9, flagged).
 - The reference has no asteroid boarding, no component crafting, no
   manual mining of regular asteroids and no break-up fragments — those
   are original mechanics on the owner's request, recorded in DESIGN.md
@@ -99,9 +100,15 @@ note; it is never deleted.
   it, then the menu should open"). The approach closes to the landing
   distance — the rock's radius plus a margin, the ship visibly at the
   rock — not to the board band's edge; the board command activated inside
-  the board radius but outside the landing distance docks first. Pure
-  pursuit cannot hold a band around a moving rock — the ship must ride the
-  rock's motion. The approach rides the autopilot command slot (the
+  the board radius but outside the landing distance docks first. The ship
+  lands sitting straight on the rock — its nose along the rock-ship
+  radial, pointing away from the rock, the belly to the surface — not at
+  whatever angle the closing approach left it (the owner, 2026-12-10: "I
+  want the docking to occur by sitting straight on the comet, rather than
+  on its side"); the velocity-matching steering faces the ship along the
+  closing error, which on an orbiting rock reads sideways to the surface,
+  so the landing seats the ship radially. Pure pursuit cannot hold a band
+  around a moving rock — the ship must ride the rock's motion. The approach rides the autopilot command slot (the
   one-command rule, REQ-0018.10); any manual maneuver key, a re-press of
   the board command, the rock leaving the field or depleting, or a phase
   change ends it; the re-press cancels with a report.
@@ -129,8 +136,13 @@ note; it is never deleted.
   minerals that family resembles.
 
 - REQ-0030.7 WHEN Make repair component is activated on a boarded rock THE
-  SYSTEM SHALL start a 60-second job (the owner's "1 minute") timed in
-  engine steps and assign exactly one crew member to it — a spare when the
+  SYSTEM SHALL start a job timed in engine steps whose duration reads the
+  ship's crew count — one crew member (the captain alone) takes the
+  owner's full 60 seconds ("1 minute"), each further crew member drops it
+  asymptotically toward a 10-second floor (the owner, 2026-12-10: "if you
+  have more crew, it drops down asymptotically, so its still a minimum of
+  10 seconds ... if you have 300 crew, you dont magically make a repair kit
+  in 0.1 seconds") — and assign exactly one crew member to it — a spare when the
   ship carries crew beyond the captain, otherwise the captain — and WHEN
   the captain is the assigned member THE SYSTEM SHALL incapacitate the
   ship (no controls, drifting, the disabled drift path) until the job
@@ -140,7 +152,10 @@ note; it is never deleted.
   member.
 
 - REQ-0030.8 WHEN Mine is activated on a regular asteroid THE SYSTEM SHALL
-  start a 10-second job; WHEN it completes THE SYSTEM SHALL roll the
+  start a job whose duration reads the ship's crew count on the same
+  asymptotic shape — one crew member takes 30 seconds ("it starts with 30",
+  the owner, 2026-12-10), each further crew member drops it toward a
+  2-second floor; WHEN it completes THE SYSTEM SHALL roll the
   scavenge chance (25%): on success it SHALL add one unit of an in-system
   mineral to the fleet hold through the harvested-outfit path — preferring
   the in-system minerals the rock's family resembles, else any in-system
@@ -152,7 +167,11 @@ note; it is never deleted.
 - REQ-0030.9 WHEN the ship carries at least one repair component and its
   hull is below maximum THE SYSTEM SHALL offer a repair action on the
   flight HUD; WHEN it is activated THE SYSTEM SHALL consume one component
-  and restore 25% of the ship's maximum hull, capped at the maximum.
+  and restore 10% of the ship's maximum hull, capped at the maximum (the
+  owner, 2026-12-10: "+10% for each further repair made", one kit per
+  attempt). The owner's "max repair to minimum required to fly the ship
+  +10%" anchor — whether the restore is also bounded by the ship's minimum
+  flyable hull (the disable threshold) — is an open reading, flagged.
 
 - REQ-0030.10 THE SYSTEM SHALL read the flagship's crew as its hull's
   required crew, minimum one (the captain — the pilot), the spare crew
@@ -277,6 +296,14 @@ executes it. Human review time goes to this section, not the code.
   completes the component count rises by one and the crew returns; WHEN
   Cancel runs instead the count is unchanged and the crew returns.
 
+- Scenario: the job time reads the crew count (REQ-0030.7, REQ-0030.8;
+  test src/game/AsteroidOps.test.ts)
+  GIVEN a craft job at one crew member
+  WHEN the duration is read
+  THEN it is the owner's full minute, and each further crew member drops it
+  asymptotically toward the 10 s floor (the mine job: 30 s down to a 2 s
+  floor) — the floor holding at any crew count, never a fractional second.
+
 - Scenario: the scavenge roll (REQ-0030.8; test src/game/AsteroidOps.test.ts)
   GIVEN a "small metal" rock and a system carrying iron and silicon
   minables
@@ -292,7 +319,7 @@ executes it. Human review time goes to this section, not the code.
   src/game/AsteroidOps.test.ts, src/game/SaveLoad.test.ts)
   GIVEN a hull at half its maximum and one component
   WHEN the repair action runs
-  THEN the hull rises by 25% of the maximum, capped at it, and the count
+  THEN the hull rises by 10% of the maximum, capped at it, and the count
   drops by one; GIVEN a save blob without the field
   WHEN it loads
   THEN the component count reads 0 (the harvested block's pattern).
@@ -379,6 +406,15 @@ executes it. Human review time goes to this section, not the code.
       the review's finding 4); the panel off-center so the ship stays
       visible (REQ-0030.5); the e2e boarding-approach leg, the convergence
       and real-field pins, the tether and closing pins
+- [x] FlightScreen + AsteroidOps — the owner's live-pass amendments
+      (2026-12-10): the docking seat — the ship lands sitting straight on
+      the rock (nose along the rock-ship radial, away from it), not at the
+      approach's oblique angle (REQ-0030.4); the job times read the crew
+      count — jobSeconds' floor + (base − floor)/crew, the craft job 60 s
+      to a 10 s floor, the mine job 30 s to a 2 s floor (REQ-0030.7, .8);
+      the repair component restores +10% of max hull per kit, the
+      "minimum required to fly" anchor an open reading (REQ-0030.9); the
+      docking-seat and crew-scaling pins, the repair pin updated
 
 ## Tests
 
@@ -432,15 +468,18 @@ executes it. Human review time goes to this section, not the code.
   incapacitated") and is the explicit go-ahead #32 demands, scoped to it.
   The parley's existing crew note (SPEC-0020 — "no crew model to receive
   them") stands.
-- No material consumption: a component costs its 60 seconds and the crew
-  assignment, nothing else — the owner listed those costs and no rock
-  quantity; the rock is the workplace. Flagged for the owner: if rocks
-  should deplete into crafting, the minable's hull is the material pool
-  ready to read.
+- No material consumption: a component costs its craft time (crew-scaled,
+  below) and the crew assignment, nothing else — the owner listed those
+  costs and no rock quantity; the rock is the workplace. Flagged for the
+  owner: if rocks should deplete into crafting, the minable's hull is the
+  material pool ready to read.
 - Tuning numbers, the owner's to adjust at review: the craft job is the
-  owner's stated 1 minute; the mine job (10 s), the scavenge chance
-  (25%), the harvest (1 unit — "small chance, small harvest" are the
-  owner's words, the numbers ours), the repair (+25% of max hull), the
+  owner's stated 1 minute at one crew member, dropping asymptotically to a
+  10 s floor with more crew (the owner's 2026-12-10 amendment); the mine
+  job starts at 30 s and floors at 2 s on the same shape; the scavenge
+  chance (25%), the harvest (1 unit — "small chance, small harvest" are the
+  owner's words, the numbers ours), the repair (+10% of max hull per kit,
+  the "minimum required to fly" anchor an open reading), the
   board radius (rock radius + 40, mirroring BOARD_APPROACH_RADIUS) and
   the fragments (3, scale 0.3-0.5, 2.5-4 s) are the port's picks. The
   family table: the eleven metal minerals (Aluminum, Copper, Gold, Iron,

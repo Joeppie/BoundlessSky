@@ -12,9 +12,11 @@ import {
   BOARD_MIN_CLOSING,
   DEBRIS_COUNT,
   REPAIR_COMPONENT_SECONDS,
+  REPAIR_MIN_SECONDS,
   REPAIR_PART_HULL_FRACTION,
   SCAVENGE_AMOUNT,
   SCAVENGE_CHANCE,
+  SCAVENGE_MIN_SECONDS,
   SCAVENGE_SECONDS,
   STEPS_PER_SECOND,
   applyRepairPart,
@@ -26,6 +28,7 @@ import {
   depletedRockDeparts,
   inSystemMinerals,
   jobShouldCancel,
+  jobSeconds,
   jobTotalSteps,
   mineralFamily,
   pickScavengeMineral,
@@ -77,11 +80,36 @@ function minableDef(payloads: string[]): MinableInfo {
 }
 
 describe('the job timing (REQ-0030.7, .8)', () => {
-  it('the repair job is the owner\'s minute and the mine job the small time', () => {
+  it('one crew member takes the full base — the repair minute, the mine half', () => {
     expect(REPAIR_COMPONENT_SECONDS).toBe(60);
-    expect(jobTotalSteps('repair')).toBe(60 * STEPS_PER_SECOND);
-    expect(SCAVENGE_SECONDS).toBe(10);
-    expect(jobTotalSteps('scavenge')).toBe(10 * STEPS_PER_SECOND);
+    expect(SCAVENGE_SECONDS).toBe(30);
+    expect(jobTotalSteps('repair', 1)).toBe(60 * STEPS_PER_SECOND);
+    expect(jobTotalSteps('scavenge', 1)).toBe(30 * STEPS_PER_SECOND);
+  });
+
+  it('more crew drops the time asymptotically toward the floor', () => {
+    // The owner's 2026-12-10 amendment: "if you have more crew, it drops
+    // down asymptotically, so its still a minimum of 10 seconds ... if you
+    // have 300 crew, you dont magically make a repair kit in 0.1 seconds."
+    // The shape is floor + (base − floor)/crew: n=1 reads the base, the
+    // floor holds however large the crew.
+    expect(jobSeconds('repair', 1)).toBe(60);
+    expect(jobSeconds('repair', 2)).toBe(35);
+    expect(jobSeconds('repair', 5)).toBe(20);
+    expect(jobSeconds('repair', 10)).toBe(15);
+    expect(jobSeconds('repair', 300)).toBeCloseTo(10 + 50 / 300, 6);
+    expect(jobSeconds('repair', 300)).toBeGreaterThanOrEqual(REPAIR_MIN_SECONDS);
+    // The mine job: starts at 30, floors at 2.
+    expect(jobSeconds('scavenge', 1)).toBe(30);
+    expect(jobSeconds('scavenge', 2)).toBe(16);
+    expect(jobSeconds('scavenge', 300)).toBeCloseTo(2 + 28 / 300, 6);
+    expect(jobSeconds('scavenge', 300)).toBeGreaterThanOrEqual(SCAVENGE_MIN_SECONDS);
+    // Monotone — more crew never slows the job, and the floor is never crossed.
+    expect(jobSeconds('repair', 4)).toBeLessThan(jobSeconds('repair', 3));
+    expect(jobSeconds('scavenge', 1000)).toBeGreaterThanOrEqual(SCAVENGE_MIN_SECONDS);
+    // A zero or fractional crew reads at minimum one (the captain).
+    expect(jobSeconds('repair', 0)).toBe(60);
+    expect(jobSeconds('repair', 2.5)).toBeCloseTo(jobSeconds('repair', 2), 6);
   });
 
   it('a job completes at exactly its step count and not before', () => {
@@ -518,14 +546,14 @@ describe('the scavenge pick (REQ-0030.8)', () => {
 });
 
 describe('the repair application (REQ-0030.9)', () => {
-  it('one component restores a quarter of the maximum, capped', () => {
-    expect(REPAIR_PART_HULL_FRACTION).toBe(0.25);
+  it('one component restores a tenth of the maximum, capped', () => {
+    expect(REPAIR_PART_HULL_FRACTION).toBe(0.10);
     const r = applyRepairPart(400, 800);
-    expect(r.hull).toBeCloseTo(600, 6);
-    expect(r.repaired).toBeCloseTo(200, 6);
+    expect(r.hull).toBeCloseTo(480, 6);
+    expect(r.repaired).toBeCloseTo(80, 6);
     expect(r.consumed).toBe(true);
-    // At 700/800 the quarter caps at the maximum.
-    const capped = applyRepairPart(700, 800);
+    // At 750/800 the tenth caps at the maximum.
+    const capped = applyRepairPart(750, 800);
     expect(capped.hull).toBe(800);
     expect(capped.consumed).toBe(true);
   });

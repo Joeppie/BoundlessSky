@@ -56,13 +56,23 @@ export function boardClosingSpeed(dist: number): number {
   return Math.min(BOARD_MAX_CLOSING, Math.max(BOARD_MIN_CLOSING, dist / BOARD_APPROACH_SECONDS));
 }
 
-// The repair-component job (REQ-0030.7): the owner's stated minute.
+// The repair-component job (REQ-0030.7): the owner's stated minute — the
+// time a single crew member (the captain alone) takes. More crew drops it
+// asymptotically toward the floor (the owner, 2026-12-10: "if you have more
+// crew, it drops down asymptotically, so its still a minimum of 10 seconds
+// ... if you have 300 crew, you dont magically make a repair kit in 0.1
+// seconds").
 export const REPAIR_COMPONENT_SECONDS = 60;
+export const REPAIR_MIN_SECONDS = 10;
 
-// The scavenge mine job (REQ-0030.8): the owner's "small time" — 10
-// seconds; the chance and the harvest are the port's reads of "small
-// chance, small harvest" (flagged for the owner).
-export const SCAVENGE_SECONDS = 10;
+// The scavenge mine job (REQ-0030.8): the owner's 2026-12-10 amendment —
+// "same with mining a 'roid, minimum of 2 seconds there, and it starts with
+// 30": one crew member takes 30 seconds, more crew drops it asymptotically
+// toward the 2-second floor (the same shape as the repair job); the chance
+// and the harvest are the port's reads of "small chance, small harvest"
+// (flagged for the owner).
+export const SCAVENGE_SECONDS = 30;
+export const SCAVENGE_MIN_SECONDS = 2;
 export const SCAVENGE_CHANCE = 0.25;
 export const SCAVENGE_AMOUNT = 1;
 
@@ -108,8 +118,10 @@ export function depletedRockDeparts(boarded: boolean, depleted: boolean): boolea
 }
 
 // One repair component restores this fraction of the ship's maximum hull
-// (REQ-0030.9) — the owner's ask fixes the use, not the amount; flagged.
-export const REPAIR_PART_HULL_FRACTION = 0.25;
+// (REQ-0030.9) — the owner's 2026-12-10 amendment: "+10% for each further
+// repair made", one kit per attempt. The "minimum required to fly" anchor
+// (the disable threshold) is the owner's open reading; flagged.
+export const REPAIR_PART_HULL_FRACTION = 0.10;
 
 // The depletion fragments (REQ-0030.2): three cosmetic rocks per depleted
 // minable — the owner asked to see the rocks break up; the reference
@@ -143,9 +155,22 @@ export interface AsteroidJob {
   assignedCrew: 'spare' | 'captain';
 }
 
-export function jobTotalSteps(kind: AsteroidJobKind): number {
-  const seconds = kind === 'repair' ? REPAIR_COMPONENT_SECONDS : SCAVENGE_SECONDS;
-  return seconds * STEPS_PER_SECOND;
+// The job's duration in seconds for a given crew count (REQ-0030.7/.8, the
+// owner's 2026-12-10 amendment): one crew member (the captain alone) takes
+// the full base time; each further crew member drops it asymptotically
+// toward the floor — floor + (base − floor)/crew — so the time never dips
+// below the floor however large the crew ("if you have 300 crew, you dont
+// magically make a repair kit in 0.1 seconds"). The base above the floor is
+// divided by the crew count: n=1 reads the base, n→∞ reads the floor.
+export function jobSeconds(kind: AsteroidJobKind, crewCount: number): number {
+  const n = Math.max(1, Math.floor(crewCount));
+  const base = kind === 'repair' ? REPAIR_COMPONENT_SECONDS : SCAVENGE_SECONDS;
+  const floor = kind === 'repair' ? REPAIR_MIN_SECONDS : SCAVENGE_MIN_SECONDS;
+  return floor + (base - floor) / n;
+}
+
+export function jobTotalSteps(kind: AsteroidJobKind, crewCount: number): number {
+  return jobSeconds(kind, crewCount) * STEPS_PER_SECOND;
 }
 
 // The crew assignment (REQ-0030.7, REQ-0030.10): the ship's crew is its
@@ -188,7 +213,7 @@ export function startAsteroidJob(
     kind,
     asteroidIndex,
     elapsedSteps: 0,
-    totalSteps: jobTotalSteps(kind),
+    totalSteps: jobTotalSteps(kind, assignment.crewCount),
     assignedCrew: assignment.assigned,
   };
   return { job, assignment };

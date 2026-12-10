@@ -3639,6 +3639,19 @@ export class FlightScreen {
   // view and not modal — the flight keys reach the ship.
   private openAsteroidPanel(instance: AsteroidInstance, index: number): void {
     if (this.asteroidPanel?.instance === instance) return;
+    // The docking seat (REQ-0030.4, the owner's 2026-12-10 direction: "the
+    // docking to occur by sitting straight on the comet, rather than on its
+    // side"): the ship lands with its nose along the rock-ship radial —
+    // pointing away from the rock, the tail to the surface, the ship sitting
+    // on it — not at whatever angle the closing approach left it. The
+    // velocity-matching steering faces the ship along the closing error,
+    // which on an orbiting rock reads oblique to the surface; the landing
+    // seats it radially. facing is in angle steps; facingToward reads degrees.
+    if (this.state) {
+      this.state.facing = degreesToSteps(
+        facingToward(instance.x, instance.y, this.state.x, this.state.y),
+      );
+    }
     // Switching rocks mid-job ends the job — with a message, not silently
     // (the review's finding 4): the crew returns, no component is made.
     const prev = this.asteroidPanel;
