@@ -2486,12 +2486,13 @@ export class FlightScreen {
 
   // The Linger gesture (REQ-0026.2): Space or a click during the interlude
   // keeps the warp looping — the countdown restarts from full. No-op outside
-  // the interlude phase.
+  // the interlude phase. The confirmation sound is the caller's: a held
+  // Space repeats the key at the OS rate, and the sound rides the discrete
+  // presses and clicks only.
   private lingerWarp(): void {
     if (!this.hyperspace || this.hyperspace.phase !== 'interlude') return;
     this.hyperspace.interludeSteps = WARP_INTERLUDE_STEPS;
     this.hyperspace.interludeElapsed = 0;
-    this.audio.play('soft');
     this.showWarpInterlude();
   }
 
@@ -7184,6 +7185,7 @@ export class FlightScreen {
     // restarts. No steering gesture runs in the interlude (the ship is
     // committed to the jump), so this stands in for the hyperspace guard below.
     if (this.hyperspace?.phase === 'interlude') {
+      this.audio.play('soft');
       this.lingerWarp();
       return;
     }
@@ -7398,8 +7400,11 @@ export class FlightScreen {
     // during the interlude keeps the warp looping — the countdown restarts.
     // keys.txt binds nothing to Space in the flight view (SPEC-0006), so this
     // is the key's only job here; the overlays above already took the keyboard.
+    // A held Space repeats at the OS rate — the repeat keeps the warp looping
+    // too, but the confirmation sound rides the discrete presses only.
     if (this.hyperspace?.phase === 'interlude' && event.key === ' ') {
       event.preventDefault();
+      if (!event.repeat) this.audio.play('soft');
       this.lingerWarp();
       return true;
     }
