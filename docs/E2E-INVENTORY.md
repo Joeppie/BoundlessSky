@@ -33,7 +33,7 @@ Reading the columns:
 | corner-hud.spec.ts | fast | 5 | 4 | 2 | keep e2e |
 | flight-info.spec.ts | fast | 2 | 4 | 2 | keep e2e |
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
-| key-bindings.spec.ts | fast | 2 | 2 | 0 | keep e2e |
+| key-bindings.spec.ts | fast | 3 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 3 | 8 | 5 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -47,7 +47,7 @@ Reading the columns:
 | target-lock.spec.ts | full | 6 | 6 | 1 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-17 spec files, 48 tests: 10 fast (30 tests), 7 full (18 tests).
+17 spec files, 49 tests: 10 fast (31 tests), 7 full (18 tests).
 
 ## Per-test laws
 
@@ -109,12 +109,13 @@ The flight critical path: thrust/coast/stop, target and land, star-map course, j
 
 #### key-bindings.spec.ts
 
-Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions.
+Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions; the defaults parity pass (SPEC-0029).
 
 | test | binding | verdict |
 | --- | --- | --- |
 | the options screen: rows, capture, cancel, clear, conflict, the menu-key confirmation, reset | real key capture — the options screen records physical key presses and cancels them. | port to jsdom (Phase 1+ candidate) |
 | rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores | real key input honoured in the flight view, and the rebind persists across a page reload. | keep e2e |
+| the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029) | real key input — the reference's default binding set under pressed and held keys in the live flight view. | keep e2e |
 
 #### mobile.spec.ts
 

@@ -239,6 +239,7 @@ async function speedReadout(page: Page): Promise<number> {
   return parseInt(text ?? '0', 10);
 }
 
+// e2e-tier because: real key input — the reference's default binding set under pressed and held keys in the live flight view.
 test('the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029)', async ({ page }) => {
   test.setTimeout(180_000);
   await page.goto('/');
@@ -271,9 +272,11 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   // The freed and unmodeled keys do nothing (REQ-0029.3): H — the old hail
   // key, now unbound (the reference's H is "Fleet: Hold position", a
   // command the port does not model; docs/LIMITS.md) — and R (nearest
-  // hostile, inert since SPEC-0006). The settle window gives a stray
-  // engage the same chance flight.spec.ts's Space/R test gives it before
-  // calling it inert.
+  // hostile, inert since SPEC-0006). An unbound key has no dispatch path
+  // at all (the binding table pins it — KeyBindings.test.ts), so the
+  // observables are read right after the presses: no settle window for a
+  // misfire that has no code path to happen in (REQ-0028.5 — poll the
+  // state; a fixed wait is a premise gate only).
   const snapshot = async () => ({
     message: (await page.locator('.flight-message').textContent()) ?? '',
     kicker: await page.locator('.flight-kicker').allTextContents(),
@@ -282,7 +285,6 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   const before = await snapshot();
   await page.keyboard.press('h');
   await page.keyboard.press('r');
-  await page.waitForTimeout(1500);
   expect(await snapshot()).toEqual(before);
   await expect(page.locator('.map-overlay')).toBeHidden();
   await expect(page.locator('.playerinfo-screen')).toBeHidden();
