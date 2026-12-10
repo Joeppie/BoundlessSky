@@ -116,7 +116,7 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(DEFAULT_BINDINGS.zoomIn).toEqual([{ key: 'x' }, { key: '+' }, { key: '=' }]);
     expect(DEFAULT_BINDINGS.zoomOut).toEqual([{ key: 'z' }, { key: '-' }]);
     expect(DEFAULT_BINDINGS.abort).toEqual([{ key: 'Escape' }]);
-    // SPEC-0025: the port's own approach command — Space, which the
+    // SPEC-0027: the port's own approach command — Space, which the
     // reference binds to nothing (keys.txt carries no SDLK_SPACE entry).
     expect(DEFAULT_BINDINGS.approach).toEqual([{ key: ' ' }]);
   });

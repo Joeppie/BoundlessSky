@@ -1,5 +1,5 @@
 // The target-lock assist — the fire-held range-keeping and the Approach
-// action (issue #61 / SPEC-0025). The owner's ask: "when you press fire and
+// action (issue #61 / SPEC-0027). The owner's ask: "when you press fire and
 // have a target, I want the ship to automatically make choices/inputs that
 // DO NOT disrupt the target lock. I.e. if target is in front and moving
 // away, thrust so as to match it speed so the expectation is that roughly
@@ -8,7 +8,7 @@
 //
 // The reference has no player-side counterpart — it never auto-flies the
 // player's ship (issue #26's premise) — so this is an original mechanic
-// (SPEC-0025's Deviations), built from the pieces the port already carries:
+// (SPEC-0027's Deviations), built from the pieces the port already carries:
 //   - the pursuit steering: TrafficCombat.ts (leadPoint, attackMoveInput,
 //     turnToward) — the same reads the destroy order (SPEC-0018) and the
 //     traffic AI run;
@@ -19,7 +19,7 @@
 //     90-step projection at the reference's 60 steps per second. The hold
 //     target is the raw weapon range — the owner's "fire range" — not the
 //     reference's 1.5× target-selection extension (AI.cpp:3849-3850;
-//     SPEC-0025's Deviations).
+//     SPEC-0027's Deviations).
 //
 // The lock is the selected target — a ship or an asteroid (the owner: "this
 // also goes for asteroids"), ship taking precedence; the view carries
@@ -78,7 +78,7 @@ export interface TargetLockView {
   name: string;
 }
 
-// The lock's range state (REQ-0025.2): none (no lock), in range (inside the
+// The lock's range state (REQ-0027.2): none (no lock), in range (inside the
 // firing reach), out of range (outside the reach, within the chase bound)
 // or out of reach (beyond the bound — the assist will not close on it).
 export type LockRangeState = 'none' | 'in-range' | 'out-of-range' | 'out-of-reach';
@@ -87,7 +87,7 @@ export interface LockStatus {
   state: LockRangeState;
   // The distance to the lock in world units (0 with no lock).
   dist: number;
-  // The firing reach (REQ-0025.2): the longest weapon range, 0 unarmed.
+  // The firing reach (REQ-0027.2): the longest weapon range, 0 unarmed.
   reach: number;
 }
 
@@ -96,7 +96,7 @@ export interface LockStatus {
 // account for velocity differences", AI.cpp:3849-3850) is a target-SELECTION
 // convention, not the distance at which shots reach — holding at 1.5× would
 // park the ship outside its own guns' reach. The owner's ask is "you still
-// will be in fire range" (SPEC-0025's Deviations). Unarmed (maxRange <= 0)
+// will be in fire range" (SPEC-0027's Deviations). Unarmed (maxRange <= 0)
 // reads a zero reach: every distance is out of range, and the fire assist
 // does not engage (no guns to keep in range — the view gates it).
 export function lockStatus(
@@ -130,7 +130,7 @@ export function lockAimDeg(
   return facingToward(state.x, state.y, lead.x, lead.y);
 }
 
-// Close on the lock (REQ-0025.4): the pursuit steering the destroy order
+// Close on the lock (REQ-0027.4): the pursuit steering the destroy order
 // runs — turn toward the lead point, thrust when roughly facing and far
 // enough not to overshoot (TrafficCombat.attackMoveInput, the reference's
 // MoveToAttack, AI.cpp:3014-3044).
@@ -143,7 +143,7 @@ export function closeOnLock(
   return attackMoveInput(state, physics, { x: lock.x, y: lock.y }, lockAimDeg(state, lock, projectileSpeed));
 }
 
-// Hold station on the lock (REQ-0025.5): turn to keep the aim on the lead
+// Hold station on the lock (REQ-0027.5): turn to keep the aim on the lead
 // point, and let the margin rule decide the thrust —
 //   - the gap growing (sep > 0): thrust while facing the lock when the gap
 //     is projected to leave the reach within the margin (the owner's
@@ -155,7 +155,7 @@ export function closeOnLock(
 //     carries the ship, drag rides thrust only (Ship.cpp DoMovement).
 // `sep` is the gap's separation rate in units per step: the lock's velocity
 // minus the ship's, read along the ship-to-lock direction — positive while
-// the gap grows. `maxRange` is the firing reach (REQ-0025.2).
+// the gap grows. `maxRange` is the firing reach (REQ-0027.2).
 export function holdStationInput(
   state: FlightState,
   physics: ShipPhysics,
@@ -191,14 +191,14 @@ export function holdStationInput(
 
 // --- the entry points -------------------------------------------------------
 
-// One step of the fire assist (REQ-0025.3-6). The caller owns the engagement
+// One step of the fire assist (REQ-0027.3-6). The caller owns the engagement
 // gates — fire held, a lock present, no manual input, no order/autopilot,
 // weapons aboard — and reads this each step while they hold. The command:
 //   - beyond the chase bound: nothing (the ship coasts; the readout shows
-//     out of reach — Approach is the way in, REQ-0025.6);
+//     out of reach — Approach is the way in, REQ-0027.6);
 //   - outside the firing reach, within the bound: close on the lead point
-//     (REQ-0025.4);
-//   - inside the reach: hold station (REQ-0025.5).
+//     (REQ-0027.4);
+//   - inside the reach: hold station (REQ-0027.5).
 export function targetLockAssistInput(
   state: FlightState,
   physics: ShipPhysics,
@@ -214,7 +214,7 @@ export function targetLockAssistInput(
   return holdStationInput(state, physics, lock, maxRange, lockAimDeg(state, lock, projectileSpeed));
 }
 
-// One step of the Approach autopilot (REQ-0025.8): the same close-then-hold,
+// One step of the Approach autopilot (REQ-0027.8): the same close-then-hold,
 // without the chase bound — Approach is the explicit command for the far
 // case the assist will not fly on its own. Unarmed (a zero reach) reads as
 // always closing: attackMoveInput carries the ship to the lock and coasts

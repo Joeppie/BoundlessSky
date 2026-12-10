@@ -1,4 +1,4 @@
-// The target-lock assist's pure logic (issue #61 / SPEC-0025): the reach
+// The target-lock assist's pure logic (issue #61 / SPEC-0027): the reach
 // and the range states, the hold-station margin rule, the close steering
 // and the two entry points. The view's wiring (the engagement gates, the
 // Approach autopilot, the readout, the indicators) rides e2e/target-lock.
@@ -95,7 +95,7 @@ describe('the constants (the owner\'s decisions, issue #61)', () => {
   });
 });
 
-describe('the lock view (REQ-0025.1)', () => {
+describe('the lock view (REQ-0027.1)', () => {
   it('carries the kind — a ship lock or an asteroid lock', () => {
     // The view reads the kind: the ship lock takes precedence and carries
     // the order buttons; the asteroid lock (the owner: "this also goes for
@@ -107,7 +107,7 @@ describe('the lock view (REQ-0025.1)', () => {
   });
 });
 
-describe('lockStatus (REQ-0025.2, REQ-0025.6)', () => {
+describe('lockStatus (REQ-0027.2, REQ-0027.6)', () => {
   const reach = 500; // the longest weapon range.
 
   it('reads none without a lock, and none for a gone lock', () => {
@@ -137,7 +137,7 @@ describe('lockStatus (REQ-0025.2, REQ-0025.6)', () => {
   });
 });
 
-describe('holdStationInput (REQ-0025.5)', () => {
+describe('holdStationInput (REQ-0027.5)', () => {
   // The aim straight ahead: the lead of a target directly ahead with any
   // lateral-free velocity reads 0 degrees.
   const aimAhead = 0;
@@ -195,7 +195,7 @@ describe('holdStationInput (REQ-0025.5)', () => {
   });
 });
 
-describe('closeOnLock / lockAimDeg (REQ-0025.4)', () => {
+describe('closeOnLock / lockAimDeg (REQ-0027.4)', () => {
   it('aims at the lead point of a moving target', () => {
     const state = ship();
     // The target 300 ahead drifting east at 60; a 300-speed projectile
@@ -217,7 +217,7 @@ describe('closeOnLock / lockAimDeg (REQ-0025.4)', () => {
   });
 });
 
-describe('targetLockAssistInput (REQ-0025.3-6)', () => {
+describe('targetLockAssistInput (REQ-0027.3-6)', () => {
   it('commands nothing beyond the chase bound — the ship coasts', () => {
     const input = targetLockAssistInput(ship(), physics(), lock(0, -5000), 500, 300);
     expect(input.thrust).toBe(false);
@@ -239,7 +239,7 @@ describe('targetLockAssistInput (REQ-0025.3-6)', () => {
   });
 });
 
-describe('approachLockInput (REQ-0025.8)', () => {
+describe('approachLockInput (REQ-0027.8)', () => {
   it('closes without the chase bound', () => {
     // 6000 out — beyond the assist's bound; Approach is the way in.
     const input = approachLockInput(ship(), physics(), lock(0, -6000), 500, 300);

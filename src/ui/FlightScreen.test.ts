@@ -467,7 +467,7 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     expect(line).toContain('Destroy / Incapacitate / Board');
   });
 
-  it('the weapons group names the Approach action and the fire-held assist (SPEC-0025)', () => {
+  it('the weapons group names the Approach action and the fire-held assist (SPEC-0027)', () => {
     // Issue #61: the Approach action (Space / the touch button) and the
     // fire-held range-keeping are the player-facing halves of the target
     // lock; the help line names both so the shortcut is learnable without

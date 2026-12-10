@@ -1,5 +1,5 @@
 // The on-screen flight controls for touch devices: a hold-to-fire button,
-// the Approach button (issue #61 / SPEC-0025 — fly to the locked target and
+// the Approach button (issue #61 / SPEC-0027 — fly to the locked target and
 // hold firing range), the targeting row, and the Fire button's lock ring —
 // over a map you steer by holding (the map's own gesture, in FlightScreen).
 // Everything else already has a touch path: the header's Map button, the
@@ -14,7 +14,7 @@ export interface TouchControlsOptions {
   onApproach: () => void;
 }
 
-// The Fire button's lock-ring state (SPEC-0025 REQ-0025.14): no ring
+// The Fire button's lock-ring state (SPEC-0027 REQ-0027.14): no ring
 // without a lock, a ring while the lock is outside the firing reach, a bright
 // solid ring while inside it.
 export type LockRingState = 'none' | 'out' | 'in';
@@ -43,7 +43,7 @@ export class TouchControls {
       targets.appendChild(button);
     }
 
-    // The Approach button (SPEC-0025): always visible above the Fire
+    // The Approach button (SPEC-0027): always visible above the Fire
     // button — the touch path to the Approach action (Space on desktop).
     // It toggles: engaging it again cancels (FlightScreen.toggleApproach).
     const approach = document.createElement('button');
@@ -90,7 +90,7 @@ export class TouchControls {
     this.element = root;
   }
 
-  // The Fire button's lock ring (REQ-0025.14). Change-detected: the classes
+  // The Fire button's lock ring (REQ-0027.14). Change-detected: the classes
   // ride only when the state changes.
   setLockState(state: LockRingState): void {
     if (state === this.lastLockState) return;

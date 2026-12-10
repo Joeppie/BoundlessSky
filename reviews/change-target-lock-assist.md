@@ -1,4 +1,4 @@
-# Review summary — SPEC-0025, the target-lock combat assist (change/target-lock-assist)
+# Review summary — SPEC-0027, the target-lock combat assist (change/target-lock-assist)
 
 Date: 2026-12-10
 Reviewer: OpenChamber session, basalt — independent of producer: did not
@@ -11,7 +11,7 @@ recorded independence (the warp-stretch review's precedent). Lane C
 movement/physics" — FlightScreen.ts commandInput): no auto-merge; the owner
 reads the spec diff and decides. The spec status stays `proposed` — this
 review does not flip it.
-Read: the repo's AGENTS.md; the spec (specs/0025-target-lock-assist.md);
+Read: the repo's AGENTS.md; the spec (specs/0027-target-lock-assist.md);
 the full diff (`git diff main...HEAD`, all 14 FlightScreen hunks and every
 other file); the two commits' messages and `Spec:` trailers (both present,
 R7 PASS); the changed regions of src/ui/FlightScreen.ts (commandInput
@@ -42,7 +42,7 @@ Merge base: `1c9b3fc` (main). Branch commits: `90dc17b` (the spec),
 
 Changed files (16): README.md, docs/DESIGN.md, docs/PARITY.md,
 e2e/key-bindings.spec.ts, e2e/target-lock.spec.ts (new),
-specs/0025-target-lock-assist.md (new), src/app/Game.ts,
+specs/0027-target-lock-assist.md (new), src/app/Game.ts,
 src/game/KeyBindings.test.ts, src/game/KeyBindings.ts,
 src/game/TargetLock.test.ts (new), src/game/TargetLock.ts (new),
 src/style.css, src/ui/FlightScreen.test.ts, src/ui/FlightScreen.ts,
@@ -91,10 +91,10 @@ C) — the command phase is where the branches land.
 
 ## Spec agreement
 
-agree — every REQ-0025.1-15 is implemented; the coverage gaps below are
+agree — every REQ-0027.1-15 is implemented; the coverage gaps below are
 wiring-level test gaps, not behavior gaps.
 
-- REQ-0025.1 (the lock; ship over asteroid; ends on destroyed/leaves):
+- REQ-0027.1 (the lock; ship over asteroid; ends on destroyed/leaves):
   lockView (FlightScreen :6157-6175) — the ship when alive and in the
   traffic list, else the asteroid; the gone rules read the view's own
   (targetShip nulled on the destroyed event :4049-4051 and the dead filter
@@ -103,52 +103,52 @@ wiring-level test gaps, not behavior gaps.
   minableStates, asteroidLock :6177-6189). Ship precedence holds when both
   are selected (applyShipTarget/selectAsteroid do not clear each other —
   the view resolves by precedence, as the spec words it).
-- REQ-0025.2 (the band; the three states): lockBand/lockStatus (TargetLock
+- REQ-0027.2 (the band; the three states): lockBand/lockStatus (TargetLock
   :97-117) — 1.5× the longest range (RANGE_FACTOR), zero unarmed; the
   states at the bound's edge pinned by TargetLock.test.ts (:123-131 —
   4000 reads out of range, 4001 out of reach).
-- REQ-0025.3 (the assist's gates): commandInput :5559-5569 — fire held
+- REQ-0027.3 (the assist's gates): commandInput :5559-5569 — fire held
   (firingHeld), no manual input (the raw-input manual branch returns above),
   no order (the order branch returns above), no autopilot (`!this.autopilot`
   excludes stop/land/jump; approach returned above), weapons aboard
   (targetLockAssist :6206 reads maxRange <= 0 → null), !mapOpen and
   !timerOverlay mirroring stepWeapons' fire gate (:3904-3905). One gate is
   missing — gameOver (finding 1).
-- REQ-0025.4 (the close): closeOnLock/lockAimDeg (TargetLock :124-144) —
+- REQ-0027.4 (the close): closeOnLock/lockAimDeg (TargetLock :124-144) —
   the aim at the lead point, attackMoveInput's MoveToAttack rule; unit
   tested (lead aim, stationary close).
-- REQ-0025.5 (the hold): holdStationInput (TargetLock :159-190) — the
+- REQ-0027.5 (the hold): holdStationInput (TargetLock :159-190) — the
   margin rule both directions, the floor reverse gated on the hull's reverse
   capability, the matched-velocity coast, the facing guard; the separation
   rate reads the lock's and the ship's velocities along the ship-to-lock
   direction. Unit tested in both directions plus the no-reverse hull
   (TargetLock.test.ts :150-206).
-- REQ-0025.6 (beyond the bound): targetLockAssistInput :209-212 returns
+- REQ-0027.6 (beyond the bound): targetLockAssistInput :209-212 returns
   NO_INPUT beyond ASSIST_CHASE_LIMIT; the readout reads out of reach
   (lockStatus). Unit tested (:231-236).
-- REQ-0025.7 (the manual withhold): the manual branch (:5543-5551) reads
+- REQ-0027.7 (the manual withhold): the manual branch (:5543-5551) reads
   the raw inputs (thrust/reverse/turn/steer/touchThrust) and returns before
   the assist gate every step — the withhold is the branch order itself;
   firing is not a maneuver input, so holding fire does not withhold. The
   e2e asserts the shared branch's Approach-cancel half (test 1); the assist
   withhold itself is not directly asserted (finding 3).
-- REQ-0025.8 (Approach's fly-in-then-hold): approachLockInput
+- REQ-0027.8 (Approach's fly-in-then-hold): approachLockInput
   (TargetLock :223-236) — no chase bound; the unarmed zero band reads as
   always closing (attackMoveInput coasts at the turning diameter); unit
   tested (:252-269, including the 6000-unit close).
-- REQ-0025.9 (the command slot): toggleApproach (:6242-6261) — cancels any
+- REQ-0027.9 (the command slot): toggleApproach (:6242-6261) — cancels any
   ship order (cancelShipOrder), replaces stop/land/jump (the one autopilot
   field); the manual branch's `this.autopilot = null` cancels it like every
   autopilot. engageJump/engageStop/engageLand replace it in turn (each sets
   the one slot).
-- REQ-0025.10 (the toggle; the lock-lost end): toggleApproach's first
+- REQ-0027.10 (the toggle; the lock-lost end): toggleApproach's first
   branch cancels an active approach; approachAutopilotInput (:6220-6238)
   ends it with a report when the lock is gone. The e2e asserts the toggle
   (test 1, test 4); the lock-lost end is code-verified, not e2e-asserted
   (finding 3).
-- REQ-0025.11 (no lock → hint): toggleApproach posts the status message and
+- REQ-0027.11 (no lock → hint): toggleApproach posts the status message and
   engages nothing; e2e test 3 asserts it.
-- REQ-0025.12 (the binding; the touch button): the approach command joins
+- REQ-0027.12 (the binding; the touch button): the approach command joins
   COMMANDS after abort (KeyBindings.ts), default Space; the options-row pin
   15 → 16 with the Space check (e2e/key-bindings.spec.ts); the defaults pin
   (KeyBindings.test.ts). The reference binds nothing to Space — verified:
@@ -156,17 +156,17 @@ wiring-level test gaps, not behavior gaps.
   Approach button sits above the Fire button (style.css:4059-4085, the
   short-landscape block :4118-4123), pointer-events auto, the ring
   pseudo-element pointer-events none.
-- REQ-0025.13 (the readout): refreshOrdersHud (:6670-6700) — the cluster
+- REQ-0027.13 (the readout): refreshOrdersHud (:6670-6700) — the cluster
   shows for any lock; the label carries the name, the rounded distance in u
   and the state word (lockStateWords); the order buttons hide for asteroid
   locks (the row's display). e2e test 2 asserts the ship readout's shape.
-- REQ-0025.14 (the Fire button's ring): TouchControls.setLockState toggles
+- REQ-0027.14 (the Fire button's ring): TouchControls.setLockState toggles
   is-lock-out/is-lock-in change-detected; the flight view maps the range
   state per frame (updateHud :6509-6515); the classes' styles (dashed out,
   solid bright in) at style.css:4086-4107. e2e test 4 asserts the ring with
   a lock; the no-ring-without-lock state is setLockState('none')'s both-
   classes-off path, not asserted (finding 3).
-- REQ-0025.15 (the ring palette; the in-band mark): the five relation
+- REQ-0027.15 (the ring palette; the in-band mark): the five relation
   classes match interfaces.txt:151-157's values exactly (player .2 1. 0. →
   rgb(51,255,0); friendly .4 .6 1. → rgb(102,153,255); unfriendly .8 .8 .3
   → rgb(204,204,77); hostile .85 .3 .2 → rgb(217,77,51); inactive .4 .4 .4
@@ -294,7 +294,7 @@ Re-run by me on the review tree (2026-12-10, HEAD 8aa658a):
    (debugTargetLock exposes firingHeld, not the commanded input), and the
    withhold rides the pre-existing manual branch whose autopilot-cancel
    behavior earlier specs test. Also unasserted: the Approach lock-lost end
-   (code-verified only), the engage-cancels-a-ship-order rule (REQ-0025.9's
+   (code-verified only), the engage-cancels-a-ship-order rule (REQ-0027.9's
    first arm), the asteroid-lock readout (scenario "the readout and the
    indicators" says ship or asteroid; the e2e covers the ship only), the
    world ring's relation class (the producer's programmatic screenshot check
@@ -392,8 +392,8 @@ and verdict above are unchanged. It records what the review round produced.
   the toggle at the OS auto-repeat rate.
 - Finding 3 (the test gaps): the two cheap, high-value wiring gaps are filled
   in e2e/target-lock.spec.ts — the fire assist closes on the lock while fire
-  is held (REQ-0025.3/.4, the headline behavior, previously uncovered end to
-  end), and Approach cancels an active ship order (REQ-0025.10 /
+  is held (REQ-0027.3/.4, the headline behavior, previously uncovered end to
+  end), and Approach cancels an active ship order (REQ-0027.10 /
   REQ-0018.10, the one-command rule). The withhold negative case rides the
   same raw-input manual branch the manual-cancel e2e already pins; the
   lock-lost end, the asteroid readout and the world-ring relation class stay
@@ -408,7 +408,7 @@ The reference's 1.5× extension (AI.cpp:3849-3850, :4205-4206 — "find all
 enemy ships within that radius") is a target-SELECTION radius, not where shots
 reach (velocity × lifetime); holding at 1.5× parks the ship outside its own
 guns' reach (a 300-range beam held at 450 cannot hit). The agreement table
-above covers REQ-0025 against the band semantics as reviewed; the amendment
+above covers REQ-0027 against the band semantics as reviewed; the amendment
 is recorded in the spec's Deviations (commit c66fefb) and is flagged for the
 owner at the lane-C merge — the spec diff is the amendment. This is a
 behaviour change the review did not see; the owner's merge decision covers it.

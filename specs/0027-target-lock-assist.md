@@ -1,4 +1,4 @@
-# SPEC-0025 — Target-lock combat assist: fire-held range-keeping, the Approach action, the target readout and lock indicators
+# SPEC-0027 — Target-lock combat assist: fire-held range-keeping, the Approach action, the target readout and lock indicators
 
 Status: proposed — issue #61 (owner, 2026-12-10) asks for a ship that keeps
 its firing lock without manual input; the owner's three design decisions
@@ -78,55 +78,55 @@ switches targets on its own.
 
 Each requirement is one sentence, EARS-style, with its own ID.
 
-- REQ-0025.1 WHEN a ship or an asteroid is selected THE SYSTEM SHALL treat it
+- REQ-0027.1 WHEN a ship or an asteroid is selected THE SYSTEM SHALL treat it
   as the target lock — a ship lock taking precedence when both are selected —
   and the lock SHALL end when its target is destroyed or leaves.
-- REQ-0025.2 THE SYSTEM SHALL compute the lock's firing reach as the longest
+- REQ-0027.2 THE SYSTEM SHALL compute the lock's firing reach as the longest
   installed weapon range and the lock's range state as in range (inside the
   reach), out of range (outside the reach but within the 4000-unit chase
   bound) or out of reach (beyond the bound).
-- REQ-0025.3 WHEN the fire command is held, a lock exists, the ship carries
+- REQ-0027.3 WHEN the fire command is held, a lock exists, the ship carries
   weapons and no manual maneuver input, ship order or autopilot is active
   THE SYSTEM SHALL command thrust and rotation each step that keep the lock
   inside its firing reach (the fire assist).
-- REQ-0025.4 WHEN the fire assist runs and the lock is outside the reach but
+- REQ-0027.4 WHEN the fire assist runs and the lock is outside the reach but
   within the 4000-unit chase bound THE SYSTEM SHALL close on the lock's lead
   point with the pursuit steering (turn toward the aim, thrust per
   MoveToAttack).
-- REQ-0025.5 WHEN the fire assist runs and the lock is inside the reach
+- REQ-0027.5 WHEN the fire assist runs and the lock is inside the reach
   THE SYSTEM SHALL hold station — turning to keep the aim on the lead point,
   thrusting when the gap is projected to leave the reach within 1.5 seconds
   (90 steps) at the current separation rate, reversing (when the hull has
   reverse thrusters) when the gap is projected to fall below the 150-unit
   hold floor within that margin, and coasting otherwise.
-- REQ-0025.6 WHEN the fire assist runs and the lock is beyond the 4000-unit
+- REQ-0027.6 WHEN the fire assist runs and the lock is beyond the 4000-unit
   chase bound THE SYSTEM SHALL not close on it — the assist coasts and the
   readout shows out of reach (Approach is the way in).
-- REQ-0025.7 WHILE manual maneuver input is active THE SYSTEM SHALL withhold
+- REQ-0027.7 WHILE manual maneuver input is active THE SYSTEM SHALL withhold
   the fire assist for that step (read from the raw inputs, the autopilot's
   rule), resuming it while fire stays held and the lock holds.
-- REQ-0025.8 WHEN the Approach action engages with a lock THE SYSTEM SHALL
+- REQ-0027.8 WHEN the Approach action engages with a lock THE SYSTEM SHALL
   fly the ship to the lock without the chase bound and, inside the reach,
-  hold station as in REQ-0025.5, until it is cancelled.
-- REQ-0025.9 WHEN Approach engages THE SYSTEM SHALL place it in the autopilot
+  hold station as in REQ-0027.5, until it is cancelled.
+- REQ-0027.9 WHEN Approach engages THE SYSTEM SHALL place it in the autopilot
   command slot — cancelling any active ship order and replacing a
   stop/land/jump autopilot (the one-command rule) — and any manual maneuver
   input SHALL cancel it (the existing autopilot rule).
-- REQ-0025.10 WHEN Approach engages while already active THE SYSTEM SHALL
+- REQ-0027.10 WHEN Approach engages while already active THE SYSTEM SHALL
   cancel it; WHEN its lock is destroyed or lost THE SYSTEM SHALL end it and
   report the loss.
-- REQ-0025.11 WHEN Approach engages with no lock THE SYSTEM SHALL post a
+- REQ-0027.11 WHEN Approach engages with no lock THE SYSTEM SHALL post a
   status hint and engage nothing.
-- REQ-0025.12 THE SYSTEM SHALL add an "Approach target" command to the
+- REQ-0027.12 THE SYSTEM SHALL add an "Approach target" command to the
   key-bindings table defaulting to Space — the reference binds nothing to
   Space — and an always-visible Approach button to the touch controls.
-- REQ-0025.13 WHILE a lock exists THE SYSTEM SHALL show the lock's name, its
+- REQ-0027.13 WHILE a lock exists THE SYSTEM SHALL show the lock's name, its
   distance in world units and its range state in the flight HUD's target
   readout (the orders cluster), for ship and asteroid locks alike.
-- REQ-0025.14 THE SYSTEM SHALL show the lock state around the touch Fire
+- REQ-0027.14 THE SYSTEM SHALL show the lock state around the touch Fire
   button — no ring without a lock, a ring while the lock is outside the
   firing reach, a bright solid ring while inside it.
-- REQ-0025.15 THE SYSTEM SHALL colour the world-space target ring by the
+- REQ-0027.15 THE SYSTEM SHALL colour the world-space target ring by the
   target's radar relation with the reference's ship-target-outline palette
   (interfaces.txt:151-157) and mark the in-range state on it.
 
@@ -134,8 +134,8 @@ Each requirement is one sentence, EARS-style, with its own ID.
 
 Each scenario cites a requirement ID and the test that executes it.
 
-- Scenario: the assist keeps a fleeing target in range (REQ-0025.3,
-  REQ-0025.4, REQ-0025.5; tests `src/game/TargetLock.test.ts`)
+- Scenario: the assist keeps a fleeing target in range (REQ-0027.3,
+  REQ-0027.4, REQ-0027.5; tests `src/game/TargetLock.test.ts`)
   GIVEN a ship holding fire with a lock outside its firing reach and no
   manual input
   WHEN the step runs
@@ -143,7 +143,7 @@ Each scenario cites a requirement ID and the test that executes it.
   the command holds station — thrusting while the gap is projected to leave
   the reach within 90 steps, coasting once the velocities match.
 
-- Scenario: the hold margin and the floor (REQ-0025.5; test
+- Scenario: the hold margin and the floor (REQ-0027.5; test
   `src/game/TargetLock.test.ts`)
   GIVEN a lock inside the reach
   WHEN the gap is projected to leave the reach within 90 steps at the
@@ -153,14 +153,14 @@ Each scenario cites a requirement ID and the test that executes it.
   has reverse thrusters and coasts otherwise; given matched velocities, the
   ship coasts.
 
-- Scenario: the chase bound (REQ-0025.2, REQ-0025.6; test
+- Scenario: the chase bound (REQ-0027.2, REQ-0027.6; test
   `src/game/TargetLock.test.ts`)
   GIVEN a lock beyond 4000 units while holding fire
   WHEN the assist runs
   THEN it commands nothing (the ship coasts) and the lock state reads
   out of reach; within 4000 but outside the reach it closes.
 
-- Scenario: Approach flies in and holds (REQ-0025.8, REQ-0025.9, REQ-0025.10;
+- Scenario: Approach flies in and holds (REQ-0027.8, REQ-0027.9, REQ-0027.10;
   tests `src/game/TargetLock.test.ts`, `e2e/target-lock.spec.ts`)
   GIVEN a lock at any distance
   WHEN the player engages Approach (Space or the touch button)
@@ -168,15 +168,15 @@ Each scenario cites a requirement ID and the test that executes it.
   inside the reach; any manual maneuver input cancels it, engaging it again
   cancels it, and losing the lock ends it with a report.
 
-- Scenario: manual input wins (REQ-0025.7, REQ-0025.9; test
+- Scenario: manual input wins (REQ-0027.7, REQ-0027.9; test
   `e2e/target-lock.spec.ts`)
   GIVEN the assist or Approach running
   WHEN the player holds a thrust or turn key (or a steering hold)
   THEN the assist withholds for the step and Approach cancels — the reference
   autopilot rule, read from the raw inputs.
 
-- Scenario: the readout and the indicators (REQ-0025.13, REQ-0025.14,
-  REQ-0025.15; test `e2e/target-lock.spec.ts`)
+- Scenario: the readout and the indicators (REQ-0027.13, REQ-0027.14,
+  REQ-0027.15; test `e2e/target-lock.spec.ts`)
   GIVEN a lock (ship or asteroid)
   WHEN the flight HUD renders
   THEN the target readout shows the name, the distance and the range state;
@@ -185,48 +185,48 @@ Each scenario cites a requirement ID and the test that executes it.
 
 ## Tasks
 
-- [x] specs/0025-target-lock-assist.md: this spec (REQ-0025.1-15).
+- [x] specs/0027-target-lock-assist.md: this spec (REQ-0027.1-15).
 - [x] src/game/TargetLock.ts: the lock model as pure functions — the reach
   and the range states, the hold-station margin rule, the close steering
   (reusing TrafficCombat's leadPoint/attackMoveInput/turnToward), the assist
   and Approach entry points — with `src/game/TargetLock.test.ts`
-  (REQ-0025.2-6, REQ-0025.8).
+  (REQ-0027.2-6, REQ-0027.8).
 - [x] src/game/KeyBindings.ts: the "approach" command, default Space, with
   the KeyBindings.test.ts command-table pin, the defaults pin and the e2e
-  options-row pin updated (REQ-0025.12).
+  options-row pin updated (REQ-0027.12).
 - [x] src/ui/FlightScreen.ts: the lock view (ship over asteroid, the gone
   rules), the commandInput branches (the assist after the manual/order/
   autopilot returns; the Approach autopilot), toggleApproach, the Space
   handling (the inert-Space comment updated), the status readout's Approach
   branch, the target readout with distance and state, the ring's relation
-  colour and in-range mark, the help lines (REQ-0025.1, REQ-0025.3,
-  REQ-0025.8-11, REQ-0025.13, REQ-0025.15).
+  colour and in-range mark, the help lines (REQ-0027.1, REQ-0027.3,
+  REQ-0027.8-11, REQ-0027.13, REQ-0027.15).
 - [x] src/ui/TouchControls.ts: the Approach button beside the Fire button and
   the Fire button's lock-ring state API, with `src/ui/TouchControls.test.ts`
-  pinning the vocabulary (REQ-0025.12, REQ-0025.14).
+  pinning the vocabulary (REQ-0027.12, REQ-0027.14).
 - [x] src/style.css: the Approach button, the lock-ring states, the ring
-  palette (REQ-0025.14, REQ-0025.15).
+  palette (REQ-0027.14, REQ-0027.15).
 - [x] e2e/target-lock.spec.ts: the wiring end to end through the real
-  controls (REQ-0025.7-11, REQ-0025.13, REQ-0025.14).
+  controls (REQ-0027.7-11, REQ-0027.13, REQ-0027.14).
 - [x] docs/DESIGN.md §10: the deviation entry and the Space-inert row update;
   docs/PARITY.md: the flight-row note; README.md: the phone section's
-  Approach and lock-ring lines (REQ-0025 whole).
+  Approach and lock-ring lines (REQ-0027 whole).
 
 ## Tests
 
-- `src/game/TargetLock.test.ts` (REQ-0025.1-6, REQ-0025.8): the lock view's
+- `src/game/TargetLock.test.ts` (REQ-0027.1-6, REQ-0027.8): the lock view's
   kind, the reach and the states at behavior level — the hold margin rule
   both directions, the floor reverse, the matched-velocity coast, the chase
   bound, the close steering's aim at the lead point, the Approach's uncapped
   close.
-- `src/game/KeyBindings.test.ts` (REQ-0025.12): the command-table pin gains
+- `src/game/KeyBindings.test.ts` (REQ-0027.12): the command-table pin gains
   the approach command; the defaults pin its Space binding.
-- `src/ui/TouchControls.test.ts` (REQ-0025.12, REQ-0025.14): the lock-ring
+- `src/ui/TouchControls.test.ts` (REQ-0027.12, REQ-0027.14): the lock-ring
   vocabulary and the Approach callback — shape pins; the controls' DOM
   behavior rides the e2e (the vitest environment has no DOM).
 - `src/ui/FlightScreen.test.ts`: the help lines' Approach mention (the
   pinned group names stand).
-- `e2e/target-lock.spec.ts` (REQ-0025.7-11, REQ-0025.13, REQ-0025.14): the
+- `e2e/target-lock.spec.ts` (REQ-0027.7-11, REQ-0027.13, REQ-0027.14): the
   Space/touch-button engagement, the cancel rules, the readout, the lock
   ring. What these do NOT measure: the flight dynamics of the hold controller
   (the unit tests hold the commands; the e2e holds the wiring — engage,

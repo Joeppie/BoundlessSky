@@ -3514,7 +3514,7 @@ button { font-family: inherit; }
 
 /* The target ring's relation colours — the reference's ship-target-outline
    palette (interfaces.txt:151-157: player/friendly/unfriendly/hostile/
-   inactive) — and the in-band mark (SPEC-0025 REQ-0025.15): the dashed
+   inactive) — and the in-band mark (SPEC-0027 REQ-0027.15): the dashed
    ring goes solid once the lock is inside the reach band. */
 .flight-target-ring--player { stroke: rgb(51, 255, 0); }
 .flight-target-ring--friendly { stroke: rgb(102, 153, 255); }
@@ -4095,7 +4095,7 @@ button { font-family: inherit; }
   filter: brightness(1.15);
 }
 
-/* The Approach button (issue #61 / SPEC-0025): above the Fire button,
+/* The Approach button (issue #61 / SPEC-0027): above the Fire button,
    always visible — the touch path to the Approach action (Space on
    desktop). It toggles: engaging it again cancels. */
 .flight-touch-approach {
@@ -4124,7 +4124,7 @@ button { font-family: inherit; }
   color: var(--accent-bright);
 }
 
-/* The Fire button's lock ring (SPEC-0025 REQ-0025.14): no ring without a
+/* The Fire button's lock ring (SPEC-0027 REQ-0027.14): no ring without a
    lock, a dashed ring while the lock is outside the reach band, a bright
    solid ring while inside it. The ring rides a pseudo-element, so it never
    takes the thumb's pointer. */

@@ -76,7 +76,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'zoomIn', name: 'Zoom in' },
   { id: 'zoomOut', name: 'Zoom out' },
   { id: 'abort', name: 'Abort flight' },
-  // The port's own (SPEC-0025): the reference has no approach command —
+  // The port's own (SPEC-0027): the reference has no approach command —
   // keys.txt binds nothing to Space, so the default costs no parity.
   { id: 'approach', name: 'Approach target' },
 ];
@@ -113,7 +113,7 @@ export const DEFAULT_BINDINGS: Record<CommandId, KeyBinding[]> = {
   zoomOut: [{ key: 'z' }, { key: '-' }],
   abort: [{ key: 'Escape' }],
   // Space — inert in the reference (keys.txt carries no SDLK_SPACE entry),
-  // so the binding costs no parity (SPEC-0025).
+  // so the binding costs no parity (SPEC-0027).
   approach: [{ key: ' ' }],
 };
 
