@@ -1,0 +1,351 @@
+// The asteroid interactions' pure mechanics — SPEC-0030 (issue #71). The
+// mining-fire parity fix lives in Weapons.ts (the minable-damage default,
+// REQ-0030.1); this module carries the rest: the board-radius gate, the
+// panel's composition reads, the repair-component and scavenge jobs with
+// their crew assignment, the repair application, the board dispatch
+// decision and the depletion fragments.
+//
+// The owner's request (issue #71, 2026-12-10) is an original mechanic —
+// the reference has no asteroid boarding, no component crafting and no
+// manual mining of the regular asteroids (its rocks are scenery or
+// shootable minables; DESIGN.md §10 records the deviations). The numbers
+// the owner stated are constants here — the 1-minute component ("making 1
+// repair component will take 1 minute") and the crew rule ("Only spare
+// crew can make such things … if its just the captain (you) it will mean
+// the ship is temporarily incapacitated"); the rest are the port's reads
+// of "small chance, small harvest" and "small time", flagged for the
+// owner in the spec's Deviations.
+//
+// The crew reading is minimal and scoped (SPEC-0030's Deviations): the
+// ship's crew is its hull's required crew, minimum one — the captain, the
+// pilot; the spare crew is the difference. Issue #32's crew vision (roles,
+// food, rumors) stays research; nothing here reads or writes it.
+
+import type { MinableInfo } from '../data/MinablesData';
+
+// --- the tuning constants (SPEC-0030's Deviations) --------------------------
+
+// The engine steps per second — the view's fixed step; the same 60 the
+// captain's self-repair divides its rate by (CaptainRepair.ts).
+export const STEPS_PER_SECOND = 60;
+
+// The board radius (REQ-0030.4): the flight view's rock radius (17.5 —
+// FlightScreen's ASTEROID_RADIUS) plus the 40-unit approach band the ship
+// board uses (ShipOrders' BOARD_APPROACH_RADIUS). The gate reads when the
+// board command activates; a running job is anchored to its rock, not to
+// distance (REQ-0030.11 — the minables ride their ellipses and the field
+// steps every frame, so a distance rule would cancel jobs within seconds
+// on drift alone).
+export const ASTEROID_BOARD_RADIUS = 57.5;
+
+// The repair-component job (REQ-0030.7): the owner's stated minute.
+export const REPAIR_COMPONENT_SECONDS = 60;
+
+// The scavenge mine job (REQ-0030.8): the owner's "small time" — 10
+// seconds; the chance and the harvest are the port's reads of "small
+// chance, small harvest" (flagged for the owner).
+export const SCAVENGE_SECONDS = 10;
+export const SCAVENGE_CHANCE = 0.25;
+export const SCAVENGE_AMOUNT = 1;
+
+// One repair component restores this fraction of the ship's maximum hull
+// (REQ-0030.9) — the owner's ask fixes the use, not the amount; flagged.
+export const REPAIR_PART_HULL_FRACTION = 0.25;
+
+// The depletion fragments (REQ-0030.2): three cosmetic rocks per depleted
+// minable — the owner asked to see the rocks break up; the reference
+// deletes the minable with its explosion and flotsam (Minable.cpp:251-283)
+// and never splits it. The fragments collide with nothing and drop
+// nothing; the bands are the port's picks (flagged).
+export const DEBRIS_COUNT = 3;
+const DEBRIS_SCALE_MIN = 0.3;
+const DEBRIS_SCALE_MAX = 0.5;
+// The drift speed in units per second (converted to per-step below).
+const DEBRIS_SPEED_MIN = 40;
+const DEBRIS_SPEED_MAX = 90;
+// The lifetime in engine steps — 2.5 to 4 seconds.
+const DEBRIS_LIFETIME_MIN = 150;
+const DEBRIS_LIFETIME_MAX = 240;
+
+// --- the jobs (REQ-0030.7, .8, .11) -----------------------------------------
+
+export type AsteroidJobKind = 'repair' | 'scavenge';
+
+// One running job on one boarded rock. The view anchors the job to the
+// scene's asteroid index and its instance; the module carries the timing
+// and the crew assignment only.
+export interface AsteroidJob {
+  kind: AsteroidJobKind;
+  // The scene asteroid's index (the anchor the view reads).
+  asteroidIndex: number;
+  elapsedSteps: number;
+  totalSteps: number;
+  // The crew member the job assigned (assignCrew's reading).
+  assignedCrew: 'spare' | 'captain';
+}
+
+export function jobTotalSteps(kind: AsteroidJobKind): number {
+  const seconds = kind === 'repair' ? REPAIR_COMPONENT_SECONDS : SCAVENGE_SECONDS;
+  return seconds * STEPS_PER_SECOND;
+}
+
+// The crew assignment (REQ-0030.7, REQ-0030.10): the ship's crew is its
+// required crew, minimum one — the captain. The job assigns one member: a
+// spare when the ship carries crew beyond the captain, otherwise the
+// captain — and when the captain is the assigned member no one is left to
+// fly, so the ship is incapacitated for the job's duration (the owner's
+// "if its just the captain (you) it will mean the ship is temporarily
+// incapacitated").
+export interface CrewAssignment {
+  // The ship's crew count (required crew, minimum 1).
+  crewCount: number;
+  // The member the job assigns.
+  assigned: 'spare' | 'captain';
+  // True when the assignment leaves no crew to fly — the view gates the
+  // controls on it (the disabled drift path) until the job ends.
+  incapacitated: boolean;
+}
+
+export function assignCrew(requiredCrew: number): CrewAssignment {
+  const crewCount = Math.max(1, Math.floor(requiredCrew));
+  const hasSpare = crewCount - 1 >= 1;
+  return {
+    crewCount,
+    assigned: hasSpare ? 'spare' : 'captain',
+    incapacitated: !hasSpare,
+  };
+}
+
+// Start one job: the timing and the crew assignment together — the view
+// gates the start on the board radius (canBoardAsteroid) and the rock's
+// type (the mine action is the regular asteroid's).
+export function startAsteroidJob(
+  kind: AsteroidJobKind,
+  asteroidIndex: number,
+  requiredCrew: number,
+): { job: AsteroidJob; assignment: CrewAssignment } {
+  const assignment = assignCrew(requiredCrew);
+  const job: AsteroidJob = {
+    kind,
+    asteroidIndex,
+    elapsedSteps: 0,
+    totalSteps: jobTotalSteps(kind),
+    assignedCrew: assignment.assigned,
+  };
+  return { job, assignment };
+}
+
+// Advance one engine step of the running job. True when the step completed
+// it — the view then applies the outcome (the component count, the
+// scavenge roll) and clears the job; the crew returns either way (the
+// cancel reads the same return).
+export function stepAsteroidJob(job: AsteroidJob): boolean {
+  job.elapsedSteps += 1;
+  return job.elapsedSteps >= job.totalSteps;
+}
+
+// The interruption rules (REQ-0030.11) as one pure read: the rock is gone
+// (depleted or off the field), the ship is leaving the scene (landing,
+// hyperspace, jump) or the ship is destroyed. Distance is deliberately
+// not among them — the job is anchored to its rock, not to the gap
+// (ASTEROID_BOARD_RADIUS's comment).
+export function jobShouldCancel(input: {
+  rockGone: boolean;
+  systemChange: boolean;
+  destroyed: boolean;
+}): boolean {
+  return input.rockGone || input.systemChange || input.destroyed;
+}
+
+// --- the board gate and the dispatch decision (REQ-0030.3, .4) --------------
+
+export function canBoardAsteroid(distance: number): boolean {
+  return distance <= ASTEROID_BOARD_RADIUS;
+}
+
+// What the board command does (the key and the orders cluster's Board
+// button share the decision): a ship lock takes the board order — the
+// CanBoard gate and the order path are the Board button's existing ones
+// (SPEC-0018); an asteroid lock inside the board radius opens the panel;
+// an asteroid lock outside it reads the too-far hint; nothing locked reads
+// the hint naming both targets.
+export type BoardDecision =
+  | 'ship-order'
+  | 'open-panel'
+  | 'hint-too-far'
+  | 'hint-none';
+
+export function boardDecision(input: {
+  shipLocked: boolean;
+  asteroidLocked: boolean;
+  asteroidInRange: boolean;
+}): BoardDecision {
+  if (input.shipLocked) return 'ship-order';
+  if (!input.asteroidLocked) return 'hint-none';
+  return input.asteroidInRange ? 'open-panel' : 'hint-too-far';
+}
+
+// --- the composition reads (REQ-0030.6) -------------------------------------
+
+// The regular asteroid's type family — the system files' six asteroid
+// names split cleanly: "small/medium/large metal" read metal, "small/
+// medium/large rock" read rock. A name carrying neither word reads null
+// (no served data does).
+export type AsteroidFamily = 'metal' | 'rock';
+
+export function asteroidFamily(name: string): AsteroidFamily | null {
+  if (name.includes('metal')) return 'metal';
+  if (name.includes('rock')) return 'rock';
+  return null;
+}
+
+// The mineral families for the scavenge similarity (REQ-0030.8): the
+// harvested outfits split metals from the two rocky reads — Silicon (the
+// silicon sprite family) and Yottrite (the exotic rock). A mineral in
+// neither set reads null (no served data does).
+const METAL_MINERALS: ReadonlySet<string> = new Set([
+  'Aluminum', 'Copper', 'Gold', 'Iron', 'Lead', 'Neodymium',
+  'Platinum', 'Silver', 'Titanium', 'Tungsten', 'Uranium',
+]);
+const ROCK_MINERALS: ReadonlySet<string> = new Set(['Silicon', 'Yottrite']);
+
+export function mineralFamily(mineral: string): AsteroidFamily | null {
+  if (METAL_MINERALS.has(mineral)) return 'metal';
+  if (ROCK_MINERALS.has(mineral)) return 'rock';
+  return null;
+}
+
+// The in-system minerals (REQ-0030.8's pool): the payload outfits of the
+// minables the system file lists, in the scene's order then the file's —
+// deterministic for the tests and stable across visits. A minable the
+// harvesting registry does not define contributes nothing.
+export function inSystemMinerals(
+  minableNames: readonly string[],
+  defs: Map<string, MinableInfo>,
+): string[] {
+  const out: string[] = [];
+  for (const name of minableNames) {
+    const def = defs.get(name);
+    if (!def) continue;
+    for (const payload of def.payloads)
+      if (!out.includes(payload.outfit)) out.push(payload.outfit);
+  }
+  return out;
+}
+
+// The in-system minerals the rock's family resembles (REQ-0030.6's hint
+// and REQ-0030.8's preference).
+export function similarInSystemMinerals(
+  family: AsteroidFamily | null,
+  systemMinerals: readonly string[],
+): string[] {
+  if (!family) return [];
+  return systemMinerals.filter(m => mineralFamily(m) === family);
+}
+
+// The scavenge pick (REQ-0030.8): the family-similar in-system minerals
+// when the system carries any, else any in-system mineral at random —
+// "a random in-system occuring mineral, or adjacent-existing minerals
+// based on what similarity they have to minerals that exist in system"
+// (the owner). Null when the system carries no minable minerals at all:
+// the rock is barren, and the view reads that as the nothing-workable
+// outcome.
+export function pickScavengeMineral(
+  family: AsteroidFamily | null,
+  systemMinerals: readonly string[],
+  rand: () => number,
+): string | null {
+  const similar = similarInSystemMinerals(family, systemMinerals);
+  const pool = similar.length > 0 ? similar : [...systemMinerals];
+  if (pool.length === 0) return null;
+  return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))];
+}
+
+// The scavenge chance roll (REQ-0030.8): true on the small-chance success.
+export function rollScavenge(rand: () => number): boolean {
+  return rand() < SCAVENGE_CHANCE;
+}
+
+// --- the repair application (REQ-0030.9) ------------------------------------
+
+export interface RepairPartResult {
+  // The hull after the component.
+  hull: number;
+  // The hull points restored.
+  repaired: number;
+  // Whether a component was consumed — false at a full hull (the view
+  // hides the action then; a stray call changes nothing).
+  consumed: boolean;
+}
+
+// One repair component: +25% of the maximum hull, capped at it. The
+// disabled clear rides the existing read — the captain's self-repair
+// clears the disabled state when the hull reaches the repair-to-undisable
+// target (CaptainRepair.ts), and the component's hull passes through that
+// check on the next step.
+export function applyRepairPart(hull: number, maxHull: number): RepairPartResult {
+  if (maxHull <= 0 || hull >= maxHull) return { hull, repaired: 0, consumed: false };
+  const next = Math.min(maxHull, hull + maxHull * REPAIR_PART_HULL_FRACTION);
+  return { hull: next, repaired: next - hull, consumed: true };
+}
+
+// --- the depletion fragments (REQ-0030.2) -----------------------------------
+
+// One cosmetic fragment of a depleted minable: a small copy of the rock's
+// sprite drifting outward and fading. The view draws it and steps it; the
+// module owns the spawn bands and the expiry.
+export interface DebrisFragment {
+  // The parent minable's sprite name (the fragments read like the rock).
+  sprite: string;
+  x: number;
+  y: number;
+  // Per-step drift (the speed band in units per second, over the step).
+  vx: number;
+  vy: number;
+  ageSteps: number;
+  lifetimeSteps: number;
+  // The draw scale (the parent sprite's fraction).
+  scale: number;
+}
+
+export function spawnDebrisFragments(
+  sprite: string,
+  x: number,
+  y: number,
+  rand: () => number,
+): DebrisFragment[] {
+  const fragments: DebrisFragment[] = [];
+  for (let i = 0; i < DEBRIS_COUNT; ++i) {
+    const angle = rand() * Math.PI * 2;
+    const speed =
+      (DEBRIS_SPEED_MIN + rand() * (DEBRIS_SPEED_MAX - DEBRIS_SPEED_MIN))
+      / STEPS_PER_SECOND;
+    fragments.push({
+      sprite,
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      ageSteps: 0,
+      lifetimeSteps: Math.round(
+        DEBRIS_LIFETIME_MIN + rand() * (DEBRIS_LIFETIME_MAX - DEBRIS_LIFETIME_MIN),
+      ),
+      scale: DEBRIS_SCALE_MIN + rand() * (DEBRIS_SCALE_MAX - DEBRIS_SCALE_MIN),
+    });
+  }
+  return fragments;
+}
+
+// One engine step of the fragments: drift, age, and the expired leave —
+// the returned list is the living fragments (the view re-syncs its
+// elements from it, the flotsam pattern).
+export function stepDebrisFragments(fragments: DebrisFragment[]): DebrisFragment[] {
+  const living: DebrisFragment[] = [];
+  for (const f of fragments) {
+    f.x += f.vx;
+    f.y += f.vy;
+    f.ageSteps += 1;
+    if (f.ageSteps < f.lifetimeSteps) living.push(f);
+  }
+  return living;
+}

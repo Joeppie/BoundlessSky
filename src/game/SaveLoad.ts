@@ -242,6 +242,11 @@ export interface SaveBlob {
   // system name → outfit names harvested there. Optional: a blob without it
   // loads an empty record (the field landed with wave 2's harvest work).
   harvested?: [string, string[]][];
+  // Repair components (SPEC-0030, issue #71) — the asteroid panel's
+  // crafting count, spent at +25% of the max hull each. Optional: a blob
+  // without it loads 0 (the harvested pattern — the field landed with
+  // SPEC-0030).
+  repairParts?: number;
   visitedSystems: string[];
   seenSystems: string[];
   // The planets landed on (PlayerInfo::visitedPlanets, PlayerInfo.h:514) —
@@ -832,6 +837,9 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
       entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
       return entries.length ? entries : undefined;
     })(),
+    // Repair components (SPEC-0030) — zero writes no field, the
+    // empty-block pattern above.
+    repairParts: player.repairParts > 0 ? player.repairParts : undefined,
     visitedSystems: [...player.visitedSystems],
     seenSystems: [...player.seenSystems],
     visitedPlanets: [...player.visitedPlanets],
@@ -873,6 +881,8 @@ export function decodeSave(json: string): SaveBlob | null {
         || blob.harvested.some(e => !Array.isArray(e) || e.length !== 2
           || typeof e[0] !== 'string' || !Array.isArray(e[1])
           || e[1].some(n => typeof n !== 'string')))) return null;
+    if (blob.repairParts !== undefined
+      && (!Number.isFinite(blob.repairParts) || blob.repairParts < 0)) return null;
     if (blob.economy !== undefined
       && (blob.economy === null || !Array.isArray(blob.economy.supplies)
         || !Array.isArray(blob.economy.purchases))) return null;
@@ -962,6 +972,8 @@ export function applySaveBlob(player: PlayerInfo, blob: SaveBlob, resolved: Reso
   player.harvested = new Map();
   for (const [system, outfits] of blob.harvested ?? [])
     player.harvested.set(system, new Set(outfits));
+  // Repair components (SPEC-0030). A blob without the field reads 0.
+  player.repairParts = Math.max(0, Math.floor(blob.repairParts ?? 0));
 
   // The primary conditions, then the derived registrations — the same order
   // as new() (a primary write on a derived name fails silently, and
