@@ -816,6 +816,15 @@ export function flightHelpGroups(): [string, string][] {
   ];
 }
 
+// The single key a status message cites for a command: the first live
+// binding's label, or '(unbound)' while the command holds none — the help
+// panel's live-binding rule (SPEC-0012 REQ-0012.9) in single-key form, so
+// the target/hail status lines cite the keys the game actually answers to
+// (issue #25 / SPEC-0029 REQ-0029.4 — hail moved H → T, target T → N).
+export function statusKey(command: CommandId): string {
+  return keyLabels(command)[0] ?? '(unbound)';
+}
+
 // The range state's words for the target readout (SPEC-0027 REQ-0027.13) —
 // the HUD register: short, plain. 'none' reads empty: the cluster hides
 // without a lock, so the state never surfaces.
@@ -3193,14 +3202,15 @@ export class FlightScreen {
     if (result.cleared) this.playerDisabled = false;
   }
 
-  // T — target the nearest ship in the system.
+  // N — target the nearest ship in the system (the reference's "Select next
+  // ship", keys.txt:15 — issue #25 fork 2 moved the command from T to N).
   private targetNearestShip(): void {
     const best = this.nearestShip();
     if (!best) {
       this.setStatusText('No ships in this system to target.');
       return;
     }
-    this.applyShipTarget(best, `Targeted: ${best.givenName}. H to hail.`);
+    this.applyShipTarget(best, `Targeted: ${best.givenName}. ${statusKey('hail')} to hail.`);
   }
 
   // The targeting row's Next — cycle past the current target, nearest first.
@@ -3216,7 +3226,7 @@ export class FlightScreen {
     const current = this.targetShip && !this.targetShip.dead ? this.targetShip : null;
     const idx = current ? ordered.findIndex((entry) => entry.ship === current) : -1;
     const next = ordered[(idx + 1) % ordered.length].ship;
-    this.applyShipTarget(next, `Targeted: ${next.givenName}. H to hail.`);
+    this.applyShipTarget(next, `Targeted: ${next.givenName}. ${statusKey('hail')} to hail.`);
   }
 
   // The targeting row's Enemy — the nearest ship whose government is at war
@@ -3272,7 +3282,9 @@ export class FlightScreen {
     this.refreshShipTargetMarker();
   }
 
-  // H — hail the targeted ship. The reference opens its HailPanel
+  // T — hail the targeted ship (keys.txt:12 "Talk to selected ship" —
+  // issue #25 fork 2 moved hail from H to T; the port's old T is the
+  // target command, now N). The reference opens its HailPanel
   // (MainPanel.cpp:430-467); this build's reduction carries the panel's
   // message selection — the government's hail pool (enemy or friendly,
   // Politics::IsEnemy), the mute and language gates, the substitutions —
@@ -3282,7 +3294,10 @@ export class FlightScreen {
   private hailTarget(): void {
     const ship = this.targetShip;
     if (!ship || ship.dead) {
-      this.setStatusText('Target a ship first (T), then hail it.');
+      // A message, not the per-frame status line (which would overwrite it
+      // before it can be read — the applyShipTarget rule); the orders'
+      // no-target hint rides the same surface.
+      this.setStatusMessage(`Target a ship first (${statusKey('target')}), then hail it.`);
       return;
     }
     const fleet = this.trafficFleet;
@@ -3455,7 +3470,7 @@ export class FlightScreen {
     img.addEventListener('click', () => {
       this.targetShip = ship;
       this.audio.play('soft');
-      this.setStatusMessage(`Targeted: ${ship.givenName}. H to hail.`);
+      this.setStatusMessage(`Targeted: ${ship.givenName}. ${statusKey('hail')} to hail.`);
       this.refreshShipTargetMarker();
     });
     // The glow's relation is read once at creation: the glow lives only
@@ -3976,7 +3991,7 @@ export class FlightScreen {
   debugTargetShipByName(name: string): boolean {
     const ship = this.traffic.find((s) => s.givenName === name && !s.dead);
     if (!ship) return false;
-    this.applyShipTarget(ship, `Targeted: ${ship.givenName}. H to hail.`);
+    this.applyShipTarget(ship, `Targeted: ${ship.givenName}. ${statusKey('hail')} to hail.`);
     return true;
   }
 
@@ -4210,7 +4225,7 @@ export class FlightScreen {
       // The reference's government filter (CollisionSet.cpp:184-187): a
       // projectile hits a ship when that ship is an enemy of the shooter's
       // government or is the shooter's current target — friendly hulls let the
-      // shot pass through unless targeted (T/click). An active ship order's
+      // shot pass through unless targeted (N/click). An active ship order's
       // target reads as the current target: the order IS the targeting while
       // it runs (issue #26). Before the politics data loads, everything is
       // hittable (the reference always has governments).
@@ -6133,7 +6148,7 @@ export class FlightScreen {
     if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
     const target = this.targetShip;
     if (!target || target.dead) {
-      this.setStatusMessage('Target a ship first (T), then issue the order.');
+      this.setStatusMessage(`Target a ship first (${statusKey('target')}), then issue the order.`);
       this.audio.play('failure');
       return;
     }
@@ -6601,7 +6616,7 @@ export class FlightScreen {
     if (!lock) {
       // REQ-0027.11: a hint, nothing engaged. The message, not the status
       // line — the per-frame status readout would overwrite it.
-      this.setStatusMessage('Target a ship (T) or click one, then Approach.');
+      this.setStatusMessage(`Target a ship (${statusKey('target')}) or click one, then Approach.`);
       return;
     }
     this.cancelShipOrder();
@@ -7450,8 +7465,9 @@ export class FlightScreen {
   private heldControlKeys = new Set<string>();
 
   // The hold-to-drive commands (SPEC-0012): the control keys dispatch
-  // through the live bindings — the defaults are the port's hardcoded
-  // WASD + arrows.
+  // through the live bindings — the defaults are the reference's arrows
+  // with the port's WASD aliases kept alongside (the recorded deviation,
+  // DESIGN.md §10; issue #25 fork 1).
   private static readonly CONTROL_COMMANDS: CommandId[] = ['forward', 'reverse', 'left', 'right'];
 
   private refreshInputFromKeys(): void {
@@ -7525,8 +7541,8 @@ export class FlightScreen {
     }
 
     // The dispatch reads the live bindings (src/game/KeyBindings.ts,
-    // SPEC-0012): the defaults are the port's hardcoded keys — the
-    // reference's keys.txt set until issue #25 lands the parity. One key
+    // SPEC-0012): the defaults are the reference's keys.txt letters for
+    // the modeled commands (issue #25 / SPEC-0029). One key
     // matching several commands: this fixed order decides for the one-shot
     // commands; the held controls of every matching command engage
     // (Command.cpp:126-146).
@@ -7591,7 +7607,9 @@ export class FlightScreen {
       this.engageLand();
       return true;
     }
-    // T — target the nearest ship; H — hail the targeted ship.
+    // N — select the next ship (the reference's "Select next ship",
+    // keys.txt:15); T — hail the targeted ship (keys.txt:12). Issue #25
+    // fork 2 moved the pair from the port's old T/H.
     if (bindingMatches('target', event)) {
       event.preventDefault();
       this.targetNearestShip();

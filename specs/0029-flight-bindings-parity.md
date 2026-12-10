@@ -62,7 +62,11 @@ note; it is never deleted.
   SHALL read the live binding, not a hardcoded letter — the SPEC-0012
   REQ-0012.9 rule extended to the target/hail status lines: the "Targeted:
   … to hail" and "Target a ship first (…)" messages follow the live hail
-  and target bindings, so the letters they cite stay true after a rebind.
+  and target bindings, so the letters they cite stay true after a rebind;
+  and the no-target hail hint SHALL post as a transient message — the
+  surface the orders' no-target hint already rides — because the
+  per-frame status line would overwrite it before it can be read (the
+  applyShipTarget rule).
 - REQ-0029.5 WHEN Escape is pressed in the flight view THE SYSTEM SHALL
   stand as recorded: it opens the ships menu, paused (SPEC-0015), not the
   reference's main menu (keys.txt:1 "Show main menu" 27) — the owner's
@@ -127,7 +131,9 @@ executes it. Human review time goes to this section, not the code.
 - [ ] src/game/KeyBindings.ts — the defaults table: hail H → T, target T →
       N; the comment citations to keys.txt (REQ-0029.1, .2, .3)
 - [ ] src/ui/FlightScreen.ts — the target/hail status messages read the
-      live bindings (statusKey); the T/H comments updated (REQ-0029.4)
+      live bindings (statusKey); the no-target hail hint posts as a
+      transient message (the orders-hint surface); the T/H comments
+      updated (REQ-0029.4)
 - [ ] docs/DESIGN.md §10 — the deviation row: WASD kept, the T/H set
       adopted, the gaps recorded (REQ-0029.2, .3, .5)
 - [ ] docs/LIMITS.md — the keys.txt gap record; the board-order note

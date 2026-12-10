@@ -90,8 +90,9 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   await expect(page.locator('.options-title')).toHaveText('CONTROLS');
 
   // Every modeled command shows its name and current key — the defaults
-  // are the port's hardcoded bindings (REQ-0012.2). Sixteen: the port's
-  // own approach command (SPEC-0027) joined the table.
+  // are the reference's keys.txt letters for the modeled commands (SPEC-
+  // 0029; REQ-0012.2). Sixteen: the port's own approach command
+  // (SPEC-0027) joined the table.
   await expect(page.locator('.options-row')).toHaveCount(16);
   expect(await rowKeys(page, 'jump')).toContain('J');
   expect(await rowKeys(page, 'land')).toContain('L');
@@ -100,6 +101,10 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   expect(await rowKeys(page, 'forward')).toContain('↑');
   expect(await rowKeys(page, 'primary')).toContain('Tab');
   expect(await rowKeys(page, 'approach')).toContain('Space');
+  // The parity pair (issue #25 fork 2): hail T (keys.txt:12), select next
+  // ship N (keys.txt:15).
+  expect(await rowKeys(page, 'hail')).toContain('T');
+  expect(await rowKeys(page, 'target')).toContain('N');
   await expect(page.locator('.options-row[data-command="menu"] .options-row-unbound')).toBeVisible();
 
   // Click a row → the capture state; Escape cancels it, the binding is
@@ -108,7 +113,7 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   await expect(page.locator('.options-row[data-command="target"] .options-row-capture')).toContainText('Press a key');
   await page.keyboard.press('Escape');
   await expect(page.locator('.options-row[data-command="target"] .options-row-capture')).toHaveCount(0);
-  expect(await rowKeys(page, 'target')).toContain('T');
+  expect(await rowKeys(page, 'target')).toContain('N');
 
   // Rebind Jump J → K: the next keypress becomes the binding (the old key
   // goes with it — the reference's one-keycode-per-command model).
@@ -153,11 +158,14 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   await page.keyboard.press('p');
   expect(await rowKeys(page, 'menu')).toContain('P');
 
-  // Reset to defaults (REQ-0012.8): the stored config is discarded.
+  // Reset to defaults (REQ-0012.8): the stored config is discarded — and
+  // the defaults are the keys.txt parity set (SPEC-0029 REQ-0029.6).
   await page.locator('.options-reset').click();
   await expect(page.locator('.options-status')).toHaveText('Bindings reset to defaults.');
   expect(await rowKeys(page, 'jump')).toContain('J');
   expect(await rowKeys(page, 'land')).toContain('L');
+  expect(await rowKeys(page, 'target')).toContain('N');
+  expect(await rowKeys(page, 'hail')).toContain('T');
   expect(await rowKeys(page, 'menu')).toContain('Unbound');
   expect(await page.evaluate(() => localStorage.getItem('boundless-sky:keys'))).toBe(null);
 
@@ -223,4 +231,108 @@ test('rebind J → K: the flight view honours K, J no longer jumps; it persists 
   await page.locator('.options-reset').click();
   expect(await rowKeys(page, 'jump')).toContain('J');
   expect(await page.evaluate(() => localStorage.getItem('boundless-sky:keys'))).toBe(null);
+});
+
+// The speed readout's number (u/s) — the W-thrust leg's observable.
+async function speedReadout(page: Page): Promise<number> {
+  const text = await page.locator('.flight-speed-current').textContent();
+  return parseInt(text ?? '0', 10);
+}
+
+test('the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029)', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto('/');
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+
+  // The pilot and the departure — flight.spec.ts's flow.
+  await startPilotAndBuyShip(page);
+  await page.locator('.planet-menu-depart').click();
+  await expect(page.locator('.flight-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.flight-hud')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+
+  // The button keycaps read the live bindings (REQ-0012.9): Land "L"
+  // (keys.txt:10), Jump "J" (keys.txt:14), the Ships button "Esc" — the
+  // abort command (SPEC-0015; issue #25 fork 3 stands).
+  await expect(page.locator('.flight-button--land .menu-key')).toHaveText('L');
+  await expect(page.locator('.flight-button--warp .menu-key')).toHaveText('J');
+  await expect(page.locator('.flight-button--ships .menu-key')).toHaveText('Esc');
+
+  // Traffic seeds on the first engine step after the async fleet-data loads
+  // resolve (the #64 load-race fix): wait for a ship to exist rather than
+  // bet on a wall-clock window.
+  await expect
+    .poll(async () => page.locator('.flight-traffic [data-ship]').count(), {
+      timeout: 45_000,
+      message: 'a traffic ship spawns in-system',
+    })
+    .toBeGreaterThan(0);
+
+  // The freed and unmodeled keys do nothing (REQ-0029.3): H — the old hail
+  // key, now unbound (the reference's H is "Fleet: Hold position", a
+  // command the port does not model; docs/LIMITS.md) — and R (nearest
+  // hostile, inert since SPEC-0006). The settle window gives a stray
+  // engage the same chance flight.spec.ts's Space/R test gives it before
+  // calling it inert.
+  const snapshot = async () => ({
+    message: (await page.locator('.flight-message').textContent()) ?? '',
+    kicker: await page.locator('.flight-kicker').allTextContents(),
+    status: (await page.locator('.flight-status').textContent()) ?? '',
+  });
+  const before = await snapshot();
+  await page.keyboard.press('h');
+  await page.keyboard.press('r');
+  await page.waitForTimeout(1500);
+  expect(await snapshot()).toEqual(before);
+  await expect(page.locator('.map-overlay')).toBeHidden();
+  await expect(page.locator('.playerinfo-screen')).toBeHidden();
+
+  // T hails (keys.txt:12) — with no ship targeted the hint cites the live
+  // target key (REQ-0029.4): "Target a ship first (N), then hail it."
+  await page.keyboard.press('t');
+  await expect(page.locator('.flight-message')).toContainText('Target a ship first (N), then hail it.', { timeout: 10_000 });
+
+  // N selects the next ship (keys.txt:15 — the port's target command moved
+  // from T): the cycle targets and the message cites the live hail key.
+  await page.keyboard.press('n');
+  await expect(page.locator('.flight-message')).toContainText('Targeted:', { timeout: 10_000 });
+  await expect(page.locator('.flight-message')).toContainText('T to hail');
+
+  // Esc opens the ships menu, paused (SPEC-0015 — fork 3 stands: not the
+  // reference's main menu); Esc closes it. The menu command stays unbound
+  // (SPEC-0012 decision 11).
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.flight-screen .playerinfo-screen')).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.flight-screen .playerinfo-screen')).toBeHidden({ timeout: 10_000 });
+
+  // M opens the star map; M closes it (keys.txt:21 — the map's close set).
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+
+  // W rides the movement (REQ-0029.2 — the recorded WASD deviation): held,
+  // it thrusts — the speed readout rises above the takeoff coast.
+  const coastSpeed = await speedReadout(page);
+  await page.keyboard.down('w');
+  await expect
+    .poll(async () => speedReadout(page), {
+      timeout: 15_000,
+      message: 'held W thrusts — the speed rises above the coast',
+    })
+    .toBeGreaterThan(coastSpeed);
+  await page.keyboard.up('w');
+
+  // Shift+Down stops (the reference's STOP — shift+BACK, Engine.cpp:
+  // 2229-2246; the port's Shift+S rides too, a recorded extra).
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
+
+  // J jumps (keys.txt:14) — last: with no course plotted the engage picks
+  // the facing-nearest neighbor (the engage message, AI.cpp:4934).
+  await page.keyboard.press('j');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the', { timeout: 15_000 });
 });
