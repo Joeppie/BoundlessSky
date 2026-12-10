@@ -8,6 +8,9 @@
 // arcs, the flame transforms) needs the owner's eyes — this file pins the
 // math, the selection and the copy the drawing reads.
 import { describe, expect, it, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { parseData } from '../data/DataParser.ts';
+import { parseSystem } from '../game/System.ts';
 import {
   flightHelpGroups,
   statusKey,
@@ -18,6 +21,7 @@ import {
   RADAR_POINTER_RADIUS,
   RADAR_RADIUS,
   RADAR_SCALE,
+  STAR_BOX,
   radarScaleFactor,
   ALARM_FRAMES,
   PING_FADE_FRAMES,
@@ -557,8 +561,8 @@ describe('the sprite load-time placeholders (issue #6 / SPEC-0009)', () => {
   // (buildView / createTrafficEl, e2e flight.spec.ts) reads these radii.
   const EXPECTED: Record<SpritePlaceholderKind, number> = {
     planet: 45,   // half the 90-unit nominal box
-    moon: 50,     // half the 100-unit nominal box
-    star: 110,    // half the 220-unit nominal box
+    moon: 25,     // half the 50-unit nominal box (the reference's drawn moon)
+    star: 22,     // half the 44-unit nominal box (the owner's scale bench)
     ship: 17.5,   // half the 35-unit side of the 25×35 hull box
   };
 
@@ -665,5 +669,24 @@ describe('the warp interlude (issue #30 / SPEC-0026)', () => {
     }
     expect(min).toBeLessThan(0.05);
     expect(max).toBeGreaterThan(0.95);
+  });
+});
+
+describe('the scale bench (the owner\'s 2026-12-10 note)', () => {
+  it('the binary suns keep at least one solar span of clearance at the drawn size', () => {
+    // Alhena — the Mainsail start's system: two stars, the first offset
+    // 180°, so opposite sides of the center and the separation is the sum
+    // of the distances. The stand-in and drawn sun width (STAR_BOX — the
+    // reference's half-natural size) must leave at least one solar span,
+    // one sun's width, of edge-to-edge clearance; at the old 220u box the
+    // two pre-load suns overlapped past their centers (the owner's
+    // report — the bench that sets the scale).
+    const root = parseData(readFileSync('endless-sky/data/map systems.txt', 'utf8'));
+    const node = root.children.find(n => n.tokenOr(0) === 'system' && n.tokenOr(1) === 'Alhena')!;
+    const system = parseSystem(node, {});
+    const [first, second] = system.stars;
+    expect(Math.abs((first.offset ?? 0) - (second.offset ?? 0))).toBe(180);
+    const separation = first.distance + second.distance;
+    expect(separation - STAR_BOX).toBeGreaterThanOrEqual(STAR_BOX);
   });
 });

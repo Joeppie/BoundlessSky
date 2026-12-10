@@ -453,10 +453,18 @@ const MAX_STEPS_PER_FRAME = 8;
 // each sprite's natural size replaces them on load (issue #6 / SPEC-0009):
 // the placeholder stand-ins ride the same boxes, so a stand-in is the
 // right size from the first frame. The boxes are shared with the drawing
-// code (buildView / createTrafficEl) so the two cannot drift.
-const PLANET_BOX = 90;
-const MOON_BOX = 100;
-const STAR_BOX = 220;
+// code (buildView / createTrafficEl) so the two cannot drift. Each box is
+// the reference's drawn size for a typical sprite of its kind — the
+// reference draws every stellar object at half its natural pixels
+// (Drawable.h: zoom 1 = half size) — so a stand-in never lies about scale:
+// the star box was 220 against a ~44u drawn sun, and at Alhena's 92.4u
+// binary separation the two pre-load suns overlapped past their centers
+// (the owner's 2026-12-10 report). The bench the owner set: the binary
+// suns keep at least one solar span — one sun's width — of edge-to-edge
+// clearance (pinned in FlightScreen.test.ts).
+export const PLANET_BOX = 90;
+export const MOON_BOX = 50;
+export const STAR_BOX = 44;
 const SHIP_BOX_W = 25;
 const SHIP_BOX_H = 35;
 
