@@ -1,11 +1,13 @@
 # SPEC-0015 — Escape in flight opens the ships menu (paused), not the planet menu
 
-Status: proposed — the owner's standing instruction ("check open pull
-requests first, then address the highest-priority open issue") selected
+Status: accepted — the owner's merge decision (PR #40, merged 2026-12-09)
+flips it per the template; the flip rides this docs PR per the owner's
+direction (2026-12-09). Origin: the owner's standing instruction ("check open
+pull requests first, then address the highest-priority open issue") selected
 issue #28 ("Escape in flight opens the planet menu of a planet that isn't
 there — it should open our ships menu"); no open PR carried review feedback
 needing rework, and #28 is the highest-priority open bug without an
-in-flight PR. The status flips at review per the template.
+in-flight PR.
 Pin: agentic-stack@6eff31d (templates/spec.md verified identical to
 specs/TEMPLATE.md at that commit).
 
