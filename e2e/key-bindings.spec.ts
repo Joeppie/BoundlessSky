@@ -291,6 +291,13 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await expect(page.locator('.map-overlay')).toBeHidden();
   await expect(page.locator('.playerinfo-screen')).toBeHidden();
 
+  // B boards (keys.txt:11 — issue #70 / SPEC-0030 REQ-0030.3): with no
+  // ship targeted and no asteroid selected the hint names both targets.
+  // The binding table's own pins ride KeyBindings.test.ts; this leg is the
+  // real key event reaching them (REQ-0028.1 — poll the DOM, no fixed wait).
+  await page.keyboard.press('b');
+  await expect(page.locator('.flight-message')).toContainText('Target a ship or click an asteroid', { timeout: 10_000 });
+
   // T hails (keys.txt:12) — with no ship targeted the hint cites the live
   // target key (REQ-0029.4): "Target a ship first (N), then hail it."
   await page.keyboard.press('t');

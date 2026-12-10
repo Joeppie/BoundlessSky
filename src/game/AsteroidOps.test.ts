@@ -9,6 +9,8 @@ import {
   ASTEROID_BOARD_RADIUS,
   DEBRIS_COUNT,
   REPAIR_COMPONENT_SECONDS,
+  REPAIR_PART_HULL_FRACTION,
+  SCAVENGE_AMOUNT,
   SCAVENGE_CHANCE,
   SCAVENGE_SECONDS,
   STEPS_PER_SECOND,
@@ -30,6 +32,7 @@ import {
   stepDebrisFragments,
 } from './AsteroidOps';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
+import type { AsteroidFamily, AsteroidJobKind, BoardDecision } from './AsteroidOps';
 
 // A rand source over a fixed sequence — the draws are the test's.
 function seqRand(values: number[]): () => number {
@@ -92,7 +95,8 @@ describe('the crew assignment (REQ-0030.7, .10)', () => {
   });
 
   it('the job carries the assignment\'s member', () => {
-    const { job } = startAsteroidJob('scavenge', 0, 2);
+    const kind: AsteroidJobKind = 'scavenge';
+    const { job } = startAsteroidJob(kind, 0, 2);
     expect(job.assignedCrew).toBe('spare');
   });
 });
@@ -106,8 +110,8 @@ describe('the board gate and the dispatch decision (REQ-0030.3, .4)', () => {
   });
 
   it('the ship lock takes the board order; the asteroid reads the radius', () => {
-    expect(boardDecision({ shipLocked: true, asteroidLocked: true, asteroidInRange: true }))
-      .toBe('ship-order');
+    const decision: BoardDecision = boardDecision({ shipLocked: true, asteroidLocked: true, asteroidInRange: true });
+    expect(decision).toBe('ship-order');
     expect(boardDecision({ shipLocked: false, asteroidLocked: true, asteroidInRange: true }))
       .toBe('open-panel');
     expect(boardDecision({ shipLocked: false, asteroidLocked: true, asteroidInRange: false }))
@@ -131,6 +135,8 @@ describe('the interruption rules (REQ-0030.11)', () => {
 
 describe('the families and the composition (REQ-0030.6)', () => {
   it('the six served asteroid names split metal from rock', () => {
+    const family: AsteroidFamily | null = asteroidFamily('small metal');
+    expect(family).toBe('metal');
     expect(asteroidFamily('small metal')).toBe('metal');
     expect(asteroidFamily('medium metal')).toBe('metal');
     expect(asteroidFamily('large metal')).toBe('metal');
@@ -192,6 +198,10 @@ describe('the scavenge pick (REQ-0030.8)', () => {
     expect(pickScavengeMineral(null, [], seqRand([0.5]))).toBeNull();
   });
 
+  it('a success harvests the single stated unit', () => {
+    expect(SCAVENGE_AMOUNT).toBe(1);
+  });
+
   it('the chance roll reads the small chance', () => {
     expect(SCAVENGE_CHANCE).toBe(0.25);
     // The roll succeeds below the chance and fails at it.
@@ -202,6 +212,7 @@ describe('the scavenge pick (REQ-0030.8)', () => {
 
 describe('the repair application (REQ-0030.9)', () => {
   it('one component restores a quarter of the maximum, capped', () => {
+    expect(REPAIR_PART_HULL_FRACTION).toBe(0.25);
     const r = applyRepairPart(400, 800);
     expect(r.hull).toBeCloseTo(600, 6);
     expect(r.repaired).toBeCloseTo(200, 6);

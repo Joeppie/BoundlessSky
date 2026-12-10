@@ -168,6 +168,27 @@ import {
   type TrafficStepContext,
 } from '../game/Traffic';
 import { stepCaptainRepair } from '../game/CaptainRepair';
+import {
+  applyRepairPart,
+  asteroidFamily,
+  boardDecision,
+  canBoardAsteroid,
+  inSystemMinerals,
+  jobShouldCancel,
+  pickScavengeMineral,
+  rollScavenge,
+  SCAVENGE_AMOUNT,
+  spawnDebrisFragments,
+  startAsteroidJob,
+  stepAsteroidJob,
+  stepDebrisFragments,
+  STEPS_PER_SECOND,
+  similarInSystemMinerals,
+  type AsteroidJob,
+  type AsteroidJobKind,
+  type CrewAssignment,
+  type DebrisFragment,
+} from '../game/AsteroidOps';
 import { SHIP_EVENT, type NPC, type NpcShip } from '../game/NPC';
 import type { Mission } from '../game/Mission';
 import type { GameAction } from '../game/GameAction';
@@ -811,7 +832,7 @@ export function flightHelpGroups(): [string, string][] {
     ['flying', `${K('forward')} thrust — ${K('reverse')} reverse (stops the fastest way, then backs up) — ${K('left')} / ${K('right')} turn — ${K('stop')} stop`],
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
-    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it`],
+    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it; ${K('board')} boards the locked ship or rock, and a boarded rock's panel crafts repair components and scavenges its minerals`],
     ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
 }
@@ -1116,6 +1137,34 @@ export class FlightScreen {
   private flotsamItems: FlotsamItem[] = [];
   private flotsamEls: { el: SVGImageElement; item: FlotsamItem; last: string }[] = [];
   private flotsamGroup: SVGGElement | null = null;
+  // --- the asteroid panel (SPEC-0030, issue #71) -----------------------------
+  // The boarded rock, its running job and the crew assignment. The panel
+  // is the rock's operations surface — composition, the craft/mine jobs,
+  // cancel and close (REQ-0030.5) — centered over the flight view and NOT
+  // modal: the flight keys reach the ship (the spare-crew case keeps it
+  // flyable while the panel works the rock).
+  private asteroidPanel: {
+    index: number;
+    instance: AsteroidInstance;
+    job: AsteroidJob | null;
+    assignment: CrewAssignment | null;
+  } | null = null;
+  private asteroidPanelEl: HTMLElement | null = null;
+  private asteroidPanelCrew: HTMLElement | null = null;
+  private asteroidPanelJob: HTMLElement | null = null;
+  private asteroidPanelJobLabel: HTMLElement | null = null;
+  private asteroidPanelJobFill: HTMLElement | null = null;
+  private asteroidPanelCraft: HTMLButtonElement | null = null;
+  private asteroidPanelMine: HTMLButtonElement | null = null;
+  private asteroidPanelCancel: HTMLButtonElement | null = null;
+  // The depletion fragments (REQ-0030.2) — the cosmetic rocks a depleted
+  // minable sheds; their elements ride a layer over the asteroid field.
+  private debrisFragments: DebrisFragment[] = [];
+  private debrisEls: { el: SVGImageElement; frag: DebrisFragment; last: string }[] = [];
+  private debrisGroup: SVGGElement | null = null;
+  // The HUD repair action (REQ-0030.9) — visible while the ship carries a
+  // repair component and its hull is below maximum.
+  private repairButton: HTMLButtonElement | null = null;
   private speedText: HTMLElement | null = null;
   private maxSpeedText: HTMLElement | null = null;
   private warpButton: HTMLButtonElement | null = null;
@@ -1546,7 +1595,18 @@ export class FlightScreen {
     this.hullFill.className = 'flight-meter-fill flight-meter-fill--hull';
     hullMeter.appendChild(this.hullFill);
     hullBox.append(hullLabel, hullValue, hullMeter);
-    shipGroup.append(speedBox, maxBox, shieldsBox, hullBox);
+    // The repair action (SPEC-0030 REQ-0030.9) — visible while the ship
+    // carries a repair component and its hull is below maximum; hidden
+    // otherwise (refreshRepairButton).
+    const repairButton = document.createElement('button');
+    repairButton.type = 'button';
+    repairButton.className = 'flight-button flight-repair-button';
+    repairButton.style.display = 'none';
+    repairButton.title = 'Use a repair component — restores 25% of the hull';
+    repairButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    repairButton.addEventListener('click', () => this.useRepairPart());
+    this.repairButton = repairButton;
+    shipGroup.append(speedBox, maxBox, shieldsBox, hullBox, repairButton);
 
     // Group 3 — weapons: the armament chips and, while a ship is targeted,
     // the target readout with the AI command buttons (issue #26 / SPEC-0018):
@@ -1577,7 +1637,7 @@ export class FlightScreen {
     this.ordersRow = ordersRow;
     this.destroyOrderButton = this.makeOrderButton('destroy', 'Destroy');
     this.incapacitateOrderButton = this.makeOrderButton('incapacitate', 'Incapacitate');
-    this.boardOrderButton = this.makeOrderButton('board', 'Board');
+    this.boardOrderButton = this.makeOrderButton('board', 'Board', () => this.activateBoard());
     ordersRow.append(
       this.destroyOrderButton,
       this.incapacitateOrderButton,
@@ -1927,13 +1987,16 @@ export class FlightScreen {
   // keycap — the orders are buttons-only, and the reference's B ("Board
   // selected ship") rides with the key-bindings parity issue (issue #26's UI
   // note: "Keys optional").
-  private makeOrderButton(kind: ShipOrderKind, label: string): HTMLButtonElement {
+  private makeOrderButton(kind: ShipOrderKind, label: string, onClick?: () => void): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `flight-button flight-button--${kind}`;
     button.textContent = label;
     button.addEventListener('mouseenter', () => this.audio.play('soft'));
-    button.addEventListener('click', () => this.engageShipOrder(kind));
+    // The Board button routes through the board command's dispatch
+    // (SPEC-0030 REQ-0030.3 — issue #70): the ship lock's board order or
+    // a locked rock's panel; the key and the button share the decision.
+    button.addEventListener('click', () => (onClick ? onClick() : this.engageShipOrder(kind)));
     return button;
   }
 
@@ -2005,8 +2068,12 @@ export class FlightScreen {
     // A system visit starts with a clean field (the reference's EnterSystem
     // clears the flotsam, Engine.cpp:1601).
     this.flotsamItems = [];
+    // The depletion fragments start with the field too (SPEC-0030).
+    this.debrisFragments = [];
+    this.debrisEls = [];
     this.flotsamEls = [];
     this.flotsamGroup = null;
+    this.debrisGroup = null;
 
     this.worldGroup = document.createElementNS(SVG_NS, 'g');
     this.worldGroup.setAttribute('class', 'flight-world');
@@ -2095,6 +2162,11 @@ export class FlightScreen {
     const flotsam = document.createElementNS(SVG_NS, 'g');
     flotsam.setAttribute('class', 'flight-flotsam');
     this.flotsamGroup = flotsam;
+    // The debris layer — the fragments a depleted minable sheds (SPEC-0030
+    // REQ-0030.2), over the rocks and under the ships like the flotsam.
+    const debris = document.createElementNS(SVG_NS, 'g');
+    debris.setAttribute('class', 'flight-debris');
+    this.debrisGroup = debris;
 
     // Planets — named and scenery — at their SetDate positions. They stand
     // there for the whole flight: the reference re-places them from the date
@@ -2192,6 +2264,7 @@ export class FlightScreen {
     // the asteroids and minables, then the flotsam.
     this.worldGroup.appendChild(asteroids);
     this.worldGroup.appendChild(flotsam);
+    this.worldGroup.appendChild(debris);
 
     // Friendly in-system traffic — ships flying the system on the player's
     // physics (the reference's fleets, AI::MoveIndependent), drawn over the
@@ -2658,6 +2731,13 @@ export class FlightScreen {
     // The reference's explosion effects (Minable.cpp:254-264 — the minable's
     // `explode` lines); one explosion stands in for them.
     this.effects?.addExplosion(instance.x, instance.y, 0.8);
+    // The break-up fragments (SPEC-0030 REQ-0030.2) — the owner asked to
+    // see the rocks break up; cosmetic only, beside the reference's
+    // explosion and flotsam (the fragments collide with nothing and drop
+    // nothing — AsteroidOps' bands).
+    this.debrisFragments.push(
+      ...spawnDebrisFragments(instance.sprite, instance.x, instance.y, Math.random),
+    );
   }
 
   // One step of flotsam drift — the reference moves the flotsam after the
@@ -3416,6 +3496,393 @@ export class FlightScreen {
     this.asteroidTargetMarker.setAttribute('cx', String(instance.x));
     this.asteroidTargetMarker.setAttribute('cy', String(instance.y));
     this.asteroidTargetMarker.setAttribute('r', String(ASTEROID_RADIUS + 4));
+  }
+
+  // --- the asteroid panel and the board command (SPEC-0030, issue #71) --------
+
+  // True while a captain-only job runs (REQ-0030.7): no crew is left to
+  // fly — the controls, the fire command and the engagement commands are
+  // withheld and the ship drifts (the disabled drift path) until the job
+  // ends or is cancelled. A spare-crew job leaves the ship flyable.
+  private get boardUnmanned(): boolean {
+    return this.asteroidPanel?.job?.assignedCrew === 'captain';
+  }
+
+  // The unmanned refusal (REQ-0030.7): the engagement commands post it
+  // until the job ends or is cancelled.
+  private unmannedHint(): void {
+    this.setStatusMessage('The ship is unmanned — the crew is working the rock.');
+    this.audio.play('failure');
+  }
+
+  // The board command (B — keys.txt:11 "Board selected ship"; issue #70 /
+  // SPEC-0030 REQ-0030.3, and the orders cluster's Board button shares
+  // it): the ship lock takes the board order — the CanBoard gate and the
+  // order path are the Board button's existing ones (SPEC-0018); a locked
+  // asteroid inside the board radius opens its panel (REQ-0030.4); the
+  // misses read hints. AsteroidOps' boardDecision carries the rule.
+  private activateBoard(): void {
+    if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
+    const ship = this.targetShip && !this.targetShip.dead && this.traffic.includes(this.targetShip)
+      ? this.targetShip
+      : null;
+    const rock = this.targetAsteroid;
+    const rockLive = rock !== null
+      && !(rock.minable && this.minableStates.get(rock)?.depleted === true);
+    const index = rockLive && this.scene ? this.scene.asteroids.indexOf(rock) : -1;
+    const distance = rockLive && index >= 0 && this.state
+      ? Math.hypot(rock.x - this.state.x, rock.y - this.state.y)
+      : Number.POSITIVE_INFINITY;
+    const decision = boardDecision({
+      shipLocked: ship !== null,
+      asteroidLocked: rockLive && index >= 0,
+      asteroidInRange: canBoardAsteroid(distance),
+    });
+    if (decision === 'ship-order') {
+      this.engageShipOrder('board');
+      return;
+    }
+    if (decision === 'open-panel' && rockLive && index >= 0) {
+      this.openAsteroidPanel(rock, index);
+      return;
+    }
+    if (decision === 'hint-too-far') {
+      this.setStatusMessage('Too far to board — fly closer to the rock.');
+      this.audio.play('failure');
+      return;
+    }
+    this.setStatusMessage('Target a ship or click an asteroid, then board.');
+    this.audio.play('failure');
+  }
+
+  // The in-system minerals (REQ-0030.8's pool): the payload outfits of the
+  // minables the system file lists (AsteroidOps.inSystemMinerals).
+  private systemMineralNames(): string[] {
+    if (!this.scene) return [];
+    const names = this.scene.asteroids.filter(a => a.minable).map(a => a.name);
+    return inSystemMinerals(names, this.minableDefs);
+  }
+
+  // Open the boarded rock's panel (REQ-0030.5/.6): the name, the
+  // composition and the actions. The panel is centered over the flight
+  // view and not modal — the flight keys reach the ship.
+  private openAsteroidPanel(instance: AsteroidInstance, index: number): void {
+    if (this.asteroidPanel?.instance === instance) return;
+    this.closeAsteroidPanel();
+    const lines: string[] = [];
+    if (instance.minable) {
+      const def = this.minableDefs.get(instance.name);
+      const minerals = def?.payloads.map(p => p.outfit) ?? [];
+      lines.push('Type: minable.');
+      lines.push(minerals.length > 0
+        ? `Composition: ${minerals.join(', ')}.`
+        : 'Composition: none stated.');
+    } else {
+      const family = asteroidFamily(instance.name);
+      lines.push(`Type: regular asteroid — ${family ?? 'unknown'} family.`);
+      const systemMinerals = this.systemMineralNames();
+      const similar = similarInSystemMinerals(family, systemMinerals);
+      if (similar.length > 0) lines.push(`Resembles (in-system): ${similar.join(', ')}.`);
+      else if (systemMinerals.length > 0) lines.push('No similar in-system minerals — a mine yields any at random.');
+      else lines.push('This system carries no minable minerals.');
+    }
+    const panel = document.createElement('div');
+    panel.className = 'flight-asteroid-panel';
+    const title = document.createElement('div');
+    title.className = 'flight-asteroid-title';
+    title.textContent = instance.name;
+    panel.appendChild(title);
+    const linesEl = document.createElement('div');
+    linesEl.className = 'flight-asteroid-lines';
+    for (const line of lines) {
+      const row = document.createElement('div');
+      row.className = 'flight-asteroid-line';
+      row.textContent = line;
+      linesEl.appendChild(row);
+    }
+    panel.appendChild(linesEl);
+    const crew = document.createElement('div');
+    crew.className = 'flight-asteroid-crew';
+    crew.style.display = 'none';
+    this.asteroidPanelCrew = crew;
+    panel.appendChild(crew);
+    const job = document.createElement('div');
+    job.className = 'flight-asteroid-job';
+    job.style.display = 'none';
+    const jobLabel = document.createElement('div');
+    jobLabel.className = 'flight-asteroid-job-label';
+    const jobMeter = document.createElement('div');
+    jobMeter.className = 'flight-meter';
+    const jobFill = document.createElement('div');
+    jobFill.className = 'flight-meter-fill flight-meter-fill--hull';
+    jobMeter.appendChild(jobFill);
+    job.append(jobLabel, jobMeter);
+    this.asteroidPanelJob = job;
+    this.asteroidPanelJobLabel = jobLabel;
+    this.asteroidPanelJobFill = jobFill;
+    panel.appendChild(job);
+    const actions = document.createElement('div');
+    actions.className = 'flight-asteroid-actions';
+    const mkButton = (label: string, onClick: () => void): HTMLButtonElement => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'flight-button flight-asteroid-action';
+      button.textContent = label;
+      button.addEventListener('mouseenter', () => this.audio.play('soft'));
+      button.addEventListener('click', onClick);
+      return button;
+    };
+    const craft = mkButton('Make repair component', () => this.startPanelJob('repair'));
+    this.asteroidPanelCraft = craft;
+    actions.appendChild(craft);
+    // The mine action is the regular asteroid's (REQ-0030.8) — a minable
+    // is mined by shooting it (the reference's chain), not by hand.
+    if (!instance.minable) {
+      const mine = mkButton('Mine', () => this.startPanelJob('scavenge'));
+      this.asteroidPanelMine = mine;
+      actions.appendChild(mine);
+    }
+    const cancel = mkButton('Cancel', () => this.cancelPanelJob());
+    cancel.style.display = 'none';
+    this.asteroidPanelCancel = cancel;
+    actions.appendChild(cancel);
+    actions.appendChild(mkButton('Close', () => this.closeAsteroidPanel()));
+    panel.appendChild(actions);
+    this.element.appendChild(panel);
+    this.asteroidPanel = { index, instance, job: null, assignment: null };
+    this.asteroidPanelEl = panel;
+    this.audio.play('soft');
+    this.refreshAsteroidPanel();
+  }
+
+  // Close the panel and cancel any running job (REQ-0030.5/.11). The
+  // close is the leave: the job ends without its cancel message (the
+  // panel going away is the feedback); the rock-gone interrupt posts one.
+  private closeAsteroidPanel(message?: string): void {
+    if (this.asteroidPanel?.job) {
+      this.asteroidPanel.job = null;
+      this.asteroidPanel.assignment = null;
+    }
+    this.asteroidPanel = null;
+    this.asteroidPanelEl?.remove();
+    this.asteroidPanelEl = null;
+    this.asteroidPanelCrew = null;
+    this.asteroidPanelJob = null;
+    this.asteroidPanelJobLabel = null;
+    this.asteroidPanelJobFill = null;
+    this.asteroidPanelCraft = null;
+    this.asteroidPanelMine = null;
+    this.asteroidPanelCancel = null;
+    if (message) this.setStatusMessage(message);
+  }
+
+  // Cancel the running job, keeping the panel (REQ-0030.7): the crew
+  // returns, no component is fabricated, the actions re-enable.
+  private cancelPanelJob(): void {
+    const panel = this.asteroidPanel;
+    if (!panel?.job) return;
+    const kind = panel.job.kind;
+    panel.job = null;
+    panel.assignment = null;
+    this.setStatusMessage(kind === 'repair' ? 'Crafting cancelled.' : 'Mining cancelled.');
+    this.refreshAsteroidPanel();
+  }
+
+  // Start the panel's job (REQ-0030.7/.8): the crew assignment decides
+  // whether the ship stays flyable; the job takes the ship's attention —
+  // an autopilot or an order in flight ends (the one-command-slot rule,
+  // REQ-0018.10).
+  private startPanelJob(kind: AsteroidJobKind): void {
+    const panel = this.asteroidPanel;
+    if (!panel || panel.job) return;
+    if (this.landing || this.hyperspace || this.gameOver) return;
+    const { job, assignment } = startAsteroidJob(
+      kind, panel.index, this.shipInfo?.requiredCrew ?? 1,
+    );
+    panel.job = job;
+    panel.assignment = assignment;
+    this.autopilot = null;
+    this.cancelShipOrder();
+    if (assignment.incapacitated) this.unmannedHint();
+    this.refreshAsteroidPanel();
+  }
+
+  // The job's completion (REQ-0030.7/.8): the component count, or the
+  // scavenge roll through the harvested-outfit path. The crew returns
+  // with it (the job clears); the panel stays for the next action.
+  private finishPanelJob(): void {
+    const panel = this.asteroidPanel;
+    if (!panel?.job) return;
+    const kind = panel.job.kind;
+    panel.job = null;
+    panel.assignment = null;
+    if (kind === 'repair') {
+      this.player.repairParts += 1;
+      this.setStatusMessage(`Repair component fabricated — ${this.player.repairParts} carried.`);
+      this.audio.play('soft');
+    } else {
+      const family = asteroidFamily(panel.instance.name);
+      const systemMinerals = this.systemMineralNames();
+      if (!rollScavenge(Math.random)) {
+        this.setStatusMessage('The rock yielded nothing workable.');
+      } else {
+        const mineral = pickScavengeMineral(family, systemMinerals, Math.random);
+        if (mineral === null) {
+          this.setStatusMessage('This system carries no minable minerals — the rock yielded nothing.');
+        } else {
+          const added = this.player.addHarvestedOutfit(mineral, SCAVENGE_AMOUNT);
+          if (added > 0) {
+            this.player.recordHarvest(mineral);
+            this.setStatusMessage(`Mined ${added} ${mineral} from the rock.`);
+            this.audio.play('soft');
+          } else {
+            this.setStatusMessage(`The hold has no space — the ${mineral} stays in the rock.`);
+          }
+        }
+      }
+    }
+    this.refreshAsteroidPanel();
+    this.refreshRepairButton();
+  }
+
+  // The panel's engine step (REQ-0030.11): the interruption rules read
+  // ahead of the phase gates, the job advances while the scene holds. The
+  // job is anchored to its rock, not to distance — the rocks drift (the
+  // minables ride their ellipses) and a distance rule would cancel jobs
+  // within seconds on drift alone.
+  private stepAsteroidPanel(): void {
+    const panel = this.asteroidPanel;
+    if (!panel) return;
+    const instance = panel.instance;
+    const rockGone = !this.scene
+      || !this.scene.asteroids.includes(instance)
+      || (instance.minable && this.minableStates.get(instance)?.depleted === true);
+    if (jobShouldCancel({
+      rockGone,
+      systemChange: Boolean(this.landing) || Boolean(this.hyperspace),
+      destroyed: this.gameOver,
+    })) {
+      const hadJob = panel.job !== null;
+      this.closeAsteroidPanel(hadJob && rockGone ? 'The boarded rock is gone.' : undefined);
+      return;
+    }
+    if (!panel.job) return;
+    if (stepAsteroidJob(panel.job)) this.finishPanelJob();
+    else this.refreshAsteroidPanel();
+  }
+
+  // The panel's refresh: the crew line, the job's countdown and bar, the
+  // buttons' states (REQ-0030.5/.7).
+  private refreshAsteroidPanel(): void {
+    const panel = this.asteroidPanel;
+    if (!panel) return;
+    const job = panel.job;
+    if (this.asteroidPanelCrew) {
+      this.asteroidPanelCrew.style.display = job ? '' : 'none';
+      if (job) {
+        this.asteroidPanelCrew.textContent = job.assignedCrew === 'captain'
+          ? 'The captain is working the rock — the ship is adrift until the job ends.'
+          : 'A spare crew member is working the rock — the ship stays under your control.';
+      }
+    }
+    if (this.asteroidPanelJob) {
+      this.asteroidPanelJob.style.display = job ? '' : 'none';
+      if (job && this.asteroidPanelJobLabel && this.asteroidPanelJobFill) {
+        const left = Math.max(
+          0,
+          Math.ceil((job.totalSteps - job.elapsedSteps) / STEPS_PER_SECOND),
+        );
+        this.asteroidPanelJobLabel.textContent =
+          `${job.kind === 'repair' ? 'Repair component' : 'Mining'} — ${left}s`;
+        const fraction = Math.min(100, (job.elapsedSteps / job.totalSteps) * 100);
+        this.asteroidPanelJobFill.style.width = `${fraction.toFixed(1)}%`;
+      }
+    }
+    if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job);
+    if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job);
+    if (this.asteroidPanelCancel) this.asteroidPanelCancel.style.display = job ? '' : 'none';
+  }
+
+  // One engine step of the depletion fragments (REQ-0030.2) — the drift
+  // and the expiry; the elements sync with the living list.
+  private stepDebris(): void {
+    if (!this.debrisFragments.length) return;
+    this.debrisFragments = stepDebrisFragments(this.debrisFragments);
+  }
+
+  // Sync the fragment elements: a fragment gains its element (the parent
+  // minable's sprite, scaled and fading), a spent fragment's leaves, the
+  // living ones follow their positions (the flotsam pattern).
+  private syncDebrisElements(): void {
+    if (!this.debrisGroup) return;
+    this.debrisEls = this.debrisEls.filter(entry => {
+      if (!this.debrisFragments.includes(entry.frag)) {
+        entry.el.remove();
+        return false;
+      }
+      return true;
+    });
+    for (const frag of this.debrisFragments) {
+      if (this.debrisEls.some(entry => entry.frag === frag)) continue;
+      const el = document.createElementNS(SVG_NS, 'image');
+      this.setSpriteFrame0(el, asteroidSpriteFrame0(frag.sprite));
+      const size = 35 * frag.scale;
+      el.setAttribute('x', String(-size / 2));
+      el.setAttribute('y', String(-size / 2));
+      el.setAttribute('width', String(size));
+      el.setAttribute('height', String(size));
+      el.setAttribute('class', 'flight-debris-fragment');
+      el.addEventListener('load', () => {
+        const w = (el as unknown as { naturalWidth?: number }).naturalWidth ?? 70;
+        const h = (el as unknown as { naturalHeight?: number }).naturalHeight ?? 70;
+        const sw = w * SPRITE_WORLD_SCALE * frag.scale;
+        const sh = h * SPRITE_WORLD_SCALE * frag.scale;
+        el.setAttribute('x', String(-sw / 2));
+        el.setAttribute('y', String(-sh / 2));
+        el.setAttribute('width', String(sw));
+        el.setAttribute('height', String(sh));
+      });
+      this.debrisGroup.appendChild(el);
+      this.debrisEls.push({ el, frag, last: '' });
+    }
+    for (const entry of this.debrisEls) {
+      const opacity = Math.max(0, 1 - entry.frag.ageSteps / entry.frag.lifetimeSteps);
+      const transform = `translate(${entry.frag.x.toFixed(1)}, ${entry.frag.y.toFixed(1)})`;
+      const key = `${transform}|${opacity.toFixed(2)}`;
+      if (key === entry.last) continue;
+      entry.el.setAttribute('transform', transform);
+      entry.el.setAttribute('opacity', opacity.toFixed(2));
+      entry.last = key;
+    }
+  }
+
+  // The HUD repair action (REQ-0030.9): one component restores 25% of the
+  // maximum hull, capped; the count drops. The disabled clear rides the
+  // existing read — the captain's self-repair clears the disabled state
+  // when the hull passes the repair target (CaptainRepair.ts).
+  private useRepairPart(): void {
+    const pc = this.playerCombat;
+    if (!pc || this.gameOver || this.player.repairParts <= 0) return;
+    const result = applyRepairPart(pc.hull, pc.maxHull);
+    if (!result.consumed) return;
+    pc.hull = result.hull;
+    this.player.repairParts -= 1;
+    this.setStatusMessage(`Repair component used — hull restored ${Math.round(result.repaired)}.`);
+    this.audio.play('soft');
+    this.refreshRepairButton();
+  }
+
+  // The repair button's visibility and count — refreshIntegrity's cache is
+  // the hull text's, and the button reads the count too, so it refreshes
+  // on its own each frame (updateHud).
+  private refreshRepairButton(): void {
+    if (!this.repairButton || !this.playerCombat) return;
+    const pc = this.playerCombat;
+    const show = this.player.repairParts > 0 && pc.hull < pc.maxHull && !this.gameOver;
+    const display = show ? '' : 'none';
+    if (this.repairButton.style.display !== display) this.repairButton.style.display = display;
+    const text = `repair ×${this.player.repairParts}`;
+    if (this.repairButton.textContent !== text) this.repairButton.textContent = text;
   }
 
   // The traffic group. Ships arrive over time (the fleet rolls the entry
@@ -4197,9 +4664,12 @@ export class FlightScreen {
       // or a fired action's panel takes the keyboard — or an attack order
       // (issue #26 / SPEC-0018) whose aim gate is open (REQ-0018.2/.3): the
       // orders fire the ship's weapons automatically. A disabled ship fires
-      // nothing (CannotAct, Ship.cpp:2973-2981 — issue #33 / SPEC-0023).
+      // nothing (CannotAct, Ship.cpp:2973-2981 — issue #33 / SPEC-0023),
+      // and neither does an unmanned one (SPEC-0030 REQ-0030.7 — the
+      // captain-only crafting job leaves no crew to fire).
       firing: (this.firingHeld || this.orderAutoFireReady())
-        && !this.mapOpen && !this.timerOverlay && !this.playerDisabled,
+        && !this.mapOpen && !this.timerOverlay && !this.playerDisabled
+        && !this.boardUnmanned,
       // The turret aim target: the current target ship (T / the click / the
       // targeting row) — the reference's AimTurrets target (AI.cpp:3830-
       // 3864). While a ship order runs, the order's target leads: the ship
@@ -5418,6 +5888,10 @@ export class FlightScreen {
     // reference's Engine::Step runs MiniMap::Step unconditionally —
     // Engine.cpp:497).
     this.stepMiniMap();
+    // The asteroid panel's job and its interruption rules ride every engine
+    // step, ahead of the phase gates — a landing or a hyperspace entry ends
+    // the job (SPEC-0030 REQ-0030.11).
+    this.stepAsteroidPanel();
     if (this.hyperspace) {
       this.stepHyperspace();
       // The thrusters are not commanded in hyperspace or during the landing
@@ -5431,10 +5905,12 @@ export class FlightScreen {
       return;
     }
     const input = this.commandInput();
-    if (this.playerDisabled && !this.gameOver) {
+    if ((this.playerDisabled || this.boardUnmanned) && !this.gameOver) {
       // A disabled ship does nothing but drift to a stop (issue #33 /
       // SPEC-0023 — Ship.cpp:5546-5548, the drift traffic's disabled ships
-      // run): no thrust, no turning, velocity bled under drag.
+      // run): no thrust, no turning, velocity bled under drag. An unmanned
+      // ship drifts the same way (SPEC-0030 REQ-0030.7 — the captain-only
+      // crafting job leaves no one to fly).
       this.stepDisabledDrift();
     } else {
       stepFlight(this.state, input, this.physics!);
@@ -5530,6 +6006,9 @@ export class FlightScreen {
     // (Engine.cpp:1849-1853), and the collection pass runs after the
     // collisions (Engine.cpp:1912-1914).
     this.stepFlotsamDrift();
+    // The depletion fragments drift on the same step (SPEC-0030
+    // REQ-0030.2 — cosmetic; no collision pass reads them).
+    this.stepDebris();
     // The weapons step rides the same engine step (the reference fires, moves
     // projectiles and resolves collisions in Engine::Advance).
     this.stepWeapons();
@@ -5902,14 +6381,16 @@ export class FlightScreen {
       this.cancelShipOrder();
       // A disabled ship cannot act (CannotAct, Ship.cpp:2973-2981 — issue
       // #33 / SPEC-0023): the manual command is suppressed; the cancels
-      // above still ride (the target stays selected).
-      return this.playerDisabled ? { ...NO_INPUT } : keyboard;
+      // above still ride (the target stays selected). An unmanned ship
+      // suppresses it the same way (SPEC-0030 REQ-0030.7).
+      return (this.playerDisabled || this.boardUnmanned) ? { ...NO_INPUT } : keyboard;
     }
     // A disabled ship commands nothing — no order, no autopilot: it drifts
     // (REQ-0023.2/.3, Ship.cpp:2973-2981; the jump/landing initiation gate
     // Ship.cpp:5486-5491 rides the suppressed autopilot). The autopilot/order
-    // states stand; the manual input above still cancels them.
-    if (this.playerDisabled) return { ...NO_INPUT };
+    // states stand; the manual input above still cancels them. An unmanned
+    // ship commands nothing the same way (SPEC-0030 REQ-0030.7).
+    if (this.playerDisabled || this.boardUnmanned) return { ...NO_INPUT };
     // The active ship order's movement (REQ-0018.2/.3/.5) — orders and
     // autopilots are mutually exclusive (REQ-0018.10), so the order branch
     // runs before the autopilot's.
@@ -6013,6 +6494,10 @@ export class FlightScreen {
   // any speed while over the radius.
   private engageLand(): void {
     if (!this.physics || this.landing || this.hyperspace) return;
+    if (this.boardUnmanned) {
+      this.unmannedHint();
+      return;
+    }
     // REQ-0018.10: the command slot is one — issuing LAND cancels an active
     // ship order (the reference's autopilot-cancel rule, AI.cpp:64-77).
     this.cancelShipOrder();
@@ -6091,6 +6576,10 @@ export class FlightScreen {
   // with the FAILURE sound.
   private engageJump(): void {
     if (!this.physics || this.hyperspace) return;
+    if (this.boardUnmanned) {
+      this.unmannedHint();
+      return;
+    }
     // REQ-0018.10: issuing JUMP cancels an active ship order.
     this.cancelShipOrder();
     if (this.landing) {
@@ -6105,6 +6594,9 @@ export class FlightScreen {
         return;
       }
       this.audio.play('soft');
+      // Engaging the jump leaves the rock — the panel's job ends with it
+      // (SPEC-0030 REQ-0030.11).
+      this.closeAsteroidPanel();
       this.autopilot = 'jump';
       return;
     }
@@ -6145,6 +6637,12 @@ export class FlightScreen {
   // Deviations).
   private engageShipOrder(kind: ShipOrderKind): void {
     if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
+    // SPEC-0030 REQ-0030.7: an unmanned ship (the captain-only crafting
+    // job) issues no order — the refusal waits for the job's end or cancel.
+    if (this.boardUnmanned) {
+      this.unmannedHint();
+      return;
+    }
     const target = this.targetShip;
     if (!target || target.dead) {
       this.setStatusMessage(`Target a ship first (${statusKey('target')}), then issue the order.`);
@@ -6611,6 +7109,10 @@ export class FlightScreen {
       return;
     }
     if (!this.physics || this.landing || this.hyperspace || this.gameOver) return;
+    if (this.boardUnmanned) {
+      this.unmannedHint();
+      return;
+    }
     const lock = this.lockView();
     if (!lock) {
       // REQ-0027.11: a hint, nothing engaged. The message, not the status
@@ -6850,11 +7352,13 @@ export class FlightScreen {
     this.updateCamera();
     this.updateAsteroidTransforms();
     this.syncFlotsamElements();
+    this.syncDebrisElements();
     this.updatePlanetTransforms();
     this.updatePlanetLabels();
     this.updateTrafficTransforms();
     this.refreshWeaponHud();
     this.refreshIntegrity();
+    this.refreshRepairButton();
     this.renderEffects();
     this.drawMiniMap();
     this.drawRadar();
@@ -7213,12 +7717,21 @@ export class FlightScreen {
   // Target a system with the jump autopilot. With `announce`, post the
   // reference's engage message (AI.cpp:4934).
   private setWarpTarget(system: System, planetName: string | null, announce: boolean): void {
+    // SPEC-0030 REQ-0030.7: an unmanned ship does not engage the jump —
+    // the refusal waits for the job's end or cancel.
+    if (this.boardUnmanned) {
+      this.unmannedHint();
+      return;
+    }
     this.warpTarget = { system, planetName };
     if (!this.hasHyperdrive) {
       this.setStatusMessage('You do not have a hyperdrive installed.');
       this.audio.play('failure');
       return;
     }
+    // Engaging the jump leaves the rock — the panel's job ends with it
+    // (SPEC-0030 REQ-0030.11).
+    this.closeAsteroidPanel();
     this.autopilot = 'jump';
     if (announce) this.setStatusMessage(`Engaging autopilot to jump to the ${system.name} system.`);
   }
@@ -7525,6 +8038,15 @@ export class FlightScreen {
       if (event.key === 'Escape') this.closeParley();
       return true;
     }
+    // The asteroid panel takes Escape while it is open — leave the panel,
+    // cancel any running job (SPEC-0030 REQ-0030.5). The panel is NOT
+    // modal: every other key falls through to the flight dispatch (the
+    // spare-crew case keeps the ship flyable while the panel works).
+    if (this.asteroidPanel && event.key === 'Escape') {
+      event.preventDefault();
+      this.closeAsteroidPanel();
+      return true;
+    }
 
     // The warp interlude's Linger (issue #30 / SPEC-0026 REQ-0026.2): Space
     // during the interlude keeps the warp looping — the countdown restarts.
@@ -7558,6 +8080,15 @@ export class FlightScreen {
     if (bindingMatches('primary', event)) {
       event.preventDefault();
       this.firingHeld = true;
+      return true;
+    }
+
+    // B — board (keys.txt:11 "Board selected ship" 98; issue #70 /
+    // SPEC-0030 REQ-0030.3): the targeted ship's board order, or a locked
+    // asteroid's panel. The orders cluster's Board button shares the path.
+    if (bindingMatches('board', event)) {
+      event.preventDefault();
+      this.activateBoard();
       return true;
     }
 

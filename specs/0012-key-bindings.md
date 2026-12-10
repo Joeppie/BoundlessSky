@@ -217,7 +217,7 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
       (REQ-0012.3, .4, .6, .7, .9)
 - [x] e2e — rebind → honoured → persisted → reset (REQ-0012.1, .3, .5, .7,
       .8, .10)
-- [ ] KeyBindings.ts — the board command: the table row and the 'b'
+- [x] KeyBindings.ts — the board command: the table row and the 'b'
       default (REQ-0012.2 amendment, Decision 12; issue #70 / SPEC-0030
       REQ-0030.3)
 

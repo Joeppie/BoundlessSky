@@ -3442,6 +3442,67 @@ button { font-family: inherit; }
 
 .flight-help-line { flex: 1 1 auto; }
 
+/* The asteroid panel (SPEC-0030, issue #71) — the boarded rock's operations
+   surface: centered over the flight view, not modal (the flight keys reach
+   the ship; REQ-0030.5). The parley panel's look, minus the scrim. */
+.flight-asteroid-panel {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  width: calc(100% - 2rem);
+  max-width: 24rem;
+  background: rgba(4, 8, 16, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.flight-asteroid-title {
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-size: 0.8rem;
+}
+
+.flight-asteroid-line,
+.flight-asteroid-crew,
+.flight-asteroid-job-label {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.flight-asteroid-crew { color: var(--warning, #ffb454); }
+
+.flight-asteroid-job { display: flex; flex-direction: column; gap: 0.3rem; }
+
+.flight-asteroid-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.flight-asteroid-action { flex: 1 1 auto; }
+
+/* The HUD repair action (SPEC-0030 REQ-0030.9) — a compact button beside
+   the hull readout in the ship group. */
+.flight-repair-button {
+  align-self: center;
+  border-color: rgba(143, 217, 143, 0.5);
+  color: rgba(143, 217, 143, 0.95);
+  white-space: nowrap;
+}
+
+/* The depletion fragments (SPEC-0030 REQ-0030.2) — cosmetic rocks; no
+   pointer events, so the press beneath stays the flight view's. */
+.flight-debris-fragment { pointer-events: none; }
+
 /* Star map — the reference's MapPanel pushed over the flight view (the space
    view keeps simulating underneath). */
 .map-overlay {

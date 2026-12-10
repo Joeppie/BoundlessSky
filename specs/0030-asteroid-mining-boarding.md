@@ -228,28 +228,28 @@ executes it. Human review time goes to this section, not the code.
 
 ## Tasks
 
-- [ ] src/game/Weapons.ts — the minable-damage default (hull damage when
+- [x] src/game/Weapons.ts — the minable-damage default (hull damage when
       the line is unstated); the FlightScreen gap comment retires with it
       (REQ-0030.1)
-- [ ] src/game/AsteroidOps.ts — the pure mechanics: the job state and its
+- [x] src/game/AsteroidOps.ts — the pure mechanics: the job state and its
       step/cancel, the crew assignment and the incapacitated reading, the
       family table and the scavenge pick, the composition lines, the
       board-radius gate, the repair application, the fragment spawn/step
       (REQ-0030.2, .4, .6, .7, .8, .9, .11)
-- [ ] src/game/KeyBindings.ts — the board command: the table row and the
+- [x] src/game/KeyBindings.ts — the board command: the table row and the
       'b' default (REQ-0030.3; the SPEC-0012 REQ-0012.2 amendment)
-- [ ] src/ui/FlightScreen.ts — the board dispatch (key and Board button),
+- [x] src/ui/FlightScreen.ts — the board dispatch (key and Board button),
       the panel DOM and its keyboard precedence, the job stepping beside
       stepCaptainRepair, the incapacitated drift, the HUD repair action,
       the help line, the close-on-transition hooks (REQ-0030.3, .5, .7,
       .8, .9, .11)
-- [ ] src/game/PlayerInfo.ts + src/game/SaveLoad.ts — the repair-component
+- [x] src/game/PlayerInfo.ts + src/game/SaveLoad.ts — the repair-component
       count and its save round-trip (REQ-0030.10)
-- [ ] src/style.css — the panel and its buttons (REQ-0030.5)
-- [ ] docs — DESIGN.md §10 rows, the LIMITS.md entries (the B and V key
+- [x] src/style.css — the panel and its buttons (REQ-0030.5)
+- [x] docs — DESIGN.md §10 rows, the LIMITS.md entries (the B and V key
       gaps, the orders bullet, the mining-hold bullet), the PARITY.md rows
       (all REQs)
-- [ ] tests — the files below
+- [x] tests — the files below
 
 ## Tests
 
