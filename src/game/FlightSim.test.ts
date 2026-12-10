@@ -550,6 +550,161 @@ describe('stopCommand (the reference AI::Stop)', () => {
     expect(full.done).toBe(false);
     expect(full.input.stop).toBe(true);
   });
+
+  // Issue #43 / SPEC-0022 — the idle-gate freeze. The reference's two fudges
+  // disagree: TurnToward's close window (precision 0.9999) zeroes the turn
+  // within arccos(√0.9999) ≈ 0.573° of retrograde, while the limit gate
+  // withholds the thrust until the alignment is tighter — and at low speed
+  // the limit climbs toward 1, below the close window's bound. The velocity
+  // weathervanes into the gap band as the deceleration crosses the
+  // facing-parallel component through zero (the perpendicular one survives —
+  // only dragForce decays it). There the reference's command is idle — no
+  // turn, no thrust, no drag — and the ship coasts forever. The port's
+  // override commands the thrust where the reference idles; the STOP fudge
+  // (Ship.cpp:5626) then cancels the facing-parallel velocity.
+
+  // The Hauler's recorded aggregates (ShipSpeedAnchors RECORDED_AGGREGATES):
+  // a ship WITH reverse thrusters, for the reverse path's own idle gate.
+  const haulerPhysics = makeShipPhysics({
+    ...baseInputs,
+    emptyMass: 822.8,
+    drag: 9.8,
+    thrust: 38.85,
+    reverseThrust: 21.75,
+    turn: 1699.5,
+  });
+
+  // A state at speed `speed` along 0° (up), facing `facingDeg`.
+  function stateAt(speed: number, facingDeg: number) {
+    const state = createFlightState(0, 0, facingDeg);
+    state.vx = 0;
+    state.vy = -speed;
+    state.speed = speed;
+    return state;
+  }
+
+  // The stop autopilot loop (FlightScreen.commandInput's stop branch) run to
+  // done or the budget.
+  function runStop(state: ReturnType<typeof createFlightState>, phys = physics, budget = 5000): boolean {
+    for (let i = 0; i < budget; i += 1) {
+      const result = stopCommand(state, phys);
+      if (result.done) return true;
+      stepFlight(state, result.input, phys);
+    }
+    return false;
+  }
+
+  it('completes the traced freeze geometry — the e2e hang (REQ-0022.1)', () => {
+    // The 2026-12-09 trace: takeoff at heading 0, thrust held 100 steps
+    // (grace lift), Stop order. The deceleration landed the ship at 0.0083
+    // u/step facing 0.4° off retrograde — inside the close window (turn 0),
+    // outside the limit gate (no thrust): the reference freezes; pre-fix the
+    // port hung identically (the 60-run instrumented e2e batch hit it twice).
+    const state = createFlightState(0, 0, 0);
+    state.vx = 0;
+    state.vy = -1;
+    state.speed = 1;
+    for (let i = 0; i < 100; i += 1) {
+      stepFlight(state, { thrust: true, reverse: false, stop: false, turn: 0 }, physics);
+    }
+    expect(runStop(state)).toBe(true);
+    expect(speedOf(state)).toBeLessThanOrEqual(0.001);
+  });
+
+  it('commands the thrust where the reference idles (REQ-0022.1)', () => {
+    // The freeze geometry directly: speed 0.0083, facing 0.4° off
+    // retrograde — |facingDot| = 0.99998 ≥ 0.99995 (close: turn 0) but below
+    // the limit (≈ 1.0 at this speed: gate withheld).
+    const state = stateAt(0.008258, 179.6);
+    const result = stopCommand(state, physics);
+    expect(result.done).toBe(false);
+    expect(result.input.turn).toBe(0);
+    // The reference's command here is idle (no turn, no thrust) — the port
+    // thrusts anyway, and the STOP fudge stays on for the full stop.
+    expect(result.input.thrust).toBe(true);
+    expect(result.input.stop).toBe(true);
+    // ...and the override completes the stop through the fudge: two steps.
+    expect(runStop(state, physics, 10)).toBe(true);
+  });
+
+  it('commands the reverse where the reverse path idles (REQ-0022.1)', () => {
+    // The same disagreement on the reverse-thruster path (the Hauler): the
+    // ship faces along its velocity within the close window, the limit gate
+    // withholds the reverse — the reference's command is idle.
+    const state = stateAt(0.008258, 0.4);
+    const result = stopCommand(state, haulerPhysics);
+    expect(result.done).toBe(false);
+    expect(result.input.turn).toBe(0);
+    expect(result.input.reverse).toBe(true);
+    expect(runStop(state, haulerPhysics, 500)).toBe(true);
+  });
+
+  it('no (speed, facing) state hangs — the grid scan (REQ-0022.2)', () => {
+    // The scan that found the bug hung 102 of 468 takeoff-flow states and
+    // 22 of 644 grid cells (speeds across the freeze band, angles at every
+    // 5°). After the fix every cell completes within the budget — on the
+    // Shuttle (forward path) and the Hauler (reverse path included).
+    const speeds = [0.0015, 0.005, 0.01, 0.02, 0.04, 0.06, 0.079, 0.1, 0.125, 0.2, 0.5, 1, 2, 5, 10, 13.375];
+    const hung: string[] = [];
+    for (const phys of [physics, haulerPhysics]) {
+      for (const speed of speeds) {
+        for (let facingDeg = 0; facingDeg < 360; facingDeg += 5) {
+          if (!runStop(stateAt(speed, facingDeg), phys)) {
+            hung.push(`speed=${speed} facing=${facingDeg}`);
+          }
+        }
+      }
+    }
+    expect(hung, `hung states: ${hung.slice(0, 10).join(', ')}`).toEqual([]);
+  });
+
+  it('keeps the reference command on the partial stop (REQ-0022.3)', () => {
+    // maxSpeed > 0 (the jump approach): the override is off — the reference
+    // idles there and so does the port (the fudge is off with it: the
+    // thrust would overshoot the partial-stop threshold).
+    const state = stateAt(0.003, 179.6);
+    const result = stopCommand(state, physics, 0.002);
+    expect(result.done).toBe(false);
+    expect(result.input.thrust).toBe(false);
+    expect(result.input.stop).toBe(false);
+  });
+
+  it('withholds the override where the reference command is not idle (REQ-0022.1, REQ-0022.3)', () => {
+    // The override fires only on an IDLE command (turn zeroed AND gate
+    // withheld) — a full stop still mid-turn keeps the reference's
+    // turn-only command, on both paths. This pin constrains the command
+    // shape directly: dropping the turn-zeroed half of the idle
+    // condition would thrust/reverse on every full stop.
+    // Forward path (the Shuttle has no reverse thrusters): facing 170° —
+    // 10° off retrograde, outside the 0.573° close window (turn ≠ 0), the
+    // limit gate withholding (facingDot ≈ −0.985 against limit ≈ 1).
+    const forward = stateAt(0.008258, 170);
+    const fwd = stopCommand(forward, physics);
+    expect(fwd.done).toBe(false);
+    expect(fwd.input.turn).not.toBe(0);
+    expect(fwd.input.thrust).toBe(false);
+    // Reverse path (the Hauler — reverseTime < forwardTime): facing 5° —
+    // outside the close window toward the velocity (turn ≠ 0), the limit
+    // gate withholding the reverse.
+    const reverse = stateAt(0.008258, 5);
+    const rev = stopCommand(reverse, haulerPhysics);
+    expect(rev.done).toBe(false);
+    expect(rev.input.turn).not.toBe(0);
+    expect(rev.input.reverse).toBe(false);
+  });
+
+  it('reverses where the reference gate says so, mid-turn (REQ-0022.3)', () => {
+    // The reference's reverse-path gate is its own, override or no
+    // override: a Hauler mid-turn toward the velocity at stop speed —
+    // the gate (facingDot > limit: 0.985 > 0.891 at speed 0.5) commands
+    // the reverse while the turn is still on (turn ≠ 0, so the idle
+    // override is off) — exactly as the reference does (AI.cpp:2730).
+    const state = stateAt(0.5, 10);
+    const result = stopCommand(state, haulerPhysics);
+    expect(result.done).toBe(false);
+    expect(result.input.turn).not.toBe(0);
+    expect(result.input.reverse).toBe(true);
+  });
 });
 
 describe('hyperspace (the reference DoHyperspaceLogic constants)', () => {

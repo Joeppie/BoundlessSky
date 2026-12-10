@@ -52,7 +52,14 @@ orbital positions, animated asteroids.
   AI.cpp's autopilot): W/Up thrust, S/Down reverse, A/D turn; **Shift+S** is
   the STOP command (the reference's shift+BACK) — the reference's Stop order
   runs until the ship is stopped (turn around + thrust, or reverse if that is
-  faster), with the Full-Stop fudge. The held **S/Down reverse key runs the
+  faster), with the Full-Stop fudge. **The Stop order always completes**
+  (issue #43 / SPEC-0022): the reference's close window (TurnToward,
+  AI.cpp:2583) and its limit gate (AI.cpp:2690-2691) can leave the stop
+  command idle at low speed — no turn, no thrust — and the reference freezes
+  there (v0.11.4 and upstream master alike); this build commands the
+  withheld thrust/reverse where the reference idles on a full stop,
+  completing through the reference's own STOP fudge. Deviation confirmed by
+  the owner 2026-12-09 (keep the fix) — DESIGN.md §10. The held **S/Down reverse key runs the
   same AI::Stop orientation logic while the ship moves** (AI.cpp:2678-2740 —
   the forward vs reverse-thruster timing comparison takes the faster; a ship
   already facing retrograde stops with its forward engine), then latches to
