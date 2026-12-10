@@ -54,6 +54,17 @@ escalates.
   anything is found, stop and handle it instead of committing.
 - **Run the TypeScript unit tests before committing.** `npx vitest run` must
   pass (together with `npm run typecheck`). Do not commit red tests.
+- **Spec numbers are unique — allocate against main and open branches, and
+  let the suite check.** One file per number (`NNNN-slug.md`); a number is
+  never reused; the next free number is the highest across main's specs and
+  every open PR's/branch's specs — a gap left by a renumber is held by an
+  in-flight branch, not free. `src/specs-numbering.test.ts` fails the suite
+  when two specs in the tree claim one number, or a branch adds a number
+  main already holds under another name; the pre-commit test rule and the
+  conformance R2 merge gate then stand between a duplicate and main. Main
+  is canon: on collision the in-flight branch renumbers before merging
+  (three duplicates in two days were caught only by reviewers —
+  docs/feedback-log.md, 2026-12-10).
 - **The endless-sky/ submodule is read-only.** Never edit it in place —
   content, data, images and sounds are served from it via the dev-server
   `/content/*` middleware and are never copied into this repo.
