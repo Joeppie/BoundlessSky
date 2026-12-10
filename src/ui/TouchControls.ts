@@ -12,6 +12,10 @@ export interface TouchControlsOptions {
   onTargetNearest: () => void;
   onTargetEnemy: () => void;
   onApproach: () => void;
+  // The board command's touch path (SPEC-0030 REQ-0030.14): the Board
+  // button routes through the same activateBoard the key and the orders
+  // cluster's Board button share.
+  onBoard: () => void;
 }
 
 // The Fire button's lock-ring state (SPEC-0027 REQ-0027.14): no ring
@@ -58,6 +62,21 @@ export class TouchControls {
     // The browser's long-press menu must never eat the tap.
     approach.addEventListener('contextmenu', (event) => event.preventDefault());
 
+    // The Board button (SPEC-0030 REQ-0030.14): the touch path to the
+    // board command — the locked ship's board order or a locked rock's
+    // panel, the same decision the 'b' key and the orders cluster's Board
+    // button share (activateBoard). Above the Approach button.
+    const board = document.createElement('button');
+    board.type = 'button';
+    board.className = 'flight-touch-board';
+    board.textContent = 'Board';
+    board.setAttribute(
+      'aria-label',
+      'Board — board the locked ship or open a locked rock\'s panel',
+    );
+    board.addEventListener('click', options.onBoard);
+    board.addEventListener('contextmenu', (event) => event.preventDefault());
+
     const fire = document.createElement('button');
     fire.type = 'button';
     fire.className = 'flight-touch-fire';
@@ -86,7 +105,7 @@ export class TouchControls {
     fire.addEventListener('contextmenu', (event) => event.preventDefault());
     this.fireButton = fire;
 
-    root.append(targets, approach, fire);
+    root.append(targets, approach, board, fire);
     this.element = root;
   }
 

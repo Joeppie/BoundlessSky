@@ -22,6 +22,8 @@ import {
   RADAR_RADIUS,
   RADAR_SCALE,
   STAR_BOX,
+  PLANET_BOX,
+  MOON_BOX,
   radarScaleFactor,
   ALARM_FRAMES,
   PING_FADE_FRAMES,
@@ -560,9 +562,9 @@ describe('the sprite load-time placeholders (issue #6 / SPEC-0009)', () => {
   // so it is the right size from the first frame. The DOM wiring
   // (buildView / createTrafficEl, e2e flight.spec.ts) reads these radii.
   const EXPECTED: Record<SpritePlaceholderKind, number> = {
-    planet: 45,   // half the 90-unit nominal box
-    moon: 25,     // half the 50-unit nominal box (the reference's drawn moon)
-    star: 22,     // half the 44-unit nominal box (the owner's scale bench)
+    planet: 45,   // half the 90-unit nominal box (PLANET_BOX)
+    moon: 25,     // half the 50-unit nominal box (MOON_BOX, the reference's drawn moon)
+    star: 22,     // half the 44-unit nominal box (STAR_BOX — the owner's scale bench)
     ship: 17.5,   // half the 35-unit side of the 25×35 hull box
   };
 
@@ -570,6 +572,11 @@ describe('the sprite load-time placeholders (issue #6 / SPEC-0009)', () => {
     for (const kind of Object.keys(EXPECTED) as SpritePlaceholderKind[]) {
       expect(spritePlaceholderRadius(kind)).toBe(EXPECTED[kind]);
     }
+    // The boxes themselves, cited at their values: the stand-in never
+    // overstates scale (REQ-0009.6).
+    expect(PLANET_BOX).toBe(90);
+    expect(MOON_BOX).toBe(50);
+    expect(STAR_BOX).toBe(44);
   });
 
   it('the ship glow wraps the nominal hull box', () => {

@@ -153,6 +153,15 @@ note; it is never deleted.
   stays in the field inert (out of collisions and targeting), any running
   job continues on its own rules and the panel stays open; WHEN the panel
   closes, THE SYSTEM SHALL let the ordinary departure take the body.
+- REQ-0030.14 THE SYSTEM SHALL keep the board command reachable on every
+  control surface: the key, the orders cluster's Board button — which the
+  orders row shows for an asteroid lock as well, the ship orders disabled
+  there (they need a ship, REQ-0018) — and the touch controls' Board
+  button, the touch path to the command (the Approach button's pattern,
+  SPEC-0027 REQ-0027.12). The review's blocking finding (2026-12-10) is
+  what this requirement closes: the row hid for asteroid locks, so the
+  button surface the spec and the docs promised never rendered for a
+  rock, and touch had no Board button at all.
 
 ## Scenarios
 
@@ -233,6 +242,16 @@ executes it. Human review time goes to this section, not the code.
   WHEN it loads
   THEN the component count reads 0 (the harvested block's pattern).
 
+- Scenario: the board command's surface reaches every control (REQ-0030.3,
+  REQ-0030.14; test src/ui/TouchControls.test.ts for the callback,
+  e2e/mobile.spec.ts for the touch button's thumb leg, and the review
+  artifact for the row's asteroid-lock visibility the owner's eyes confirm)
+  GIVEN an asteroid lock within the board radius on a touch device
+  WHEN the touch Board button is tapped
+  THEN the rock's panel opens — the same decision the 'b' key and the
+  orders cluster's Board button share; GIVEN an asteroid lock on desktop
+  THEN the orders row shows the Board button with the ship orders disabled
+  and titled as ship orders.
 - Scenario: the tether carries the ship with its rock (REQ-0030.12; test
   src/game/AsteroidOps.test.ts for the wrap-jump delta; the view's
   application rides the verify-web-work pass)
@@ -288,6 +307,11 @@ executes it. Human review time goes to this section, not the code.
       the rock, the unmanned drift carrying it) and the boarded rock's
       deferral (depletion departs at close, not at depletion)
       (REQ-0030.12, .13)
+- [x] FlightScreen + TouchControls + style.css — the board command's
+      surfaces: the orders row shows for an asteroid lock (the ship orders
+      disabled and titled, the Board button carrying the engageable gate),
+      the touch Board button, the help lines; the mobile e2e thumb leg
+      (REQ-0030.14 — the review's blocking finding)
 
 ## Tests
 

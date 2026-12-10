@@ -843,7 +843,7 @@ export function flightHelpGroups(): [string, string][] {
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
     ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it, ${K('board')} boards it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it; the same key boards a locked rock, and a boarded rock's panel crafts repair components and scavenges its minerals`],
-    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Board button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
 }
 
@@ -1730,6 +1730,7 @@ export class FlightScreen {
         // SPEC-0027: the touch path to the Approach action — the same
         // toggle Space runs.
         onApproach: () => this.toggleApproach(),
+        onBoard: () => this.activateBoard(),
       });
       // Anchored to the map row, not the screen: the controls then sit above
       // the bottom bar in every orientation, however tall the bar wraps.
@@ -7653,19 +7654,45 @@ export class FlightScreen {
       this.ordersLabelAt = now;
       this.ordersLockName = lock.name;
     }
-    // The order buttons are ship-only — they are ship orders (REQ-0018);
-    // an asteroid lock shows the readout alone.
+    // The order buttons: the ship orders need a ship (REQ-0018); an
+    // asteroid lock shows the row with the Board button alone — the
+    // board command's surface for a rock (SPEC-0030 REQ-0030.3/.14, the
+    // review's blocking finding: the row hid for asteroid locks, so the
+    // promised button never rendered for a rock).
     const ship = lock.kind === 'ship' ? this.targetShip : null;
-    const rowVisible = !!ship;
+    const rowVisible = !!ship || lock.kind === 'asteroid';
     if (rowVisible !== this.lastOrdersRowVisible && this.ordersRow) {
       this.ordersRow.style.display = rowVisible ? '' : 'none';
       this.lastOrdersRowVisible = rowVisible;
     }
-    if (!ship) return;
+    const engageable = !!this.physics && !this.landing && !this.hyperspace && !this.gameOver;
+    if (!ship) {
+      // An asteroid lock (or no lock with the row hidden): the ship orders
+      // are disabled with a title that says why, the Board button carries
+      // the engageable gate and clicks through to activateBoard.
+      const key = `${engageable}|asteroid|${rowVisible}`;
+      if (key === this.lastOrderButtonsKey) return;
+      this.lastOrderButtonsKey = key;
+      const busy = engageable ? '' : 'The ship is not flyable right now';
+      for (const [button, title] of [
+        [this.destroyOrderButton, 'Ship orders — target a ship'],
+        [this.incapacitateOrderButton, 'Ship orders — target a ship'],
+      ] as [HTMLButtonElement | null, string][]) {
+        if (!button) continue;
+        button.disabled = true;
+        button.title = title;
+        button.classList.remove('is-active');
+      }
+      if (this.boardOrderButton) {
+        this.boardOrderButton.disabled = !engageable;
+        this.boardOrderButton.title = busy || 'Board the locked rock';
+        this.boardOrderButton.classList.remove('is-active');
+      }
+      return;
+    }
     // The gates: Destroy/Incapacitate need a flyable ship and a living
     // target; Board carries CanBoard's disabled gate (REQ-0018.4). The
     // active order's button lights up (the status readout names it too).
-    const engageable = !!this.physics && !this.landing && !this.hyperspace && !this.gameOver;
     const boardable = engageable && canBoardTarget(ship);
     const activeKind = this.order?.kind ?? '';
     // The ship's name rides the key: the button titles name the target, and

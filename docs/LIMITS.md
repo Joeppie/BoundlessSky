@@ -152,7 +152,9 @@ orbital positions, animated asteroids.
   order with the button's gates and refusal messages, and the Board
   button's keycap reads the live binding; with an asteroid locked, the
   same key and button board the rock instead (the asteroid panel — the
-  entry below, SPEC-0030). Destroy and Incapacitate are port-side orders
+  entry below, SPEC-0030), and on a touch device the touch Board button
+  carries the same decision (SPEC-0030 REQ-0030.14). Destroy and
+  Incapacitate are port-side orders
   with no reference command (issue #26's UI note: "Keys optional") and
   stay buttons-only.
 - **Boarding parley (issue #31 / SPEC-0020)** — boarding a disabled enemy

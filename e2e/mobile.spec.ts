@@ -70,7 +70,17 @@ test.describe('mobile flight controls', () => {
     // bottom bar — however tall the bar wraps in this orientation.
     const header = await page.locator('.flight-header').boundingBox();
     expect(header).not.toBeNull();
-    expect(header!.y).toBe(0);
+    // The leaving overlay screens and the view's entry settle within a few
+    // hundred ms of the flight view mounting — a one-shot sample catches
+    // the offset (the header measured 19px at coasting and 0 by +400ms,
+    // with a leaving screen still mounted at the sample). Poll the
+    // condition rather than the sample (REQ-0028.5).
+    await expect
+      .poll(async () => (await page.locator('.flight-header').boundingBox())?.y ?? -1, {
+        timeout: 5_000,
+        message: 'the header settles at the top',
+      })
+      .toBe(0);
     const hud = await page.locator('.flight-hud').boundingBox();
     expect(hud).not.toBeNull();
     for (const sel of ['.flight-touch-fire', '.flight-touch-targets']) {
@@ -86,6 +96,11 @@ test.describe('mobile flight controls', () => {
     await fire.dispatchEvent('pointerup');
     await expect(fire).not.toHaveClass(/is-held/);
 
+    // The Board button (SPEC-0030 REQ-0030.14): the touch path to the
+    // board command — with no lock the hint names both targets.
+    await page.locator('.flight-touch-board').click();
+    await expect(page.locator('.flight-message')).toContainText('Target a ship or click an asteroid', { timeout: 10_000 });
+
     // The targeting row reports back — with a ship present (waited for
     // above), Nearest answers with the "Targeted" message.
     await page.locator('.flight-touch-target', { hasText: 'Nearest' }).click();
@@ -93,6 +108,12 @@ test.describe('mobile flight controls', () => {
       ((await page.locator('.flight-message').textContent()) ?? '') +
       ((await page.locator('.flight-status').textContent()) ?? '');
     expect(feedback).toMatch(/Targeted|No ships|politics/i);
+
+    // With the row's ship locked, the tap carries the board order's own
+    // CanBoard refusal over the touch path — the key path's gates are
+    // e2e/ship-orders.spec.ts's, the button path's ride the orders cluster.
+    await page.locator('.flight-touch-board').click();
+    await expect(page.locator('.flight-message')).toContainText('cannot be boarded', { timeout: 10_000 });
 
     // The header Map button opens the star map; the controls hide under it.
     await page.locator('.flight-map-button').click();

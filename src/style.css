@@ -4277,6 +4277,34 @@ button { font-family: inherit; }
   color: var(--accent-bright);
 }
 
+/* The Board button (SPEC-0030 REQ-0030.14): the touch path to the board
+   command, above the Approach button in the same idiom. */
+.flight-touch-board {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 0.9rem);
+  bottom: calc(0.7rem + 4.8rem + 0.55rem + 2.4rem + 0.4rem);
+  min-height: 2.4rem;
+  padding: 0 0.9rem;
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.68rem;
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.10), rgba(10, 14, 24, 0.8));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.flight-touch-board:active {
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
+}
+
 /* The Fire button's lock ring (SPEC-0027 REQ-0027.14): no ring without a
    lock, a dashed ring while the lock is outside the reach band, a bright
    solid ring while inside it. The ring rides a pseudo-element, so it never
