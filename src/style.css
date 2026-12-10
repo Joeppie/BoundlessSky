@@ -3442,6 +3442,83 @@ button { font-family: inherit; }
 
 .flight-help-line { flex: 1 1 auto; }
 
+/* The asteroid panel (SPEC-0030, issue #71) — the boarded rock's operations
+   surface: off-center over the flight view, not modal (the flight keys reach
+   the ship; REQ-0030.5). The owner, 2026-12-10: "the menu is PRECISELY in
+   the middle, I can enver se emy ship" — the camera rides the ship at the
+   screen's center, so a centered panel hides the very ship being boarded.
+   The panel anchors to the right of the view (and below the header on
+   narrow screens, where there is no side to anchor to), leaving the ship
+   visible beside it. The parley panel's look, minus the scrim. */
+.flight-asteroid-panel {
+  position: fixed;
+  right: 1.5rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 20;
+  width: calc(100% - 3rem);
+  max-width: 24rem;
+  background: rgba(4, 8, 16, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+@media (max-width: 880px) {
+  /* No side to anchor to — below the header, the ship (the view's center)
+     stays visible under it. */
+  .flight-asteroid-panel {
+    right: auto;
+    left: 50%;
+    top: 3.2rem;
+    transform: translateX(-50%);
+  }
+}
+
+.flight-asteroid-title {
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-size: 0.8rem;
+}
+
+.flight-asteroid-line,
+.flight-asteroid-crew,
+.flight-asteroid-job-label {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.flight-asteroid-crew { color: var(--warning, #ffb454); }
+
+.flight-asteroid-job { display: flex; flex-direction: column; gap: 0.3rem; }
+
+.flight-asteroid-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.flight-asteroid-action { flex: 1 1 auto; }
+
+/* The HUD repair action (SPEC-0030 REQ-0030.9) — a compact button beside
+   the hull readout in the ship group. */
+.flight-repair-button {
+  align-self: center;
+  border-color: rgba(143, 217, 143, 0.5);
+  color: rgba(143, 217, 143, 0.95);
+  white-space: nowrap;
+}
+
+/* The depletion fragments (SPEC-0030 REQ-0030.2) — cosmetic rocks; no
+   pointer events, so the press beneath stays the flight view's. */
+.flight-debris-fragment { pointer-events: none; }
+
 /* Star map — the reference's MapPanel pushed over the flight view (the space
    view keeps simulating underneath). */
 .map-overlay {
@@ -4212,6 +4289,34 @@ button { font-family: inherit; }
 }
 
 .flight-touch-approach:active {
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
+}
+
+/* The Board button (SPEC-0030 REQ-0030.14): the touch path to the board
+   command, above the Approach button in the same idiom. */
+.flight-touch-board {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 0.9rem);
+  bottom: calc(0.7rem + 4.8rem + 0.55rem + 2.4rem + 0.4rem);
+  min-height: 2.4rem;
+  padding: 0 0.9rem;
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.68rem;
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(127, 212, 255, 0.10), rgba(10, 14, 24, 0.8));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.flight-touch-board:active {
   border-color: var(--accent-bright);
   color: var(--accent-bright);
 }

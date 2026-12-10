@@ -91,15 +91,17 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
 
   // Every modeled command shows its name and current key — the defaults
   // are the reference's keys.txt letters for the modeled commands (SPEC-
-  // 0029; REQ-0012.2). Sixteen: the port's own approach command
-  // (SPEC-0027) joined the table.
-  await expect(page.locator('.options-row')).toHaveCount(16);
+  // 0029; REQ-0012.2). Seventeen: the port's own approach command
+  // (SPEC-0027) and the board command (issue #70 / SPEC-0030) joined the
+  // table.
+  await expect(page.locator('.options-row')).toHaveCount(17);
   expect(await rowKeys(page, 'jump')).toContain('J');
   expect(await rowKeys(page, 'land')).toContain('L');
   expect(await rowKeys(page, 'abort')).toContain('Esc');
   expect(await rowKeys(page, 'forward')).toContain('W');
   expect(await rowKeys(page, 'forward')).toContain('↑');
   expect(await rowKeys(page, 'primary')).toContain('Tab');
+  expect(await rowKeys(page, 'board')).toContain('B');
   expect(await rowKeys(page, 'approach')).toContain('Space');
   // The parity pair (issue #25 fork 2): hail T (keys.txt:12), select next
   // ship N (keys.txt:15).
@@ -289,6 +291,13 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await expect(page.locator('.map-overlay')).toBeHidden();
   await expect(page.locator('.playerinfo-screen')).toBeHidden();
 
+  // B boards (keys.txt:11 — issue #70 / SPEC-0030 REQ-0030.3): with no
+  // ship targeted and no asteroid selected the hint names both targets.
+  // The binding table's own pins ride KeyBindings.test.ts; this leg is the
+  // real key event reaching them (REQ-0028.1 — poll the DOM, no fixed wait).
+  await page.keyboard.press('b');
+  await expect(page.locator('.flight-message')).toContainText('Target a ship or click an asteroid', { timeout: 10_000 });
+
   // T hails (keys.txt:12) — with no ship targeted the hint cites the live
   // target key (REQ-0029.4): "Target a ship first (N), then hail it."
   await page.keyboard.press('t');
@@ -299,6 +308,10 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await page.keyboard.press('n');
   await expect(page.locator('.flight-message')).toContainText('Targeted:', { timeout: 10_000 });
   await expect(page.locator('.flight-message')).toContainText('T to hail');
+
+  // The Board button's keycap reads the live binding (issue #70 /
+  // REQ-0012.12, REQ-0012.9): the orders cluster shows with the target.
+  await expect(page.locator('.flight-button--board .menu-key')).toHaveText('B');
 
   // Esc opens the ships menu, paused (SPEC-0015 — fork 3 stands: not the
   // reference's main menu); Esc closes it. The menu command stays unbound
@@ -337,4 +350,56 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   // the facing-nearest neighbor (the engage message, AI.cpp:4934).
   await page.keyboard.press('j');
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the', { timeout: 15_000 });
+});
+// e2e-tier because: real key input and the real autopilot flight over the live view — the board command closing on a locked rock until the panel opens (SPEC-0030).
+test('the board command flies the ship to a locked rock and opens its panel (SPEC-0030)', async ({ page }) => {
+  await startPilotAndBuyShip(page);
+  await page.locator('.planet-menu-depart').click();
+  await page.locator('.flight-screen').waitFor({ timeout: 20_000 });
+  await page.locator('.flight-status').filter({ hasText: 'coasting' }).waitFor({ timeout: 20_000 });
+
+  // Lock a rock: click an on-screen one, retrying while the field drifts
+  // (the poll is the wait — the fixed-wait ratchet holds, REQ-0028.5).
+  let locked = false;
+  for (let attempt = 0; attempt < 12 && !locked; attempt += 1) {
+    await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.flight-asteroids image[data-asteroid]')];
+      const vw = window.innerWidth, vh = window.innerHeight;
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        if (cx > vw * 0.12 && cx < vw * 0.88 && cy > vh * 0.12 && cy < vh * 0.75) {
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          return;
+        }
+      }
+    });
+    let attemptOk = true;
+    try {
+      await expect
+        .poll(async () => /Target:/.test((await page.locator('.flight-orders-target').textContent().catch(() => '')) ?? ''), {
+          timeout: 2_000,
+          intervals: [200, 400],
+        })
+        .toBe(true);
+    } catch {
+      attemptOk = false;
+    }
+    locked = locked || attemptOk;
+  }
+  expect(locked, 'a rock locks from a click').toBe(true);
+
+  await page.keyboard.press('b');
+  // The approach closes and holds inside the board band; the panel opens
+  // on arrival (REQ-0030.4) — poll the DOM, no fixed wait.
+  await expect(page.locator('.flight-asteroid-panel')).toBeVisible({ timeout: 60_000 });
+  // The boarding lockout (REQ-0030.16): the countdown posts and the
+  // actions stay disabled while the landing systems settle — the panel's
+  // DOM state, which only the browser shows.
+  await expect(page.locator('.flight-asteroid-crew')).toContainText('Landing clamps settling');
+  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeDisabled();
+  // The five seconds run out and the actions enable (the poll is the wait).
+  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeEnabled({ timeout: 15_000 });
+  await expect(page.locator('.flight-asteroid-crew')).toBeHidden();
 });

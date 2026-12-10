@@ -29,8 +29,10 @@ describe('the lock-ring state vocabulary (REQ-0027.14)', () => {
       onTargetNearest: () => calls.push('nearest'),
       onTargetEnemy: () => calls.push('enemy'),
       onApproach: () => calls.push('approach'),
+      onBoard: () => calls.push('board'),
     };
     options.onApproach();
-    expect(calls).toEqual(['approach']);
+    options.onBoard();
+    expect(calls).toEqual(['approach', 'board']);
   });
 });

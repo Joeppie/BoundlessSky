@@ -357,6 +357,8 @@ describe('SaveLoad', () => {
     const player = buildPlayer();
     player.addCommodity('Food', 10);
     player.adjustBasis('Food', 2260);
+    // Repair components (SPEC-0030) ride the same round-trip.
+    player.repairParts = 3;
     // A zero-ton entry stays out of the save (the reference writes non-zero
     // tons only, CargoHold.cpp:102-116).
     player.commodities.set('Metal', 0);
@@ -374,6 +376,7 @@ describe('SaveLoad', () => {
 
     const blob = serializePlayer(player, 'space', economy.snapshot());
     expect(blob.commodities).toEqual([['Food', 10]]);
+    expect(blob.repairParts).toBe(3);
     // The hold's manifest in insertion order, each entry carrying its day.
     expect(blob.cargoOutfits).toEqual([
       ['Silicon', [{ count: 7, boughtDay: day }, { count: 3, boughtDay: day - 1 }]],
@@ -400,6 +403,7 @@ describe('SaveLoad', () => {
     expect(restored.cargo.serialize()).toEqual(blob.cargoOutfits);
     expect(restored.cargo.get('Silicon')).toBe(10);
     expect(restored.cargo.get('Lead')).toBe(2);
+    expect(restored.repairParts).toBe(3);
 
     // The economy is the caller's to apply (the app's loadSlot does the same:
     // Game.ts applies blob.economy with applySnapshot).
@@ -420,6 +424,8 @@ describe('SaveLoad', () => {
     expect(blob.cargoOutfits).toBeUndefined();
     expect(blob.costBasis).toBeUndefined();
     expect(blob.economy).toBeUndefined();
+    // Zero components write no field (SPEC-0030).
+    expect(blob.repairParts).toBeUndefined();
 
     const decoded = decodeSave(encodeSave(blob));
     expect(decoded).not.toBeNull();
@@ -428,6 +434,34 @@ describe('SaveLoad', () => {
     expect(restored.getCommodity('Food')).toBe(0);
     expect(restored.cargo.isEmpty()).toBe(true);
     expect(restored.getBasis('Food')).toBe(0);
+    expect(restored.repairParts).toBe(0);
+  });
+
+  it('a malformed repair-parts count is rejected like any other shape error', () => {
+    const player = buildPlayer();
+    const blob = serializePlayer(player, 'space');
+    for (const bad of [-1, Number.NaN, 1.5 as unknown as number]) {
+      const encoded = encodeSave({ ...blob, repairParts: bad });
+      // 1.5 survives the shape check but restore floors it; the negatives
+      // and the NaN are the blob's shape errors.
+      const decoded = decodeSave(encoded);
+      if (bad === 1.5) {
+        expect(decoded).not.toBeNull();
+        const restored = new PlayerInfo();
+        restore(restored, decoded!);
+        expect(restored.repairParts).toBe(1);
+      } else {
+        expect(decoded).toBeNull();
+      }
+    }
+    // A stated zero is a valid count — the guard rejects negatives only
+    // (the mutation gate's fix seed: a `<=` guard rejects the zero that
+    // an older or hand-written blob carries).
+    const zero = decodeSave(encodeSave({ ...blob, repairParts: 0 }));
+    expect(zero).not.toBeNull();
+    const zeroRestored = new PlayerInfo();
+    restore(zeroRestored, zero!);
+    expect(zeroRestored.repairParts).toBe(0);
   });
 
   it('round-trips a resolved mission deadline', () => {

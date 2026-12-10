@@ -1,7 +1,9 @@
 # SPEC-0012 — Options screen: customizable key bindings
 
 Status: accepted — the owner accepted the documented defaults and merged
-2026-12-09 (queue-resolution session; issue #27).
+2026-12-09 (queue-resolution session; issue #27). Amended 2026-12-10 for
+issue #70: the board binding — REQ-0012.2's list amended, REQ-0012.12
+added (the owner's decision; PR #68 review item 1).
 Pin: 14240c0 (agentic-stack, docs/STACK.md)
 
 Parity rows: PARITY.md "Flight movement + commands" (the dispatch side —
@@ -25,10 +27,10 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
   the command's name and its currently bound key(s).
 - REQ-0012.2 THE SYSTEM SHALL list exactly the commands the port models —
   Show main menu, Forward thrust, Turn left, Turn right, Reverse, Stop your
-  ship, Fire primary weapon, Land on planet / station, Talk to selected
-  ship, Initiate hyperspace jump, Select next ship, View star map, Zoom in,
-  Zoom out, Abort flight — and SHALL NOT list commands the port does not
-  model (board, scan, the fleet orders, …).
+  ship, Fire primary weapon, Land on planet / station, Board selected ship,
+  Talk to selected ship, Initiate hyperspace jump, Select next ship, View
+  star map, Zoom in, Zoom out, Abort flight, Approach target — and SHALL
+  NOT list commands the port does not model (scan, the fleet orders, …).
 - REQ-0012.3 WHEN the player clicks a row THE SYSTEM SHALL enter a capture
   state; WHEN a key is pressed while capturing THE SYSTEM SHALL bind that
   key to the command — replacing every key the command held — persist the
@@ -66,6 +68,14 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
 - REQ-0012.11 THE SYSTEM SHALL keep the options screen viewable on touch
   devices; rebinding captures the next physical keypress only (no on-screen
   keyboard capture).
+- REQ-0012.12 THE SYSTEM SHALL model the reference's board command
+  ("Board selected ship", keys.txt:11 — Command.cpp:62, the reference's
+  command map names it "board", Command.cpp:288): the command joins the
+  table defaulting to B, and the flight view dispatches its binding to the
+  Board order — the order the Board button issues, its gates (a living ship
+  targeted, CanBoard's disabled gate) and refusal messages the same
+  (SPEC-0018) — while the Board button's keycap and the weapons help line
+  read the live binding (REQ-0012.9).
 
 ## Decisions (the issue's open points — recorded for the owner's review)
 
@@ -81,8 +91,9 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
    The screen's structure (one page container per page) leaves the room a
    later settings page needs.
 3. Unmodeled commands: hidden, not disabled rows. The list is the modeled
-   set (REQ-0012.2); disabled rows for board/scan/fleet orders would be
-   dead UI. #26's AI commands get rows when they exist.
+   set (REQ-0012.2); disabled rows for scan/fleet orders would be dead UI.
+   #26's AI commands get rows when they exist. Board was among the
+   unmodeled until issue #70 made it a command (decision 12).
 4. Clearing: in scope — a per-row Clear control (REQ-0012.6). The reference
    clears with x/Delete on the keyboard (PreferencesPanel.cpp:313-318); the
    port's rows are click-driven, so the clear is a per-row control. The menu
@@ -91,7 +102,7 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
    map to several commands, keycodeCount tracks the sharing, the panel marks
    the conflicted row). No prevention. Dispatch consequence, documented: when
    one key matches several commands, the fixed dispatch order decides for
-   one-shot commands (map, fire, abort, stop, jump, land, hail, target,
+   one-shot commands (map, fire, abort, stop, jump, land, board, hail, target,
    zoom, menu, then the held controls); held controls from several commands
    all engage, as the reference's ReadKeyboard ORs them (Command.cpp:126-146).
    The port's conflict check is shift-aware: two bindings conflict only when
@@ -127,6 +138,24 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
     belongs to #25). The row is listed, unbound; the confirmation guard
     covers every rebind of it, binding included. If #25 later binds the menu
     key, the same guard covers that row.
+12. The board binding (issue #70, the owner's decision 2026-12-10 — the
+    PR #68 review item 1): board joins the modeled commands (REQ-0012.2's
+    list amended — its approach omission corrected at the same time, the
+    command REQ-0027.12 added and the e2e already counted) and binds the
+    reference's B (keys.txt:11 — "Board selected ship" 98 = SDLK_b).
+    The dispatch rides the orders' own path: pressing B issues the Board
+    order the button issues, gates and refusals included (SPEC-0018 pins
+    the order's flight); its place in the fixed dispatch order follows the
+    reference's enumeration (BOARD right after LAND — Command.cpp:61-62).
+    The Board button carries the keycap — the makeKeyButton idiom
+    (REQ-0012.9) — and the weapons help line names the key; Destroy and
+    Incapacitate are port-side orders with no reference command (issue
+    #26's UI note: "Keys optional") and stay buttons-only. The other
+    unmodeled commands stay unbound — fork 4's rule stands (issue #25 /
+    SPEC-0029 REQ-0029.3: each command binds when its command is modeled).
+    The key's asteroid extension (board a locked rock inside the board
+    radius) is SPEC-0030 REQ-0030.3/.4's, a deviation recorded there —
+    the reference's 'b' is ship-only.
 
 ## Scenarios
 
@@ -134,7 +163,7 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
   e2e/key-bindings.spec.ts)
   GIVEN the main menu
   WHEN the player opens Options
-  THEN the Controls page lists the fifteen modeled commands, each row
+  THEN the Controls page lists the seventeen modeled commands, each row
   showing the command name and its current key(s) — Jump "J", Land "L",
   Abort "Esc", thrust "W / ↑", …
 
@@ -188,6 +217,25 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
   THEN it mirrors the port's hardcoded bindings (FlightScreen handleKey,
   MapScreen handleKey) exactly.
 
+- Scenario: the board key reaches the Board order (REQ-0012.12; test
+  e2e/key-bindings.spec.ts — the no-lock hint and the Board button's
+  keycap; e2e/ship-orders.spec.ts — the CanBoard refusal over the key
+  path; the table legs ride src/game/KeyBindings.test.ts, the help line
+  src/ui/FlightScreen.test.ts)
+  GIVEN the flight view with no ship targeted and no asteroid selected
+  WHEN B is pressed
+  THEN the board command's no-lock hint names both targets ("Target a
+  ship or click an asteroid, then board." — SPEC-0030 REQ-0030.3's
+  asteroid extension). GIVEN a live ship targeted that cannot be
+  boarded WHEN B is pressed
+  THEN CanBoard's refusal posts ("… cannot be boarded — it is not
+  disabled.") — the gates the Board button carries, over the key path;
+  the order's flight against a disabled target rides SPEC-0018's
+  scenarios (the button path, e2e/ship-orders.spec.ts). GIVEN a ship
+  targeted WHEN the flight view is read
+  THEN the Board button's keycap reads the live binding ("B" by
+  default; REQ-0012.9).
+
 ## Tasks
 
 - [x] src/game/KeyBindings.ts — the command table, the default bindings,
@@ -205,18 +253,39 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
       (REQ-0012.3, .4, .6, .7, .9)
 - [x] e2e — rebind → honoured → persisted → reset (REQ-0012.1, .3, .5, .7,
       .8, .10)
+- [x] specs/0012 — the amendment: REQ-0012.2's list, REQ-0012.12,
+      decision 12 (issue #70)
+- [x] src/game/KeyBindings.ts — the board command, default B (keys.txt:11)
+      (REQ-0012.2, REQ-0012.12)
+- [x] src/ui/FlightScreen.ts — the board dispatch (the orders' path), the
+      Board button's keycap, the weapons help line (REQ-0012.12,
+      REQ-0012.9)
+- [x] docs — LIMITS.md (the B gap closes; the orders bullet), DESIGN.md
+      §10 (the defaults row), PARITY.md (the flight row),
+      E2E-INVENTORY.md (the board test's binding row), SPEC-0018/0029
+      forward pointers
+- [x] Unit tests — the table pin, the defaults pin, the dispatch pin, the
+      unknown-name example, the help line (REQ-0012.2, .12)
+- [x] e2e — the rows count and the board row, the B key leg, the Board
+      button's keycap, the CanBoard refusal over the key path
+      (REQ-0012.2, .12)
 
 ## Tests
 
-- src/game/KeyBindings.test.ts — REQ-0012.2, .3, .4, .6, .7, .8 (defaults
-  pin, SetKey semantics, clear, storage round-trip, fallbacks, conflict,
-  labels).
-- src/ui/FlightScreen.test.ts — REQ-0012.9 (the help groups read live
-  bindings; the no-course rule stays pinned).
-- e2e/key-bindings.spec.ts — REQ-0012.1, .3, .5, .7, .8, .10 (the issue's
-  acceptance sketch: rebind → honoured in the flight view → persisted
-  across reload → reset restores defaults; the capture cancel; the
-  menu-key confirmation).
+- src/game/KeyBindings.test.ts — REQ-0012.2, .3, .4, .6, .7, .8, .12
+  (defaults pin, SetKey semantics, clear, storage round-trip, fallbacks,
+  conflict, labels; the board command's table, defaults and dispatch
+  pins; the unknown-command example moves off board to scan).
+- src/ui/FlightScreen.test.ts — REQ-0012.9, .12 (the help groups read
+  live bindings — the weapons line names the board key; the no-course
+  rule stays pinned).
+- e2e/key-bindings.spec.ts — REQ-0012.1, .3, .5, .7, .8, .10, .12 (the
+  issue's acceptance sketch: rebind → honoured in the flight view →
+  persisted across reload → reset restores defaults; the capture cancel;
+  the menu-key confirmation; the board row and its B keycap; the B key
+  leg).
+- e2e/ship-orders.spec.ts — REQ-0012.12 (the CanBoard refusal over the
+  B key path — the button stays disabled, the key posts the refusal).
 
 ## Deviations
 
@@ -230,5 +299,5 @@ MapPanel.cpp:767-815 (the map's keys: MAP command / 'd' / Escape close,
      (Decision 6) — #25 owns the parity landing.
   4. Clear is a per-row control, not the x/Delete keys (Decision 4) — the
      port's rows are click-driven.
-  5. No pagination — the port models fifteen commands; the reference's list
-     is long enough to need pages.
+  5. No pagination — the port models seventeen commands; the reference's
+     list is long enough to need pages.

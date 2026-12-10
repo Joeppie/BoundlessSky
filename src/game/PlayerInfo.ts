@@ -277,6 +277,15 @@ export class PlayerInfo {
   // record has no reader here (documented, not faked; src/game/Harvest.ts
   // header).
   harvested = new Map<string, Set<string>>();
+  // Repair components (SPEC-0030, issue #71): the count the asteroid
+  // panel's crafting job fabricates — one per minute, one crew member
+  // assigned (AsteroidOps' assignCrew reads the ship's required crew,
+  // minimum one; issue #32's crew vision stays research) — and the
+  // flight HUD's repair action spends: one component restores 25% of the
+  // flagship's maximum hull (applyRepairPart). The reference has no
+  // counterpart repair path for the player (docs/LIMITS.md). Saved as an
+  // optional count: a blob without the field reads 0.
+  repairParts = 0;
   // The fleet's spare-outfit hold — the reference's PlayerInfo::Cargo()
   // (CargoHold::Save/Load persist it, PlayerInfo.cpp:5166, :439): the
   // destination of harvested flotsam (src/game/Harvest.ts), of an uninstall
@@ -654,6 +663,7 @@ export class PlayerInfo {
     this.commodities = new Map();
     this.costBasis = new Map();
     this.harvested = new Map();
+    this.repairParts = 0;
     this.cargo = new CargoHold();
     this.planetaryStorage = new Map();
     this.stock = new Map();

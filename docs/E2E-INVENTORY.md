@@ -33,7 +33,7 @@ Reading the columns:
 | corner-hud.spec.ts | fast | 5 | 4 | 2 | keep e2e |
 | flight-info.spec.ts | fast | 2 | 4 | 2 | keep e2e |
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
-| key-bindings.spec.ts | fast | 3 | 2 | 0 | keep e2e |
+| key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 3 | 8 | 5 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -109,13 +109,14 @@ The flight critical path: thrust/coast/stop, target and land, star-map course, j
 
 #### key-bindings.spec.ts
 
-Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions; the defaults parity pass (SPEC-0029).
+Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions; the defaults parity pass (SPEC-0029); the boarding approach (SPEC-0030 — the board command flies the ship to a locked rock and opens its panel on arrival).
 
 | test | binding | verdict |
 | --- | --- | --- |
 | the options screen: rows, capture, cancel, clear, conflict, the menu-key confirmation, reset | real key capture — the options screen records physical key presses and cancels them. | port to jsdom (Phase 1+ candidate) |
 | rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores | real key input honoured in the flight view, and the rebind persists across a page reload. | keep e2e |
 | the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029) | real key input — the reference's default binding set under pressed and held keys in the live flight view. | keep e2e |
+| the board command flies the ship to a locked rock and opens its panel (SPEC-0030) | real key input and the real autopilot flight over the live view — a rock clicked from the field, 'b' pressed, the panel opening on arrival inside the board band. | keep e2e |
 
 #### mobile.spec.ts
 
@@ -206,7 +207,7 @@ The three AI orders — Destroy, Incapacitate, Board — and the one-command rul
 | --- | --- | --- |
 | Destroy: the order pursues, fires automatically and destroys the target; manual input cancels it | real button clicks and key input over the live combat loop until the kill lands. | keep e2e |
 | Incapacitate: the order fires until the target is disabled, then holds | real button clicks over the live combat loop until the target disables and the order holds. | keep e2e |
-| Board: the gate refuses a live target; a disabled friendly is boarded and repaired | real button clicks over the live approach and docking maneuvers until the repair lands. | keep e2e |
+| Board: the gate refuses a live target; a disabled friendly is boarded and repaired | real button clicks and key input over the live approach and docking maneuvers until the repair lands. | keep e2e |
 | Board: against a disabled enemy the order initiates, ends, and opens the parley (issue #31) | the board-to-parley multi-screen ritual over the live flight loop. | keep e2e |
 
 #### target-lock.spec.ts

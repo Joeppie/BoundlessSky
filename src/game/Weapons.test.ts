@@ -121,12 +121,42 @@ describe('weapon parsing (the real outfit files)', () => {
     expect(s.inaccuracy).toBe(3);
     expect(s.shieldDamage).toBeCloseTo(10.6, 6);
     expect(s.hullDamage).toBeCloseTo(6.6, 6);
+    // The minable-damage default (Weapon.cpp:407-409, SPEC-0030
+    // REQ-0030.1): no "minable damage" line stated — the hull damage is
+    // the default, so ordinary fire chips a minable.
+    expect(s.minableDamage).toBeCloseTo(6.6, 6);
     expect(s.sprite).toBe('projectile/blaster');
     expect(s.sound).toBe('blaster');
     expect(s.ammo).toBeNull();
     // The range is velocity × lifetime.
     expect(s.range).toBeCloseTo(10.625 * 48, 6);
     expect(s.isBeam).toBe(false);
+  });
+
+  it('keeps a stated minable damage over the hull-damage default', () => {
+    // data/human/weapons.txt:399-405 — the Mining Laser states hull 1.4 and
+    // minable 1.9; the stated line stands (Weapon.cpp:407-409 only fills
+    // what the file leaves unstated). SPEC-0030 REQ-0030.1.
+    const info = infos.get('Mining Laser');
+    expect(info).toBeDefined();
+    const s = info!.spec!;
+    expect(s.hullDamage).toBeCloseTo(1.4, 6);
+    expect(s.minableDamage).toBeCloseTo(1.9, 6);
+    expect(s.prospecting).toBe(1);
+  });
+
+  it('an explicit minable damage of 0 stays 0 — the default fills only the unstated', () => {
+    const root = parseData(
+      'outfit "Stated Zero"\n'
+      + ' category "Guns"\n'
+      + ' weapon\n'
+      + '  velocity 100\n'
+      + '  lifetime 10\n'
+      + '  "hull damage" 3\n'
+      + '  "minable damage" 0\n',
+    );
+    const parsed = parseWeaponInfos(root);
+    expect(parsed.get('Stated Zero')?.spec?.minableDamage).toBe(0);
   });
 
   it('parses the pinned reference\'s "beam" weapons as fast, short-lived projectiles', () => {

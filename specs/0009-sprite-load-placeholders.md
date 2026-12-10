@@ -32,8 +32,10 @@ the cache heals.
 - REQ-0009.1 WHEN a system is entered and a stellar body's (planet, moon or
   star) sprite has not loaded, THE SYSTEM SHALL draw a dark placeholder
   disc at the body's position, sized to half the body's nominal world box
-  (the 90/100/220-world-unit boxes the view's `<image>` elements carry
-  until each sprite's natural size replaces them on load).
+  (the 90/50/44-world-unit boxes the view's `<image>` elements carry
+  until each sprite's natural size replaces them on load — the reference's
+  drawn size for a typical sprite of each kind, half its natural pixels,
+  Drawable.h: zoom 1 = half size).
 - REQ-0009.2 WHEN a body sprite's load event fires, THE SYSTEM SHALL
   remove that body's placeholder disc (the real sprite takes over).
 - REQ-0009.3 WHEN a sprite's candidate chain is exhausted without any load
@@ -49,8 +51,25 @@ the cache heals.
   beyond the existing transform updates: the body discs are static, the
   traffic glow rides its ship group's per-frame transform, and the
   flagship glow rides the ship group's transform.
+- REQ-0009.6 THE SYSTEM SHALL keep the stand-in boxes at or below the
+  reference's drawn size for their kind, so a stand-in never overstates
+  scale: the star box at the drawn sun (44u, half the ~88px star sprite),
+  and a binary system's suns keep at least one solar span — one sun's
+  width — of edge-to-edge clearance at their separation (the owner's
+  bench, 2026-12-10: Alhena, the Mainsail start's system — its 92.4u
+  binary separation against the drawn sun; at the old 220u box the two
+  pre-load suns overlapped past their centers, the owner's report).
 
 ## Scenarios
+
+- Scenario: stand-ins never overstate scale (REQ-0009.1, REQ-0009.6; test
+  src/ui/FlightScreen.test.ts "the binary suns keep at least one solar span
+  of clearance at the drawn size")
+  GIVEN Alhena — the Mainsail start's system — and its binary suns at a
+  92.4u separation
+  WHEN the placeholders are drawn before the sprites decode
+  THEN the two sun discs keep at least one solar span — one sun's width —
+  of edge-to-edge clearance.
 
 - Scenario: a system whose sprites never arrive (REQ-0009.1, REQ-0009.3,
   REQ-0009.4; test e2e/flight.spec.ts "sprite placeholders: a system whose
