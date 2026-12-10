@@ -170,7 +170,7 @@ Phase 1+ (separate change sets, each following REQ-0028.3):
 
 ## Tests
 
-- src/e2e-hygiene.test.ts (new in Phase 0): enforces REQ-0028.1 (justification comment present), REQ-0028.4 (device assertions only in mobile.spec.ts), REQ-0028.5 (fixed-wait ratchet), REQ-0028.6 (inventory completeness), REQ-0028.7 (tags valid; no config narrowing).
+- src/e2e-hygiene.test.ts (new in Phase 0): enforces REQ-0028.1 (justification comment present), REQ-0028.4 (device-usage ratchet outside mobile.spec.ts; no config device matrix), REQ-0028.5 (fixed-wait ratchet), REQ-0028.6 (inventory completeness), REQ-0028.7 (tags valid; no config narrowing).
 - e2e/*.spec.ts: unchanged in Phase 0 except the `// e2e-tier because:` comments and tier tags; each spec's comments satisfy REQ-0028.1.
 - src/specs-numbering.test.ts: unchanged; this spec's number follows its allocation protocol (0028 was free against main and every open change branch on 2026-12-10).
 
@@ -233,3 +233,12 @@ fast-tier wall clock (REQ-0028.8).
   2 m 50 s, 46 passed + 2 failed with the failure lines outside the captured
   window; a clean full-suite re-run was in flight at commit time — its
   numbers land in the next commit on this branch (REQ-0028.8).
+- 2026-12-10, Phase 0 closing commit: the reviewer's two non-blocking
+  findings closed. (1) The Tests section's REQ-0028.4 summary aligned with
+  the amendment (it still quoted the pre-amendment rule). (2) The
+  full-suite re-measurement the entry above promised: clean, 48/48 passed
+  in 2 m 48 s — the two earlier failures were contention (mobile
+  hold-to-fire passes alone in 12 s; REQ-0028.2 not triggered, the claims
+  are not intermittent in a quiet tree). Fast tier: 30 tests / 2 m 32 s.
+  The REQ-0028.8 baselines are complete: vitest 1523 / ~2 s, fast tier
+  2 m 32 s, full suite 2 m 48 s, conformance fast ~3 s.
