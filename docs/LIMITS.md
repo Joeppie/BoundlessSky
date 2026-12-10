@@ -353,8 +353,15 @@ orbital positions, animated asteroids.
 
 - **Rings report 100%/mint-ship integrity** — no damage or resource model exists
   yet, so the shield/hull rings are decorative 100%. They are not live readouts.
-- **No fuel/energy/heat bars** — resources are not modeled (Milestone 3+); the bars
-  are omitted rather than faked as full.
+- **The fuel bar is a capacity readout, not a level** (SPEC-0025, issue #59) —
+  the flagship's parsed fuel capacity (the "fuel capacity" attribute) draws as
+  the reference's hud fuel bar, full, with the capacity number beside it and
+  labeled as a capacity readout; the port models no consumption (Milestone 4 —
+  see "No jump fuel" above), so there is no level to draw. A hull parsed
+  without the attribute omits the element — no bar, no zero.
+- **No energy/heat bars** — resources are not modeled (Milestone 3+); those bars
+  are omitted rather than faked as full. SPEC-0025's fuel element amends this
+  deferral for fuel capacity only.
 
 ## Player Info / Ship Info
 

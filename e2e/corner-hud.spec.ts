@@ -163,3 +163,68 @@ test('on touch the HUD steps below the fullscreen button', async ({ page }) => {
   }));
   expect(scroll.scrollHeight).toBeLessThanOrEqual(scroll.clientHeight);
 });
+
+// --- SPEC-0025 (issue #59): the fuel-capacity element -----------------------
+
+test('the fuel-capacity readout shows below the rings (SPEC-0025)', async ({ page }) => {
+  await reachShipyard(page);
+  await buyFirstShip(page);
+  await settle(page);
+
+  // The starter ship is the Shuttle — its parsed fuel capacity is 400
+  // (endless-sky/data/human/ships.txt:3667; Ship.test.ts pins the same
+  // number from the same file).
+  const fuel = page.locator('.corner-hud-fuel');
+  await expect(fuel).toBeVisible();
+
+  // Below the glyph rings, as the reference stacks the fuel bar under the
+  // rings (interfaces.txt:1245-1250).
+  const glyphBox = await page.locator('.corner-hud-glyph').boundingBox();
+  const fuelBox = await fuel.boundingBox();
+  expect(glyphBox).not.toBeNull();
+  expect(fuelBox).not.toBeNull();
+  expect(fuelBox!.y, 'fuel element above the rings').toBeGreaterThanOrEqual(glyphBox!.y + glyphBox!.height - 1);
+
+  // The bar is full (the port models no consumption — docs/LIMITS.md) in
+  // the reference's fuel color (interfaces.txt:66 — .70 .62 .43 .75).
+  const barBox = await page.locator('.corner-hud-fuel-bar').boundingBox();
+  const fillBox = await page.locator('.corner-hud-fuel-fill').boundingBox();
+  expect(barBox).not.toBeNull();
+  expect(fillBox).not.toBeNull();
+  expect(fillBox!.width, 'fuel bar not full').toBeCloseTo(barBox!.width, 0);
+  await expect(page.locator('.corner-hud-fuel-fill'))
+    .toHaveCSS('background-color', 'rgba(179, 158, 110, 0.75)');
+
+  // The number equals Ship.fuelCapacity, labeled as a capacity readout —
+  // never as a depletable level.
+  await expect(page.locator('.corner-hud-fuel-value')).toHaveText('400');
+  await expect(page.locator('.corner-hud-fuel-label')).toHaveText('fuel capacity');
+
+  // Energy and heat stay out (REQ-0025.6 — SPEC-0024's deferral stands for
+  // those; resources are Milestone 3+).
+  await expect(page.locator('.corner-hud-energy, .corner-hud-heat')).toHaveCount(0);
+});
+
+test('a flagship without fuel capacity omits the fuel element (SPEC-0025)', async ({ page }) => {
+  await reachShipyard(page);
+  // The cheat menu (F2 — docs/LIMITS.md's testing tool): add the Dagger, a
+  // fighter parsed without "fuel capacity" (endless-sky/data/human/
+  // ships.txt:1436 — no hyperdrive), so the fleet's first ship — the
+  // flagship — has fuelCapacity 0 (REQ-0025.5).
+  await page.keyboard.press('F2');
+  await page.locator('input.cheat-menu-input[placeholder="Ship model, e.g. Shuttle"]').fill('Dagger');
+  await page.locator('.cheat-menu-button', { hasText: 'Add ship' }).click();
+  await expect(page.locator('.cheat-menu-status')).toContainText('Added', { timeout: 20_000 });
+  await page.keyboard.press('F2');
+
+  await page.locator('.shipyard-leave').click();
+  await page.locator('.planet-menu-depart').click();
+  await page.locator('.flight-screen').waitFor({ timeout: 20_000 });
+  await settle(page);
+
+  // The HUD renders with the Dagger's glyph — but no fuel element: no bar,
+  // no zero.
+  await expect(page.locator('.corner-hud')).toBeVisible();
+  await expect(page.locator('.corner-hud-glyph')).toBeVisible();
+  await expect(page.locator('.corner-hud-fuel')).toHaveCount(0);
+});

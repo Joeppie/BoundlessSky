@@ -1039,12 +1039,14 @@ export class FlightScreen {
   // strings (Engine.cpp:778-813).
   private navText: HTMLElement | null = null;
   private lastNavText = '';
-  // The transient message line (reference game messages, AI.cpp:4934+).
+  // The transient message (reference game messages, AI.cpp:4934+) — an
+  // overlay above the bottom bar (SPEC-0025), shown only while a message
+  // is up.
   private messageText: HTMLElement | null = null;
   private messageTimer: number | null = null;
   // The ship-orders cluster (issue #26 / SPEC-0018): the targeted ship's
-  // readout and the three AI command buttons, beside the status cluster.
-  // Hidden while no ship is targeted (refreshOrdersHud).
+  // readout and the three AI command buttons, inside the weapons group
+  // (SPEC-0025). Hidden while no ship is targeted (refreshOrdersHud).
   private ordersCluster: HTMLElement | null = null;
   private ordersTargetText: HTMLElement | null = null;
   private destroyOrderButton: HTMLButtonElement | null = null;
@@ -1318,18 +1320,25 @@ export class FlightScreen {
     // see src/render/EffectsLayer.ts).
     this.effects = new EffectsLayer(mapWrap);
 
-    // --- the bottom HUD — game-HUD segments, not a web page (the owner: "the
-    // bottom parts of the interface feel very wrong, too html-y" → "Cleaner
-    // game HUD"). Four clusters along the bar — status, meters, armament,
-    // commands — separated by hairlines; the status reads as bars (the
-    // reference's hud draws shields/hull as rings and fuel/energy/heat as
-    // bars, interfaces.txt:1225-1246); the long controls paragraph collapses
-    // behind the help toggle instead of riding the bar as web copy.
+    // --- the bottom HUD — five logical groups, not a web page (the owner:
+    // "the bottom parts of the interface feel very wrong, too html-y" →
+    // "Cleaner game HUD"; SPEC-0025, issue #59: state · ship · weapons ·
+    // navigation · view/menu, each group an unbreakable unit, so the bar
+    // wraps only at group boundaries on narrow viewports). The groups keep
+    // the reference-cited content inside them — the status/nav lines are the
+    // reference's hud block (Engine.cpp:778-813), the shields/hull levels
+    // its hud bars (interfaces.txt:1225-1246), the chips the per-hardpoint
+    // reload counters (Hardpoint.cpp:499-503); the bar itself is port
+    // chrome (DESIGN.md §10). The long controls paragraph collapses behind
+    // the help toggle instead of riding the bar as web copy.
     const hud = document.createElement('div');
     hud.className = 'flight-hud';
 
-    const statusCluster = document.createElement('div');
-    statusCluster.className = 'flight-hud-cluster flight-hud-cluster--status';
+    // Group 1 — state: the status line, then the navigation line. The
+    // transient message moved out of the stack: it overlays above the bar
+    // (the owner confirmed, PR #60 review) so it adds no height.
+    const stateGroup = document.createElement('div');
+    stateGroup.className = 'flight-hud-group flight-hud-group--state';
 
     // The navigation line — the reference's HUD block (Engine.cpp:778-813):
     // "Hyperspace:" / "Landing on:" / "Can land on:" / "Cannot land on:" /
@@ -1338,53 +1347,28 @@ export class FlightScreen {
     nav.className = 'flight-nav';
     this.navText = nav;
 
-    // The transient message line — the reference posts command failures and
-    // the jump-autopilot engagement as game messages (AI.cpp:4934, 5081-5099)
-    // with a FAILURE sound; this is where they show in the flight view (the
-    // reference's hud "messages" box, interfaces.txt:1466-1468).
-    const message = document.createElement('div');
-    message.className = 'flight-message';
-    this.messageText = message;
-
     const status = document.createElement('div');
     status.className = 'flight-status is-loading';
     status.textContent = 'Loading ship…';
     this.statusText = status;
-    // The cluster reads status (the primary state), then the navigation
-    // line, then the transient message.
-    statusCluster.append(status, nav, message);
+    stateGroup.append(status, nav);
 
-    // The ship-orders cluster (issue #26 / SPEC-0018) — the target readout
-    // and the AI command buttons beside it: with a ship targeted, Destroy /
-    // Incapacitate / Board hand the ship to its AI (the owner: "if I target a
-    // vessel and click destroy/incapacitate/enter/board then I want this to
-    // work, without my necessarily needing to make all the movements
-    // myself"). Hidden while no ship is targeted (refreshOrdersHud).
-    const orders = document.createElement('div');
-    orders.className = 'flight-hud-cluster flight-hud-cluster--orders';
-    orders.style.display = 'none';
-    this.ordersCluster = orders;
-    const ordersTarget = document.createElement('div');
-    ordersTarget.className = 'flight-orders-target';
-    this.ordersTargetText = ordersTarget;
-    const ordersRow = document.createElement('div');
-    ordersRow.className = 'flight-orders-row';
-    this.destroyOrderButton = this.makeOrderButton('destroy', 'Destroy');
-    this.incapacitateOrderButton = this.makeOrderButton('incapacitate', 'Incapacitate');
-    this.boardOrderButton = this.makeOrderButton('board', 'Board');
-    ordersRow.append(
-      this.destroyOrderButton,
-      this.incapacitateOrderButton,
-      this.boardOrderButton,
-    );
-    orders.append(ordersTarget, ordersRow);
+    // The transient message — the reference posts command failures and the
+    // jump-autopilot engagement as game messages (AI.cpp:4934, 5081-5099)
+    // with a FAILURE sound; this is where they show in the flight view (the
+    // reference's hud "messages" box, interfaces.txt:1466-1468). It rides
+    // above the bar as an overlay (SPEC-0025 REQ-0025.3) and adds no
+    // height.
+    const message = document.createElement('div');
+    message.className = 'flight-message';
+    this.messageText = message;
 
-    // The meters cluster — speed and max speed as numbers, shields and hull
-    // as the reference's levels.shields/hull with a bar under each (the
+    // Group 2 — ship: speed and max speed as numbers, shields and hull as
+    // the reference's levels.shields/hull with a bar under each (the
     // status-as-bars direction; the corner HUD's rings stay decorative 100%,
     // docs/LIMITS.md).
-    const meters = document.createElement('div');
-    meters.className = 'flight-hud-cluster flight-hud-cluster--meters';
+    const shipGroup = document.createElement('div');
+    shipGroup.className = 'flight-hud-group flight-hud-group--ship';
     const speedBox = document.createElement('div');
     speedBox.className = 'flight-speed-box';
     const speedLabel = document.createElement('div');
@@ -1435,24 +1419,54 @@ export class FlightScreen {
     this.hullFill.className = 'flight-meter-fill flight-meter-fill--hull';
     hullMeter.appendChild(this.hullFill);
     hullBox.append(hullLabel, hullValue, hullMeter);
-    meters.append(speedBox, maxBox, shieldsBox, hullBox);
+    shipGroup.append(speedBox, maxBox, shieldsBox, hullBox);
 
+    // Group 3 — weapons: the armament chips and, while a ship is targeted,
+    // the target readout with the AI command buttons (issue #26 / SPEC-0018):
+    // with a ship targeted, Destroy / Incapacitate / Board hand the ship to
+    // its AI (the owner: "if I target a vessel and click destroy/
+    // incapacitate/enter/board then I want this to work, without my
+    // necessarily needing to make all the movements myself"). Hidden while
+    // no ship is targeted (refreshOrdersHud); the orders cluster keeps its
+    // class — the e2e contracts select it.
+    const weaponsGroup = document.createElement('div');
+    weaponsGroup.className = 'flight-hud-group flight-hud-group--weapons';
     // The armament chips — the installed weapon outfits and their cooldown
     // state (the reference's per-hardpoint reload counters, Hardpoint.cpp
     // :499-503; one chip per mount, rebuilt on change — refreshWeaponHud).
     const armament = document.createElement('div');
-    armament.className = 'flight-hud-cluster flight-hud-cluster--armament flight-armament';
+    armament.className = 'flight-armament';
     armament.textContent = 'armament…';
     this.weaponRowEl = armament;
+    const orders = document.createElement('div');
+    orders.className = 'flight-hud-cluster flight-hud-cluster--orders';
+    orders.style.display = 'none';
+    this.ordersCluster = orders;
+    const ordersTarget = document.createElement('div');
+    ordersTarget.className = 'flight-orders-target';
+    this.ordersTargetText = ordersTarget;
+    const ordersRow = document.createElement('div');
+    ordersRow.className = 'flight-orders-row';
+    this.destroyOrderButton = this.makeOrderButton('destroy', 'Destroy');
+    this.incapacitateOrderButton = this.makeOrderButton('incapacitate', 'Incapacitate');
+    this.boardOrderButton = this.makeOrderButton('board', 'Board');
+    ordersRow.append(
+      this.destroyOrderButton,
+      this.incapacitateOrderButton,
+      this.boardOrderButton,
+    );
+    orders.append(ordersTarget, ordersRow);
+    weaponsGroup.append(armament, orders);
 
-    // The commands cluster — the zoom ladder, the command buttons and the
-    // help toggle (buildControls keeps every button's function).
-    const commands = document.createElement('div');
-    commands.className = 'flight-hud-cluster flight-hud-cluster--commands';
-    const controls = document.createElement('div');
-    controls.className = 'flight-controls';
-    this.buildControls(controls);
-    commands.appendChild(controls);
+    // Group 4 — navigation: Land and Jump, the primary movement pair,
+    // keeping their --land/--warp tints. Group 5 — view/menu: the zoom
+    // ladder, the Ships button and the help toggle (buildControls keeps
+    // every button's function — SPEC-0025 REQ-0025.2).
+    const navigationGroup = document.createElement('div');
+    navigationGroup.className = 'flight-hud-group flight-hud-group--navigation';
+    const viewMenuGroup = document.createElement('div');
+    viewMenuGroup.className = 'flight-hud-group flight-hud-group--viewmenu';
+    this.buildControls(navigationGroup, viewMenuGroup);
 
     // The help toggle — the old paragraph's new home: a keycap "?" that
     // opens the controls panel over the map. Collapsed by default, so the
@@ -1474,7 +1488,7 @@ export class FlightScreen {
       helpToggle.setAttribute('aria-expanded', String(open));
       this.audio.play('soft');
     });
-    commands.appendChild(helpToggle);
+    viewMenuGroup.appendChild(helpToggle);
 
     // The help content — the groups live at module level (flightHelpGroups)
     // so the unit test pins them, and the key names read the live bindings
@@ -1495,7 +1509,7 @@ export class FlightScreen {
     }
     helpPanel.appendChild(hint);
 
-    hud.append(statusCluster, orders, meters, armament, commands, helpPanel);
+    hud.append(stateGroup, shipGroup, weaponsGroup, navigationGroup, viewMenuGroup, message, helpPanel);
 
     const inner = document.createElement('div');
     inner.className = 'flight-inner';
@@ -1703,7 +1717,11 @@ export class FlightScreen {
 
   // --- controls ─────────────────────────────────────────────────────────
 
-  private buildControls(controls: HTMLElement): void {
+  // The navigation group (Land, Jump) and the view/menu group (the zoom
+  // ladder, Ships): buildControls keeps every button's function (SPEC-0025
+  // REQ-0025.2) — each control keeps its click target, keycap and disabled
+  // states; the regrouping only moves them between groups.
+  private buildControls(navigation: HTMLElement, viewMenu: HTMLElement): void {
     const zoomRow = document.createElement('div');
     zoomRow.className = 'flight-zoom-row';
     this.zoomOutButton = document.createElement('button');
@@ -1744,7 +1762,8 @@ export class FlightScreen {
     shipsButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     shipsButton.addEventListener('click', () => { this.audio.play('normal'); this.openShipsMenu(); });
 
-    controls.append(zoomRow, this.landButton, this.warpButton, shipsButton);
+    navigation.append(this.landButton, this.warpButton);
+    viewMenu.append(zoomRow, shipsButton);
   }
 
   // A command button whose keycap reads the live binding: "<keys> Label",
@@ -6377,15 +6396,21 @@ export class FlightScreen {
     this.lastStatusText = text;
   }
 
-  // The transient message line: shows a reference message for a few seconds
-  // (the reference's Messages::Add log lines), then clears itself.
+  // The transient message: shows a reference message for a few seconds (the
+  // reference's Messages::Add log lines), then clears itself. It rides above
+  // the bar as an overlay (SPEC-0025) — the is-visible class shows it only
+  // while a message is up, so the empty element adds nothing.
   private setStatusMessage(text: string): void {
     if (!this.messageText) return;
     this.messageText.textContent = text;
+    this.messageText.classList.toggle('is-visible', text !== '');
     if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
     this.messageTimer = window.setTimeout(() => {
       this.messageTimer = null;
-      if (this.messageText) this.messageText.textContent = '';
+      if (this.messageText) {
+        this.messageText.textContent = '';
+        this.messageText.classList.remove('is-visible');
+      }
     }, 4000);
   }
 

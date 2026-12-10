@@ -2973,46 +2973,61 @@ button { font-family: inherit; }
   z-index: 5;
 }
 
-/* The HUD's clusters — flat segments divided by hairlines, not cards: the
-   owner's "too html-y" direction reads as a game bar (the reference's hud
-   draws its blocks flush, interfaces.txt:1460-1473). */
-.flight-hud-cluster {
+/* The HUD's groups (SPEC-0025, issue #59) — five logical units (state ·
+   ship · weapons · navigation · view/menu), flat segments divided by
+   hairlines, not cards: the owner's "too html-y" direction reads as a game
+   bar (the reference's hud draws its blocks flush, interfaces.txt:1460-
+   1473). Each group is an unbreakable unit — no internal wrapping — so the
+   bar wraps only at group boundaries on narrow viewports (REQ-0025.1). */
+.flight-hud-group {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
-  padding: 0.5rem 0.9rem;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
   min-width: 0;
+  flex-wrap: nowrap;
 }
 
-.flight-hud-cluster + .flight-hud-cluster {
+.flight-hud-group + .flight-hud-group {
   border-left: 1px solid var(--border-soft);
 }
 
-.flight-hud-cluster--status {
+.flight-hud-group--state {
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.12rem;
-  min-width: 9rem;
+  gap: 0.1rem;
+  min-width: 7rem;
 }
 
-.flight-hud-cluster--meters { flex-wrap: wrap; align-items: center; }
+.flight-hud-group--weapons { gap: 0.6rem; }
 
-.flight-hud-cluster--armament {
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-  align-content: center;
+/* The armament chips container — the chips ride the weapons group
+   (SPEC-0025); one chip per mount (refreshWeaponHud). */
+.flight-armament {
+  display: flex;
+  align-items: center;
   gap: 0.4rem;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
-.flight-hud-cluster--commands { flex-wrap: wrap; }
-
+/* The state stack — two lines now (the transient message moved to the
+   overlay below, SPEC-0025): tighter line spacing, and each line capped
+   with an ellipsis like the reference's location string (width 140,
+   truncate back, interfaces.txt:1210-1211), so the bar's single-row
+   figure holds on desktop (REQ-0025.3). */
 .flight-status {
   font-family: var(--font-ui);
   letter-spacing: 0.24em;
   text-transform: uppercase;
   color: var(--cyan);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
+  line-height: 1.2;
   min-width: 5.5rem;
+  max-width: 10rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .flight-status.is-loading { color: var(--text-dim); }
@@ -3024,37 +3039,58 @@ button { font-family: inherit; }
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+  line-height: 1.2;
+  max-width: 10rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-/* The transient message line — the reference's game messages (AI.cpp). */
+/* The transient message — the reference's game messages (AI.cpp). It rides
+   above the bar as an overlay (SPEC-0025: the owner confirmed the message
+   may overlay so it adds no height): positioned over the bar's top edge,
+   never taking a pointer, shown only while a message is up. */
 .flight-message {
+  position: absolute;
+  bottom: calc(100% + 0.45rem);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(32rem, 92vw);
   font-family: var(--font-body);
   color: var(--accent-bright);
   font-size: 0.78rem;
+  line-height: 1.3;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(2, 4, 9, 0.95);
+  pointer-events: none;
+  display: none;
 }
+
+.flight-message.is-visible { display: block; }
 
 /* The hyperspace streaks — the reference's motion-blur starfield stretched
    along the direction of travel (shader/StarField.cpp:215-230). */
 .flight-warp { pointer-events: none; }
 .flight-warp-streak { stroke: #cfe9ff; stroke-linecap: round; }
 
-/* The meter segments — flat, hairline-divided (no rounded cards): the
+/* The ship group's boxes — flat, hairline-divided (no rounded cards): the
    speed/max numbers and the shields/hull levels with a bar under each (the
    status-as-bars direction; the reference's hud bars, interfaces.txt:1225-
-   1246). */
+   1246). Compressed for the bar's tighter height (SPEC-0025) — the figure
+   is the gate (REQ-0025.3). */
 .flight-speed-box {
   display: flex;
   flex-direction: column;
-  gap: 0.12rem;
-  min-width: 4.8rem;
-  padding: 0.1rem 0.7rem;
+  gap: 0.08rem;
+  min-width: 3.6rem;
+  padding: 0.05rem 0.45rem;
 }
 
 .flight-speed-box + .flight-speed-box { border-left: 1px solid var(--border-soft); }
 
-.flight-speed-label { font-family: var(--font-ui); letter-spacing: 0.18em; text-transform: uppercase; color: var(--text-dim); font-size: 0.62rem; }
-.flight-speed-value { font-family: var(--font-body); font-size: 0.95rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.flight-speed-label { font-family: var(--font-ui); letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); font-size: 0.58rem; line-height: 1.2; }
+.flight-speed-value { font-family: var(--font-body); font-size: 0.85rem; line-height: 1.2; color: var(--text); font-variant-numeric: tabular-nums; }
 
 .flight-meter {
   height: 3px;
@@ -3070,8 +3106,6 @@ button { font-family: inherit; }
 
 .flight-meter-fill--shields { background: var(--accent); }
 .flight-meter-fill--hull { background: rgba(143, 217, 143, 0.9); }
-
-.flight-controls { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
 
 /* The armament chips — one per mount: the outfit name, its count and the
    state word (FlightScreen's refreshWeaponHud). */
@@ -3115,7 +3149,7 @@ button { font-family: inherit; }
   background: linear-gradient(180deg, rgba(127, 212, 255, 0.10), rgba(10, 14, 24, 0.8));
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 0.5rem 0.7rem;
+  padding: 0.34rem 0.55rem;
   cursor: pointer;
   transition: border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
@@ -3136,12 +3170,16 @@ button { font-family: inherit; }
 .flight-button--ships:hover { color: var(--text); border-color: var(--border); }
 
 /* The ship-orders cluster (issue #26 / SPEC-0018) — the target readout and
-   the AI command buttons beside the status cluster: one column (readout over
-   the button row), hidden while no ship is targeted. */
+   the AI command buttons, inside the weapons group (SPEC-0025): one column
+   (readout over the button row), hidden while no ship is targeted. The
+   group provides the padding; the cluster keeps its class for the e2e
+   contracts. */
 .flight-hud-cluster--orders {
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.3rem;
+  gap: 0.15rem;
+  min-width: 0;
 }
 
 .flight-orders-target {
@@ -3233,7 +3271,7 @@ button { font-family: inherit; }
   margin-top: 0.25rem;
 }
 
-.flight-button--zoom { min-width: 2.2rem; padding: 0.45rem 0.6rem; }
+.flight-button--zoom { min-width: 2rem; padding: 0.34rem 0.5rem; }
 
 .flight-zoom-row { display: flex; align-items: center; gap: 0.35rem; }
 
@@ -3241,7 +3279,7 @@ button { font-family: inherit; }
   font-family: var(--font-body);
   font-size: 0.75rem;
   color: var(--text-dim);
-  min-width: 2.6rem;
+  min-width: 2.2rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -3456,11 +3494,12 @@ button { font-family: inherit; }
 .flight-map-button { margin-left: auto; }
 
 @media (max-width: 880px) {
-  .flight-hud-cluster { padding: 0.4rem 0.6rem; }
-  .flight-hud-cluster--status { min-width: 7rem; }
-  .flight-status { min-width: 0; font-size: 0.68rem; }
-  .flight-button { padding: 0.42rem 0.55rem; font-size: 0.72rem; }
-  .flight-speed-value { font-size: 0.85rem; }
+  .flight-hud-group { padding: 0.25rem 0.45rem; gap: 0.4rem; }
+  .flight-hud-group--state { min-width: 6rem; }
+  .flight-status { min-width: 0; font-size: 0.68rem; max-width: 8rem; }
+  .flight-nav { max-width: 8rem; }
+  .flight-button { padding: 0.3rem 0.45rem; font-size: 0.72rem; }
+  .flight-speed-value { font-size: 0.8rem; }
 }
 
 .flight-target-marker { pointer-events: none; }
@@ -4134,6 +4173,55 @@ button { font-family: inherit; }
   height: 55%;
   transform: translate(-50%, -50%);
   object-fit: contain;
+}
+
+/* The fuel-capacity readout (SPEC-0025, issue #59): the reference's hud
+   fuel bar (interfaces.txt:1245-1250) stacked below the glyph rings, in
+   color "fuel" (:66 — .70 .62 .43 .75 = rgba(179, 158, 110, 0.75), the
+   same olive/tan as the hull ring). Drawn full with the capacity number
+   beside it, labeled as a capacity readout: the port models no
+   consumption (docs/LIMITS.md — one jump in the tank, landing refuels),
+   so there is no level to draw. Omitted entirely when the flagship has
+   no fuel capacity (REQ-0025.5); energy and heat stay out (REQ-0025.6). */
+.corner-hud-fuel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+}
+
+.corner-hud-fuel-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.corner-hud-fuel-bar {
+  width: 3.5rem;
+  height: 3px;
+  background: rgba(179, 158, 110, 0.16);
+  overflow: hidden;
+}
+
+.corner-hud-fuel-fill {
+  width: 100%;
+  height: 100%;
+  background: rgba(179, 158, 110, 0.75);
+}
+
+.corner-hud-fuel-value {
+  font-size: 0.72rem;
+  line-height: 1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.corner-hud-fuel-label {
+  font-size: 0.58rem;
+  line-height: 1;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
 }
 
 /* The corner-reservation pattern (.fs-button below): on touch the fullscreen
