@@ -533,8 +533,10 @@ test('the warp interlude breaks the jump: countdown, Linger, ships menu, then th
     if (kicker[0] !== 'Arcturus — flight') throw new Error('not Arcturus yet');
   }).toPass({ timeout: 30_000, intervals: [250] });
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
-  // The interlude overlay left with the departure screen.
-  await expect(interlude).toHaveCount(0);
+  // The interlude overlay left with the departure screen — the arrival
+  // view's own overlay stays hidden (the arrival spawns mid-warp: the exit
+  // phase runs, no interlude of its own).
+  await expect(page.locator('.warp-interlude:visible')).toHaveCount(0);
 });
 
 // Saving during warp (issue #30 / SPEC-0026 REQ-0026.7 — the owner's
