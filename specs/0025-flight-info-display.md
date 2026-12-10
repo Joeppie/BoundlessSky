@@ -1,6 +1,11 @@
 # SPEC-0025 — Flight-view info display: regroup the bottom bar, fuel capacity in the corner HUD (issue #59)
 
-Status: proposed
+Status: accepted — the owner's decisions (2026-12-10) flip it per the
+template: the four confirmed spec points (08:38Z) verified by the
+independent review (09:10:54Z, APPROVE — posted as a review-comment under
+the author credential), the visual read of the regrouped bar and the
+fuel-capacity element confirmed, and the merge decision recorded on PR
+#60.
 Pin: agentic-stack@6eff31d (templates/spec.md verified identical to
 specs/TEMPLATE.md at that commit, 2026-12-10; docs/STACK.md records
 14240c0 as the adoption pin — SPEC-0022 recorded the same verification
