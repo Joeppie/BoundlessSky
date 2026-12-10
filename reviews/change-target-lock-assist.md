@@ -371,3 +371,70 @@ mutation round wants them, and finding 4 (the mutation run before merge).
 Lane C stands: the owner reads the spec diff, answers the three open
 questions, and decides the merge; the spec status flips proposed →
 accepted at that review, not here.
+
+---
+
+## Producer response (post-review) — 2026-12-10, basalt session
+
+This section is the producer's (the diff author's); the reviewer's findings
+and verdict above are unchanged. It records what the review round produced.
+
+**Findings addressed.**
+
+- Finding 1 (the gameOver gate): addressed. The fire assist's commandInput
+  gate now reads `!this.gameOver` alongside firingHeld/mapOpen/timerOverlay,
+  so a held fire key's auto-repeat cannot re-arm firingHeld after
+  onPlayerDestroyed and fly the wreck. It mirrors stepWeapons and
+  toggleApproach.
+- Finding 2 (the Approach key-repeat): addressed with the guard, not
+  tap-only semantics. handleKey's approach branch toggles on `!event.repeat`
+  (preventDefault still fires on the repeat), so a held Space cannot flicker
+  the toggle at the OS auto-repeat rate.
+- Finding 3 (the test gaps): the two cheap, high-value wiring gaps are filled
+  in e2e/target-lock.spec.ts — the fire assist closes on the lock while fire
+  is held (REQ-0025.3/.4, the headline behavior, previously uncovered end to
+  end), and Approach cancels an active ship order (REQ-0025.10 /
+  REQ-0018.10, the one-command rule). The withhold negative case rides the
+  same raw-input manual branch the manual-cancel e2e already pins; the
+  lock-lost end, the asteroid readout and the world-ring relation class stay
+  recorded — they need debug surface or field contents the e2e does not
+  deterministically control.
+- Finding 4 (the mutation gate): run. See below.
+
+**Post-review amendment — the reach semantics.** The review round surfaced a
+design issue the producer amended after the verdict: the hold/close target is
+the raw weapon range (the owner's "fire range"), not the 1.5× engagement band.
+The reference's 1.5× extension (AI.cpp:3849-3850, :4205-4206 — "find all
+enemy ships within that radius") is a target-SELECTION radius, not where shots
+reach (velocity × lifetime); holding at 1.5× parks the ship outside its own
+guns' reach (a 300-range beam held at 450 cannot hit). The agreement table
+above covers REQ-0025 against the band semantics as reviewed; the amendment
+is recorded in the spec's Deviations (commit c66fefb) and is flagged for the
+owner at the lane-C merge — the spec diff is the amendment. This is a
+behaviour change the review did not see; the owner's merge decision covers it.
+
+**Mutation gate (finding 4).** Scoped to the changed modules with unit-test
+infrastructure — TargetLock.ts, KeyBindings.ts — per gates/mutation.md §1 and
+the 2026-12-08 narrowing precedent. Excluded: FlightScreen.ts and
+TouchControls.ts (DOM/canvas screens; their logic is pinned by the e2e suite,
+a unit mutation score would be NoCoverage debt — the FlightScreen precedent)
+and Game.ts (comment-only debug passthrough). Result: scoped 83.25%
+(TargetLock 81.03% — 94 killed / 22 survived, after the producer added eight
+geometry and decision-boundary tests that pin the dx/dy arithmetic and the
+comparison operators; KeyBindings 84.15% — 239 killed / 35 survived). Both
+modules clear the 80% threshold. KeyBindings' 33 errors are pre-existing
+binding-table runner errors, not this change set's — the change set's
+KeyBindings diff is three additive data entries (a union member, a COMMANDS
+entry, a binding entry), none of which produces a runner error.
+
+**Gate numbers after the response.** typecheck clean; vitest 1499/1499 (77
+files — the producer's eight TargetLock boundary tests added); conformance
+fast fails=0 (the R11 single-track warning persists, recorded); e2e 37/38 —
+the one failure is the documented pre-existing mobile.spec.ts body-drag
+(issue #50, fixed by open PR #58), identical on plain main; mutation scoped
+83.25%.
+
+Lane C stands and is unchanged: the owner reads the spec diff (now carrying
+the reach amendment), answers the three open questions plus the amendment,
+and decides the merge; the spec status flips proposed → accepted at that
+review, not here.

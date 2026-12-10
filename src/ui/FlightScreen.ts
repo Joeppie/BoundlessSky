@@ -3114,9 +3114,9 @@ export class FlightScreen {
       this.worldGroup.appendChild(this.shipTargetMarker);
     }
     // The relation's outline colour — the reference's ship-target-outline
-    // palette (interfaces.txt:151-157) — and the in-band mark (SPEC-0025
+    // palette (interfaces.txt:151-157) — and the in-range mark (SPEC-0025
     // REQ-0025.15): the dashed ring goes solid once the lock is inside the
-    // reach band. Change-detected, like the position writes around it.
+    // firing reach. Change-detected, like the position writes around it.
     const relation = this.trafficShipRadarType(this.targetShip);
     const inBand = this.currentLockStatus().state === 'in-range';
     const cls = `flight-target-ring flight-target-ring--${relation}`
@@ -3160,9 +3160,9 @@ export class FlightScreen {
       this.asteroidTargetMarker = document.createElementNS(SVG_NS, 'circle');
       this.worldGroup.appendChild(this.asteroidTargetMarker);
     }
-    // The in-band mark (SPEC-0025 REQ-0025.15) — the asteroid carries no
-    // relation colour; the dashed ring goes solid inside the band like the
-    // ship's. Read off the rock's own distance: a ship lock takes
+    // The in-range mark (SPEC-0025 REQ-0025.15) — the asteroid carries no
+    // relation colour; the dashed ring goes solid inside the firing reach
+    // like the ship's. Read off the rock's own distance: a ship lock takes
     // precedence for the assist, but this ring marks the rock itself.
     const rockView = this.asteroidLock(instance);
     const inBand = rockView !== null
@@ -5573,16 +5573,19 @@ export class FlightScreen {
     // runs before the autopilot's.
     if (this.order) return this.orderInput();
     // The Approach autopilot (SPEC-0025 / REQ-0025.8): close on the lock
-    // without the chase bound, then hold station inside the band.
+    // without the chase bound, then hold station inside the firing reach.
     if (this.autopilot === 'approach') return this.approachAutopilotInput();
     // The fire assist (SPEC-0025 / REQ-0025.3): fire held with a lock and
     // nothing else owning the movement — no order (above), no autopilot
     // (the branches below), no manual input (returned above) — the assist
-    // keeps the lock inside the reach band. It yields per step: the manual
-    // rule above has already returned for any input this step. The overlay
-    // gates mirror the fire command's (stepWeapons): the map and a fired
-    // action's panel take the keyboard, so the assist holds there too.
-    if (!this.autopilot && this.firingHeld && !this.mapOpen && !this.timerOverlay) {
+    // keeps the lock inside the firing reach. It yields per step: the manual
+    // rule above has already returned for any input this step. The gates
+    // mirror the fire command's (stepWeapons): game over, the map and a
+    // fired action's panel — a held fire key's auto-repeat can re-arm
+    // firingHeld after the ship is destroyed, and the assist must not fly
+    // the wreck.
+    if (!this.autopilot && this.firingHeld && !this.gameOver
+      && !this.mapOpen && !this.timerOverlay) {
       const assist = this.targetLockAssist();
       if (assist) return assist;
     }
@@ -6215,7 +6218,7 @@ export class FlightScreen {
   // The fire assist's command for this step, or null when the assist does
   // not apply (REQ-0025.3): no physics, no lock, or no guns aboard (the
   // assist's job is keeping the ship inside its weapons' reach — an unarmed
-  // hull's band reads zero). The manual-input and order/autopilot gates
+  // hull's reach reads zero). The manual-input and order/autopilot gates
   // ride commandInput — they return before this is read.
   private targetLockAssist(): FlightInput | null {
     if (!this.physics) return null;
@@ -6233,8 +6236,8 @@ export class FlightScreen {
   }
 
   // One step of the Approach autopilot (REQ-0025.8): close on the lock
-  // without the chase bound, then hold station inside the band. The lock
-  // lost — destroyed or left (REQ-0025.10) — ends the approach with a
+  // without the chase bound, then hold station inside the firing reach. The
+  // lock lost — destroyed or left (REQ-0025.10) — ends the approach with a
   // report.
   private approachAutopilotInput(): FlightInput {
     const lock = this.lockView();
@@ -6525,7 +6528,7 @@ export class FlightScreen {
     this.refreshControls();
     this.refreshOrdersHud();
     // The touch Fire button's lock ring (SPEC-0025 REQ-0025.14): the ring
-    // tracks the lock's range state — none / out of the band / in it.
+    // tracks the lock's range state — none / out of the reach / in it.
     if (this.touchControls) {
       const lockState = this.currentLockStatus().state;
       this.touchControls.setLockState(
@@ -7191,10 +7194,13 @@ export class FlightScreen {
     // The Approach action (issue #61 / SPEC-0025): Space by default — the
     // reference binds nothing to Space (keys.txt carries no SDLK_SPACE
     // entry), so the binding costs no parity. Toggle: engaging it again
-    // cancels; manual input cancels (the autopilot rule).
+    // cancels; manual input cancels (the autopilot rule). The toggle rides
+    // the press, not the auto-repeat: a held Space key repeats keydown at
+    // the OS rate, and an unguarded toggle would flicker on and off until
+    // the key lifts.
     if (bindingMatches('approach', event)) {
       event.preventDefault();
-      this.toggleApproach();
+      if (!event.repeat) this.toggleApproach();
       return true;
     }
     // The reference's jump key is 'j' (keys.txt:14 "Initiate hyperspace

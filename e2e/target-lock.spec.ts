@@ -78,6 +78,18 @@ function targetLock(page: Page): Promise<TargetLockState | null> {
   );
 }
 
+async function lastOutcome(page: Page): Promise<string> {
+  return page.evaluate(
+    () => (window as never as { __boundlessSky: { debugLastOrderOutcome(): { detail: string } | null } }).__boundlessSky.debugLastOrderOutcome()?.detail ?? '',
+  );
+}
+
+async function orderState(page: Page): Promise<{ kind: string } | null> {
+  return page.evaluate(
+    () => (window as never as { __boundlessSky: { orderState(): { kind: string } | null } }).__boundlessSky.orderState(),
+  );
+}
+
 test('Approach: Space engages the autopilot, toggles off, and manual input cancels it', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate');
@@ -119,8 +131,8 @@ test('the target readout shows the name, the distance and the range state (REQ-0
   await expect(page.locator('.flight-hud-cluster--orders')).toBeVisible();
   // The readout: "Target: <name> — <dist>u · <state>" — the distance in
   // world units and the range state (in range / out of range / out of
-  // reach). The state word rides the lock's actual band, so the test reads
-  // any of the three.
+  // reach). The state word rides the lock's actual firing reach, so the
+  // test reads any of the three.
   await expect
     .poll(async () => (await page.locator('.flight-orders-target').textContent()) ?? '', {
       message: 'the readout carries the name, the distance and a range state',
@@ -139,6 +151,47 @@ test('Approach with no lock posts a hint and engages nothing (REQ-0025.11)', asy
   await expect(page.locator('.flight-message')).toContainText('Target a ship');
 });
 
+test('the fire assist closes on the lock while fire is held (REQ-0025.3, REQ-0025.4)', async ({ page }) => {
+  await bootToFlight(page);
+  await spawnAndTarget(page, 'Pirate');
+
+  // The debug target spawns 450 behind the player — outside the Sparrow's
+  // 300-unit beam reach — so the lock reads out of range and the assist
+  // closes on it while fire is held (the assist is NOT the Approach
+  // autopilot: approachActive stays false).
+  const before = await targetLock(page);
+  expect(before?.approachActive).toBe(false);
+  expect(before!.dist).toBeGreaterThan(400);
+
+  await page.keyboard.down('Tab');
+  await expect
+    .poll(async () => (await targetLock(page))?.dist ?? Number.NaN, {
+      timeout: 15_000,
+      message: 'the assist flies the ship closer to the lock while fire is held',
+    })
+    .toBeLessThan(before!.dist - 50);
+  await page.keyboard.up('Tab');
+
+  // Closing the distance did not engage the Approach autopilot.
+  expect((await targetLock(page))?.approachActive).toBe(false);
+});
+
+test('Approach cancels an active ship order — the one-command rule (REQ-0025.10, REQ-0018.10)', async ({ page }) => {
+  await bootToFlight(page);
+  await spawnAndTarget(page, 'Pirate');
+
+  // A destroy order is active.
+  await page.locator('.flight-button--destroy').click();
+  expect((await orderState(page))?.kind).toBe('destroy');
+
+  // Engaging Approach cancels the order (the one-command rule) and takes
+  // the autopilot slot.
+  await page.keyboard.press('Space');
+  expect(await orderState(page)).toBeNull();
+  expect(await lastOutcome(page)).toBe('cancelled');
+  expect((await targetLock(page))?.approachActive).toBe(true);
+});
+
 test.describe('the touch scheme (issue #61 / SPEC-0025)', () => {
   test('the Approach button toggles and the Fire button carries the lock ring (REQ-0025.12, REQ-0025.14)', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
@@ -150,7 +203,7 @@ test.describe('the touch scheme (issue #61 / SPEC-0025)', () => {
 
     const name = await spawnAndTarget(page, 'Pirate');
     // The lock is live: the Fire button carries a ring — the lock exists,
-    // so the ring reads out or in (which one rides the lock's band).
+    // so the ring reads out or in (which one rides the lock's firing reach).
     const fire = page.locator('.flight-touch-fire');
     await expect(fire).toHaveClass(/is-lock-(out|in)/);
 
