@@ -3074,6 +3074,84 @@ button { font-family: inherit; }
 .flight-warp { pointer-events: none; }
 .flight-warp-streak { stroke: #cfe9ff; stroke-linecap: round; }
 
+/* The warp interlude (issue #30 / SPEC-0026 — beyond the reference): the
+   owner's 5-second break during the jump, with a looping procedural warp
+   effect. The overlay sits over the map (pointer-transparent — the map
+   underneath keeps the click that is the Linger gesture), centred: the
+   countdown digits, a small label, and the hint copy. The ring layer behind
+   the digits is pure CSS — three staggered rings expanding and fading on an
+   infinite loop, procedural, no asset (REQ-0026.4). */
+.warp-interlude {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.35rem;
+  pointer-events: none;
+  z-index: 4;
+  text-align: center;
+}
+
+.warp-interlude-rings {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.warp-interlude-ring {
+  position: absolute;
+  width: 9rem;
+  height: 9rem;
+  border-radius: 50%;
+  border: 2px solid rgba(111, 216, 255, 0.55);
+  box-shadow: 0 0 1.4rem rgba(111, 216, 255, 0.28), inset 0 0 1.1rem rgba(111, 216, 255, 0.18);
+  opacity: 0;
+  animation: warp-interlude-ring 2.4s linear infinite;
+}
+
+@keyframes warp-interlude-ring {
+  0% { transform: scale(0.15); opacity: 0; }
+  12% { opacity: 0.85; }
+  100% { transform: scale(3.4); opacity: 0; }
+}
+
+.warp-interlude-countdown {
+  position: relative;
+  font-family: var(--font-ui);
+  font-size: 4.2rem;
+  line-height: 1;
+  color: var(--accent-bright);
+  letter-spacing: 0.08em;
+  text-shadow: 0 0 1.6rem rgba(111, 216, 255, 0.65), 0 2px 6px rgba(2, 4, 9, 0.9);
+  font-variant-numeric: tabular-nums;
+}
+
+.warp-interlude-label {
+  position: relative;
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  text-shadow: 0 1px 4px rgba(2, 4, 9, 0.95);
+}
+
+.warp-interlude-hint {
+  position: relative;
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  text-shadow: 0 1px 3px rgba(2, 4, 9, 0.95);
+  max-width: min(26rem, 88vw);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .warp-interlude-ring { animation: none; opacity: 0.4; }
+}
+
 /* The ship group's boxes — flat, hairline-divided (no rounded cards): the
    speed/max numbers and the shields/hull levels with a bar under each (the
    status-as-bars direction; the reference's hud bars, interfaces.txt:1225-

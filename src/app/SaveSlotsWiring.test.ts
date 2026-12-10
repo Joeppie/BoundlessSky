@@ -50,7 +50,38 @@ describe('the takeoff auto-save (PlanetPanel::TakeOff semantics)', () => {
     // The reference's CanBeSaved gates the manual save too: no save while not
     // landed (SPEC-0013, issue #29). saveGame routes through canAutoSave with
     // the resume scene, so an in-flight manual save is refused.
-    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return false;');
+    expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot, this.resumeScene))');
+  });
+
+  it('the manual save is refused in warp with a clear message', () => {
+    // Issue #30 / SPEC-0026 REQ-0026.7 — the owner's decision (2026-12-10):
+    // refuse saving during warp with a clear message, not the corrupted-save
+    // alternative. The warp check stands ahead of the landed gate, and the
+    // refusal reads as the menu's status (saveGame returns the message).
+    expect(GAME).toContain('private saveGame(): string | null');
+    expect(GAME).toContain('if (this.inWarp) return');
+    expect(GAME).toContain('You cannot save while in warp — land at a planet first.');
+    // The flight view reports its warp state; the app's flag drives the gate.
+    expect(GAME).toContain('onWarpStateChange: (inWarp) => {');
+    expect(GAME).toContain('private inWarp = false;');
+    // The menu reports the refusal verbatim (null = saved).
+    expect(MENU).toContain('const refusal = this.onSave();');
+    expect(MENU).toContain('this.setStatus(refusal ??');
+  });
+
+  it('the interlude adds no date advance of its own', () => {
+    // REQ-0026.8: the day between jumps advances at the system switch (the
+    // onWarp handler's advanceDateWithDeadlineCheck), which the interlude
+    // only delays — the interlude path itself advances no date. The switch
+    // handler keeps its single advance (unchanged from before the interlude).
+    const warpHandler = GAME.slice(GAME.indexOf('onWarp: (system, planetName, facingDeg, speed)'), GAME.indexOf('onWarp: (system, planetName, facingDeg, speed)') + 2200);
+    expect(warpHandler).toContain('this.advanceDateWithDeadlineCheck();');
+    // The interlude's expiry runs the same handover — no second date advance
+    // is introduced anywhere in the flight view's interlude path.
+    const FLIGHT = readFileSync('src/ui/FlightScreen.ts', 'utf8');
+    const finish = FLIGHT.indexOf('private finishWarpInterlude()');
+    expect(finish).toBeGreaterThan(-1);
+    expect(FLIGHT.slice(finish, finish + 900)).not.toContain('advanceDate');
   });
 });
 
@@ -141,8 +172,10 @@ describe('the menu wiring', () => {
     expect(MENU).toContain('this.onLoad();');
     expect(GAME).toContain('private openSaveSlots(): void');
     expect(GAME).toContain('new SaveSlotsScreen(');
-    // The manual Save stays, alongside the auto-save — the current slot.
-    expect(GAME).toContain('return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());');
+    // The manual Save stays, alongside the auto-save — the current slot. The
+    // write's result rides the return: null when it landed, the refusal
+    // message when it did not (issue #30 / SPEC-0026 REQ-0026.7).
+    expect(GAME).toContain('return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot())');
   });
 
   it('the slot screen confirms the delete and re-reads the registry', () => {
