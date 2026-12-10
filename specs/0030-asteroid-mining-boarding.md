@@ -17,7 +17,7 @@ are original mechanics with no reference row), and its "Flight movement +
 commands" row (REQ-0030.3, .4, .5, .7, .9, .10, .11 — the board command
 is keys.txt parity; the asteroid panel, the crew reading and the repair
 component are original). The board key's binding-table side is the
-SPEC-0012 REQ-0012.2 amendment (Decision 12, issue #70).
+SPEC-0012 REQ-0012.12 (Decision 12, issue #70).
 
 Reference: endless-sky v0.11.4 (the pinned submodule):
 
@@ -70,7 +70,7 @@ note; it is never deleted.
 
 - REQ-0030.3 THE SYSTEM SHALL model the reference's "Board selected ship"
   command (keys.txt:11) as a bindable command whose default binding is 'b'
-  (the SPEC-0012 REQ-0012.2 amendment, Decision 12), and WHEN the board
+  (the SPEC-0012 REQ-0012.12, Decision 12), and WHEN the board
   command is activated — the key or the orders cluster's Board button —
   THE SYSTEM SHALL board the targeted ship through the existing board-order
   path (the CanBoard gate unchanged) when a ship is locked; ELSE, when an
@@ -270,7 +270,7 @@ executes it. Human review time goes to this section, not the code.
       board-radius gate, the repair application, the fragment spawn/step
       (REQ-0030.2, .4, .6, .7, .8, .9, .11)
 - [x] src/game/KeyBindings.ts — the board command: the table row and the
-      'b' default (REQ-0030.3; the SPEC-0012 REQ-0012.2 amendment)
+      'b' default (REQ-0030.3; the SPEC-0012 REQ-0012.12)
 - [x] src/ui/FlightScreen.ts — the board dispatch (key and Board button),
       the panel DOM and its keyboard precedence, the job stepping beside
       stepCaptainRepair, the incapacitated drift, the HUD repair action,

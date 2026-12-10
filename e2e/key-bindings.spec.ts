@@ -309,6 +309,10 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await expect(page.locator('.flight-message')).toContainText('Targeted:', { timeout: 10_000 });
   await expect(page.locator('.flight-message')).toContainText('T to hail');
 
+  // The Board button's keycap reads the live binding (issue #70 /
+  // REQ-0012.12, REQ-0012.9): the orders cluster shows with the target.
+  await expect(page.locator('.flight-button--board .menu-key')).toHaveText('B');
+
   // Esc opens the ships menu, paused (SPEC-0015 — fork 3 stands: not the
   // reference's main menu); Esc closes it. The menu command stays unbound
   // (SPEC-0012 decision 11).

@@ -834,7 +834,7 @@ export function flightHelpGroups(): [string, string][] {
     ['flying', `${K('forward')} thrust — ${K('reverse')} reverse (stops the fastest way, then backs up) — ${K('left')} / ${K('right')} turn — ${K('stop')} stop`],
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
-    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it; ${K('board')} boards the locked ship or rock, and a boarded rock's panel crafts repair components and scavenges its minerals`],
+    ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it, ${K('board')} boards it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it; the same key boards a locked rock, and a boarded rock's panel crafts repair components and scavenges its minerals`],
     ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
 }
@@ -1996,15 +1996,28 @@ export class FlightScreen {
   // selected ship") rides with the key-bindings parity issue (issue #26's UI
   // note: "Keys optional").
   private makeOrderButton(kind: ShipOrderKind, label: string, onClick?: () => void): HTMLButtonElement {
+    // One ship-order button (issue #26 / SPEC-0018). Board carries the
+    // reference's B binding ("Board selected ship", keys.txt:11 — issue
+    // #70 / SPEC-0012 REQ-0012.12): its keycap reads the live binding,
+    // the makeKeyButton idiom (REQ-0012.9). Destroy and Incapacitate are
+    // port-side orders with no reference command (issue #26's UI note:
+    // "Keys optional") — buttons-only. The click routes through the board
+    // command's dispatch (SPEC-0030 REQ-0030.3): the ship lock's board
+    // order or a locked rock's panel; the key and the button share it.
+    const className = `flight-button flight-button--${kind}`;
+    const button = kind === 'board'
+      ? this.makeKeyButton(className, 'board', label)
+      : this.makePlainButton(className, label);
+    button.addEventListener('mouseenter', () => this.audio.play('soft'));
+    button.addEventListener('click', () => (onClick ? onClick() : this.engageShipOrder(kind)));
+    return button;
+  }
+
+  private makePlainButton(className: string, label: string): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = `flight-button flight-button--${kind}`;
+    button.className = className;
     button.textContent = label;
-    button.addEventListener('mouseenter', () => this.audio.play('soft'));
-    // The Board button routes through the board command's dispatch
-    // (SPEC-0030 REQ-0030.3 — issue #70): the ship lock's board order or
-    // a locked rock's panel; the key and the button share the decision.
-    button.addEventListener('click', () => (onClick ? onClick() : this.engageShipOrder(kind)));
     return button;
   }
 
@@ -8133,15 +8146,6 @@ export class FlightScreen {
       return true;
     }
 
-    // B — board (keys.txt:11 "Board selected ship" 98; issue #70 /
-    // SPEC-0030 REQ-0030.3): the targeted ship's board order, or a locked
-    // asteroid's panel. The orders cluster's Board button shares the path.
-    if (bindingMatches('board', event)) {
-      event.preventDefault();
-      this.activateBoard();
-      return true;
-    }
-
     if (bindingMatches('abort', event)) {
       event.preventDefault();
       this.audio.play('normal');
@@ -8185,6 +8189,17 @@ export class FlightScreen {
     if (bindingMatches('land', event)) {
       event.preventDefault();
       this.engageLand();
+      return true;
+    }
+    // B — board (keys.txt:11 "Board selected ship" 98; issue #70 /
+    // SPEC-0012 REQ-0012.12): the targeted ship's board order, or a locked
+    // asteroid's panel (SPEC-0030 REQ-0030.3 — the asteroid extension).
+    // The dispatch order follows the reference's enumeration — BOARD
+    // right after LAND (Command.cpp:61-62). The orders cluster's Board
+    // button shares the path.
+    if (bindingMatches('board', event)) {
+      event.preventDefault();
+      this.activateBoard();
       return true;
     }
     // N — select the next ship (the reference's "Select next ship",

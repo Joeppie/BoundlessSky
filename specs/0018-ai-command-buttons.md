@@ -195,3 +195,6 @@ Each scenario cites a requirement ID and the test that executes it.
 - Keys: the orders are buttons-only. The reference's B ("Board selected ship",
   keys.txt) rides with the key-bindings parity issue, per issue #26's UI note
   ("Keys optional — B for board lands with the bindings-parity issue").
+  Landed since: issue #70 / SPEC-0012 REQ-0012.12 makes board a bindable
+  command — B bound, the dispatch rides the orders' own path; destroy and
+  incapacitate stay buttons-only (2026-12-10).

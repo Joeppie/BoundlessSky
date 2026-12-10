@@ -206,7 +206,7 @@ The three AI orders — Destroy, Incapacitate, Board — and the one-command rul
 | --- | --- | --- |
 | Destroy: the order pursues, fires automatically and destroys the target; manual input cancels it | real button clicks and key input over the live combat loop until the kill lands. | keep e2e |
 | Incapacitate: the order fires until the target is disabled, then holds | real button clicks over the live combat loop until the target disables and the order holds. | keep e2e |
-| Board: the gate refuses a live target; a disabled friendly is boarded and repaired | real button clicks over the live approach and docking maneuvers until the repair lands. | keep e2e |
+| Board: the gate refuses a live target; a disabled friendly is boarded and repaired | real button clicks and key input over the live approach and docking maneuvers until the repair lands. | keep e2e |
 | Board: against a disabled enemy the order initiates, ends, and opens the parley (issue #31) | the board-to-parley multi-screen ritual over the live flight loop. | keep e2e |
 
 #### target-lock.spec.ts

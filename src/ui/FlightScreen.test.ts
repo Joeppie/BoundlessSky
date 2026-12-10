@@ -473,6 +473,19 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     expect(line).toContain('Destroy / Incapacitate / Board');
   });
 
+  it('the weapons group names the board key and reads it live (issue #70, REQ-0012.12)', () => {
+    // Issue #70: B boards — the reference's "Board selected ship"
+    // (keys.txt:11) — the help line names the key beside the target and
+    // hail keys, and a rebind moves the letter with it.
+    const weapons = flightHelpGroups().find(([name]) => name === 'weapons');
+    const line = weapons?.[1] ?? '';
+    expect(line).toContain('B boards it');
+    setKeyBinding('board', { key: 'y' });
+    const rebinded = flightHelpGroups().find(([name]) => name === 'weapons')?.[1] ?? '';
+    expect(rebinded).toContain('Y boards it');
+    expect(rebinded).not.toContain('B boards it');
+  });
+
   it('the weapons group names the Approach action and the fire-held assist (SPEC-0027)', () => {
     // Issue #61: the Approach action (Space / the touch button) and the
     // fire-held range-keeping are the player-facing halves of the target
@@ -493,10 +506,12 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     expect(line).toContain('K jumps');
     expect(line).toContain('plot a course on the map (N) to choose deliberately');
     expect(line).not.toContain('J jumps');
-    // The land line follows the land binding too.
-    setKeyBinding('land', { key: 'b' });
+    // The land line follows the land binding too. The key is 'g', not
+    // 'b': board owns 'b' by default (issue #70 / REQ-0012.12), so the
+    // example stays conflict-free.
+    setKeyBinding('land', { key: 'g' });
     const planets = flightHelpGroups().find(([name]) => name === 'planets');
-    expect(planets?.[1]).toContain('press B to fly there and land');
+    expect(planets?.[1]).toContain('press G to fly there and land');
   });
 
   it('an unbound command reads "(unbound)" rather than an empty hole', () => {

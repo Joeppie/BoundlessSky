@@ -175,7 +175,9 @@ executes it. Human review time goes to this section, not the code.
      reference's B (Board selected ship, keys.txt:11) — the board order is
      modeled as a button (SPEC-0018/0020) but not as a bindable command
      (SPEC-0012 REQ-0012.2 lists board among the unmodeled), so B stays
-     unbound until the port models board as a command.
+     unbound until the port models board as a command. It has since:
+     issue #70 / SPEC-0012 REQ-0012.12 models board as a command — B
+     bound (2026-12-10).
   4. Port-only bindings keep their keys with no reference counterpart:
      zoom X / + / = and Z / − (the reference's Z is a fleet order, N/A),
      the extra Shift+S stop (the reference's STOP is shift+BACK only,

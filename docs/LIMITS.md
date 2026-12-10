@@ -148,10 +148,13 @@ orbital positions, animated asteroids.
   initiation and reports the boarding, and issue #31's parley opens over
   it, the entry below). The orders ride the buttons and the board command:
   board is modeled as a bindable command — 'b', keys.txt:11 "Board selected
-  ship" (issue #70 / SPEC-0030, the SPEC-0012 REQ-0012.2 amendment,
-  Decision 12) — and the Board button and the 'b' key share the path; with
-  an asteroid locked, the same key and button board the rock instead (the
-  asteroid panel — the entry below, SPEC-0030).
+  ship" (issue #70 / SPEC-0012 REQ-0012.12) — pressing B issues the Board
+  order with the button's gates and refusal messages, and the Board
+  button's keycap reads the live binding; with an asteroid locked, the
+  same key and button board the rock instead (the asteroid panel — the
+  entry below, SPEC-0030). Destroy and Incapacitate are port-side orders
+  with no reference command (issue #26's UI note: "Keys optional") and
+  stay buttons-only.
 - **Boarding parley (issue #31 / SPEC-0020)** — boarding a disabled enemy
   opens a parley surface (paused over the flight view): the player demands
   tribute with the promise to leave the target alone, and the target either

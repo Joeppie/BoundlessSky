@@ -131,13 +131,19 @@ test('Incapacitate: the order fires until the target is disabled, then holds', a
   expect(held!.targetName).toBe(name);
 });
 
-// e2e-tier because: real button clicks over the live approach and docking maneuvers until the repair lands.
+// e2e-tier because: real button clicks and key input over the live approach and docking maneuvers until the repair lands.
 test('Board: the gate refuses a live target; a disabled friendly is boarded and repaired', async ({ page }) => {
   await bootToFlight(page);
   // The gate (REQ-0018.4): a live target cannot be boarded — the button
   // stays disabled until the target is disabled.
   await spawnAndTarget(page, 'Escort');
   await expect(page.locator('.flight-button--board')).toBeDisabled();
+
+  // The gate over the key path (issue #70 / SPEC-0012 REQ-0012.12): the
+  // button stays disabled, but B reaches the order's CanBoard gate and
+  // posts the refusal.
+  await page.keyboard.press('b');
+  await expect(page.locator('.flight-message')).toContainText('cannot be boarded', { timeout: 10_000 });
 
   const name = await spawnAndTarget(page, 'Escort', { disabled: true });
   await expect(page.locator('.flight-button--board')).toBeEnabled();

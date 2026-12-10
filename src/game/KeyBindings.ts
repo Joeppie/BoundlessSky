@@ -44,8 +44,8 @@ export type CommandId =
   | 'reverse'
   | 'stop'
   | 'primary'
-  | 'board'
   | 'land'
+  | 'board'
   | 'hail'
   | 'jump'
   | 'target'
@@ -73,12 +73,13 @@ export const COMMANDS: CommandDef[] = [
   { id: 'reverse', name: 'Reverse' },
   { id: 'stop', name: 'Stop your ship' },
   { id: 'primary', name: 'Fire primary weapon' },
-  // keys.txt:11 — "Board selected ship" 98 ('b'). The ship path is the
-  // Board button's board order (the CanBoard gate — SPEC-0018); the key's
-  // asteroid extension is SPEC-0030 REQ-0030.3/.4 (issue #70, the owner's
-  // "I want the board key to work for ships").
-  { id: 'board', name: 'Board selected ship' },
   { id: 'land', name: 'Land on planet / station' },
+  // keys.txt:11 — "Board selected ship" 98 ('b'). The reference's
+  // enumeration order: BOARD right after LAND (Command.cpp:61-62). The
+  // ship path is the Board button's board order (the CanBoard gate —
+  // SPEC-0018); the key's asteroid extension is SPEC-0030 REQ-0030.3/.4
+  // (issue #70, the owner's "I want the board key to work for ships").
+  { id: 'board', name: 'Board selected ship' },
   { id: 'hail', name: 'Talk to selected ship' },
   { id: 'jump', name: 'Initiate hyperspace jump' },
   { id: 'target', name: 'Select next ship' },
@@ -124,12 +125,12 @@ export const DEFAULT_BINDINGS: Record<CommandId, KeyBinding[]> = {
   reverse: [{ key: 's', shift: false }, { key: 'ArrowDown', shift: false }],
   stop: [{ key: 's', shift: true }, { key: 'ArrowDown', shift: true }],
   primary: [{ key: 'Tab' }],
+  land: [{ key: 'l' }],
   // keys.txt:11 — "Board selected ship" 98 ('b'). The reference's b is
   // ship-only; the port's board command also boards a locked asteroid
   // inside the board radius (SPEC-0030 REQ-0030.3/.4 — the recorded
   // deviation, DESIGN.md §10).
   board: [{ key: 'b' }],
-  land: [{ key: 'l' }],
   // keys.txt:12 — "Talk to selected ship" 116 (T). The port's old H moved
   // here (issue #25 fork 2); H itself is a recorded gap (above).
   hail: [{ key: 't' }],
