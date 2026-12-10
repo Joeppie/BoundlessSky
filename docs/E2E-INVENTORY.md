@@ -33,7 +33,7 @@ Reading the columns:
 | corner-hud.spec.ts | fast | 5 | 4 | 2 | keep e2e |
 | flight-info.spec.ts | fast | 2 | 4 | 2 | keep e2e |
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
-| key-bindings.spec.ts | fast | 3 | 2 | 0 | keep e2e |
+| key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 3 | 8 | 5 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -109,13 +109,14 @@ The flight critical path: thrust/coast/stop, target and land, star-map course, j
 
 #### key-bindings.spec.ts
 
-Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions; the defaults parity pass (SPEC-0029).
+Rebind → honoured in flight → persists across reload → reset restores defaults; the options-screen capture interactions; the defaults parity pass (SPEC-0029); the boarding approach (SPEC-0030 — the board command flies the ship to a locked rock and opens its panel on arrival).
 
 | test | binding | verdict |
 | --- | --- | --- |
 | the options screen: rows, capture, cancel, clear, conflict, the menu-key confirmation, reset | real key capture — the options screen records physical key presses and cancels them. | port to jsdom (Phase 1+ candidate) |
 | rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores | real key input honoured in the flight view, and the rebind persists across a page reload. | keep e2e |
 | the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029) | real key input — the reference's default binding set under pressed and held keys in the live flight view. | keep e2e |
+| the board command flies the ship to a locked rock and opens its panel (SPEC-0030) | real key input and the real autopilot flight over the live view — a rock clicked from the field, 'b' pressed, the panel opening on arrival inside the board band. | keep e2e |
 
 #### mobile.spec.ts
 

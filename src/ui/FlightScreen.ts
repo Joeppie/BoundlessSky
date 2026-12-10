@@ -172,6 +172,7 @@ import {
   applyRepairPart,
   asteroidFamily,
   boardDecision,
+  ASTEROID_BOARD_RADIUS,
   canBoardAsteroid,
   depletedRockDeparts,
   inSystemMinerals,
@@ -475,6 +476,9 @@ const SHIP_BOX_H = 35;
 // default zoom, an asteroid sprite ~35×35.
 const SHIP_RADIUS = 16;
 const ASTEROID_RADIUS = 17.5;
+// The boarding approach's hold band (REQ-0030.4): just inside the board
+// radius, so arrival opens the panel without a second maneuver.
+const BOARD_HOLD = ASTEROID_BOARD_RADIUS - 12;
 // The flotsam box's world radius — the 30px box sprite at the reference's
 // half-size draw (SPRITE_WORLD_SCALE). The pickup bound adds the reference's
 // radius-5 collection circle around the box (Engine.cpp:2689) — the bound
@@ -970,7 +974,7 @@ export function warpInterludePulse(elapsedSteps: number): number {
 
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
-type Autopilot = 'stop' | 'land' | 'jump' | 'approach' | null;
+type Autopilot = 'stop' | 'land' | 'jump' | 'approach' | 'board' | null;
 
 // The active ship order (issue #26 / SPEC-0018), typed with the view's full
 // TrafficShip target: the order logic reads the OrderTarget subset (state,
@@ -1164,6 +1168,10 @@ export class FlightScreen {
   // a minable depleted while boarded departs at the panel's close, not at
   // the depletion.
   private panelRockPrev: { x: number; y: number } | null = null;
+  // The rock the boarding approach flies to (REQ-0030.4) — read only while
+  // the autopilot's 'board' mode runs; engage replaces it, arrival and
+  // every cancel clear it.
+  private boardApproachRock: AsteroidInstance | null = null;
   private panelDepletedPending = false;
   private asteroidPanelEl: HTMLElement | null = null;
   private asteroidPanelCrew: HTMLElement | null = null;
@@ -3583,8 +3591,27 @@ export class FlightScreen {
       return;
     }
     if (decision === 'hint-too-far') {
-      this.setStatusMessage('Too far to board — fly closer to the rock.');
-      this.audio.play('failure');
+      // Outside the radius the command flies the ship to the rock — the
+      // trajectory match the weapon lock and the landing autopilot use
+      // (REQ-0030.4, the owner's 2026-12-10 direction); a re-press
+      // cancels with a report. The unmanned ship refuses like every
+      // engagement (REQ-0030.7).
+      if (this.boardUnmanned) {
+        this.unmannedHint();
+        return;
+      }
+      if (this.autopilot === 'board' && this.boardApproachRock === rock) {
+        this.autopilot = null;
+        this.boardApproachRock = null;
+        this.setStatusMessage('Boarding approach cancelled.');
+        this.audio.play('soft');
+        return;
+      }
+      this.cancelShipOrder();
+      this.autopilot = 'board';
+      this.boardApproachRock = rock;
+      this.setStatusMessage('Matching trajectory to the rock — hold on.');
+      this.audio.play('soft');
       return;
     }
     this.setStatusMessage('Target a ship or click an asteroid, then board.');
@@ -3604,7 +3631,16 @@ export class FlightScreen {
   // view and not modal — the flight keys reach the ship.
   private openAsteroidPanel(instance: AsteroidInstance, index: number): void {
     if (this.asteroidPanel?.instance === instance) return;
-    this.closeAsteroidPanel();
+    // Switching rocks mid-job ends the job — with a message, not silently
+    // (the review's finding 4): the crew returns, no component is made.
+    const prev = this.asteroidPanel;
+    this.closeAsteroidPanel(
+      prev?.job
+        ? (prev.job.kind === 'repair'
+          ? 'Crafting ended with the rock you left.'
+          : 'Mining ended with the rock you left.')
+        : undefined,
+    );
     const lines: string[] = [];
     if (instance.minable) {
       const def = this.minableDefs.get(instance.name);
@@ -6470,6 +6506,9 @@ export class FlightScreen {
     // The Approach autopilot (SPEC-0027 / REQ-0027.8): close on the lock
     // without the chase bound, then hold station inside the firing reach.
     if (this.autopilot === 'approach') return this.approachAutopilotInput();
+    // The boarding approach (SPEC-0030 REQ-0030.4): the same trajectory
+    // match with the board band as the hold; arrival opens the panel.
+    if (this.autopilot === 'board') return this.boardApproachInput();
     // The fire assist (SPEC-0027 / REQ-0027.3): fire held with a lock and
     // nothing else owning the movement — no order (above), no autopilot
     // (the branches below), no manual input (returned above) — the assist
@@ -7174,6 +7213,44 @@ export class FlightScreen {
   // order (the one-command rule, REQ-0018.10) and replacing a stop/land/jump
   // autopilot; any manual maneuver input cancels it (the existing autopilot
   // rule in commandInput). Engaging it again toggles it off.
+  // One step of the boarding approach (REQ-0030.4): the same trajectory
+  // match as the Approach autopilot — close on the lock, then hold inside
+  // the board band — with the panel opening on arrival inside the radius.
+  // The rock gone or depleted ends the approach with a report; the manual
+  // cancel rides the autopilot rule in commandInput.
+  private boardApproachInput(): FlightInput {
+    const rock = this.boardApproachRock;
+    const index = rock && this.scene ? this.scene.asteroids.indexOf(rock) : -1;
+    if (!rock || index < 0 || !this.physics || !this.state
+      || (rock.minable && this.minableStates.get(rock)?.depleted === true)) {
+      this.autopilot = null;
+      this.boardApproachRock = null;
+      this.setStatusMessage('The boarded rock is gone.');
+      return { ...NO_INPUT };
+    }
+    const dist = Math.hypot(rock.x - this.state.x, rock.y - this.state.y);
+    if (dist <= BOARD_HOLD) {
+      // Arrival: the panel opens, the approach ends.
+      this.autopilot = null;
+      this.boardApproachRock = null;
+      this.openAsteroidPanel(rock, index);
+      return { ...NO_INPUT };
+    }
+    const view = this.asteroidLock(rock);
+    if (!view) {
+      this.autopilot = null;
+      this.boardApproachRock = null;
+      return { ...NO_INPUT };
+    }
+    return approachLockInput(
+      this.state,
+      this.physics,
+      view,
+      BOARD_HOLD,
+      this.playerWeaponReach().projectileSpeed,
+    );
+  }
+
   private toggleApproach(): void {
     if (this.autopilot === 'approach') {
       this.autopilot = null;

@@ -80,8 +80,17 @@ note; it is never deleted.
 - REQ-0030.4 WHEN the board command is activated against a locked
   asteroid THE SYSTEM SHALL open the asteroid panel only when the flagship
   is inside the board radius — the rock's radius plus the 40-unit approach
-  band, mirroring the ship board's BOARD_APPROACH_RADIUS (ShipOrders.ts) —
-  and WHEN outside it THE SYSTEM SHALL post a too-far hint instead.
+  band, mirroring the ship board's BOARD_APPROACH_RADIUS (ShipOrders.ts).
+  WHEN outside it THE SYSTEM SHALL fly the flagship to the rock — the
+  same trajectory match the weapon-lock approach (REQ-0027.8) and the
+  landing autopilot use: close on the lock, then hold inside the board
+  band — and open the panel on arrival inside the radius (the owner's
+  direction, 2026-12-10: boarding "should work quite similarly to how we
+  match a target's trajectory for weapons lock, as well as for landing on
+  a planet"). The approach rides the autopilot command slot (the
+  one-command rule, REQ-0018.10); any manual maneuver key, a re-press of
+  the board command, the rock leaving the field or depleting, or a phase
+  change ends it; the re-press cancels with a report.
 
 - REQ-0030.5 WHEN the asteroid panel is open THE SYSTEM SHALL show the
   rock's name, its composition line (REQ-0030.6) and its actions — Make
@@ -89,7 +98,10 @@ note; it is never deleted.
   runs, Close; the panel SHALL stay centered on screen while a job runs
   and SHALL NOT block the flight keys (the ship stays flyable — the
   spare-crew case); WHEN Escape or Close is activated THE SYSTEM SHALL
-  leave the panel and cancel any running job; the star map, the ships menu
+  leave the panel and cancel any running job; WHEN the panel is switched
+  to another rock while a job runs THE SYSTEM SHALL post the job's end
+  message (the crew returns; no component is fabricated — the review's
+  finding 4); the star map, the ships menu
   and the parley SHALL keep the keyboard ahead of the panel.
 
 - REQ-0030.6 WHEN the panel opens on a minable THE SYSTEM SHALL state its
@@ -200,6 +212,14 @@ executes it. Human review time goes to this section, not the code.
   hint — the browser-bound property is the real key event through the
   dispatch path.
 
+- Scenario: the board command flies the ship to a locked rock (REQ-0030.3,
+  REQ-0030.4; test e2e/key-bindings.spec.ts's boarding-approach leg)
+  GIVEN a rock locked outside the board radius
+  WHEN the board command is activated
+  THEN the ship matches the rock's trajectory — close, then hold inside
+  the board band — and the panel opens on arrival inside the radius;
+  GIVEN the approach running WHEN a manual maneuver key is pressed THEN
+  the approach cancels and the panel stays closed.
 - Scenario: the panel's composition (REQ-0030.5, REQ-0030.6; test
   src/game/AsteroidOps.test.ts)
   GIVEN a minable whose payloads are Copper
@@ -312,6 +332,10 @@ executes it. Human review time goes to this section, not the code.
       disabled and titled, the Board button carrying the engageable gate),
       the touch Board button, the help lines; the mobile e2e thumb leg
       (REQ-0030.14 — the review's blocking finding)
+- [x] FlightScreen — the boarding approach: the autopilot's 'board' mode
+      (approachLockInput with the board band as its hold), arrival opening
+      the panel, the cancels of REQ-0030.4; the switch-cancel message
+      (REQ-0030.5, the review's finding 4); the e2e boarding-approach leg
 
 ## Tests
 

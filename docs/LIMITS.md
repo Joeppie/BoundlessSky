@@ -180,7 +180,10 @@ orbital positions, animated asteroids.
 - **Asteroid interactions (issue #71 / SPEC-0030)** — with an asteroid
   locked (the click — SPEC-0027's lock surface) and the ship inside the
   board radius (the rock's radius + 40), the board key ('b') or the orders
-  cluster's Board button opens the asteroid panel: the rock's composition
+  cluster's Board button opens the asteroid panel; outside the radius the
+  same surfaces fly the ship to the rock first — the boarding approach,
+  the trajectory match the weapon lock and the landing autopilot use
+  (SPEC-0030 REQ-0030.4) — and the panel opens on arrival: the rock's composition
   (a minable's payload minerals; a regular asteroid's metal/rock family
   and the in-system minerals it resembles), a 60-second repair-component
   job on any boarded rock, a 10-second scavenge mine on regular asteroids

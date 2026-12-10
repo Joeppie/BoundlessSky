@@ -351,3 +351,47 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await page.keyboard.press('j');
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the', { timeout: 15_000 });
 });
+// e2e-tier because: real key input and the real autopilot flight over the live view — the board command closing on a locked rock until the panel opens (SPEC-0030).
+test('the board command flies the ship to a locked rock and opens its panel (SPEC-0030)', async ({ page }) => {
+  await startPilotAndBuyShip(page);
+  await page.locator('.planet-menu-depart').click();
+  await page.locator('.flight-screen').waitFor({ timeout: 20_000 });
+  await page.locator('.flight-status').filter({ hasText: 'coasting' }).waitFor({ timeout: 20_000 });
+
+  // Lock a rock: click an on-screen one, retrying while the field drifts
+  // (the poll is the wait — the fixed-wait ratchet holds, REQ-0028.5).
+  let locked = false;
+  for (let attempt = 0; attempt < 12 && !locked; attempt += 1) {
+    await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.flight-asteroids image[data-asteroid]')];
+      const vw = window.innerWidth, vh = window.innerHeight;
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        if (cx > vw * 0.12 && cx < vw * 0.88 && cy > vh * 0.12 && cy < vh * 0.75) {
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          return;
+        }
+      }
+    });
+    let attemptOk = true;
+    try {
+      await expect
+        .poll(async () => /Target:/.test((await page.locator('.flight-orders-target').textContent().catch(() => '')) ?? ''), {
+          timeout: 2_000,
+          intervals: [200, 400],
+        })
+        .toBe(true);
+    } catch {
+      attemptOk = false;
+    }
+    locked = locked || attemptOk;
+  }
+  expect(locked, 'a rock locks from a click').toBe(true);
+
+  await page.keyboard.press('b');
+  // The approach closes and holds inside the board band; the panel opens
+  // on arrival (REQ-0030.4) — poll the DOM, no fixed wait.
+  await expect(page.locator('.flight-asteroid-panel')).toBeVisible({ timeout: 60_000 });
+});
