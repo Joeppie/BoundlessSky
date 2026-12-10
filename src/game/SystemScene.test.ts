@@ -5,6 +5,8 @@ import { parseSystem } from './System.ts';
 import { parseStarMasses } from '../data/StarsData.ts';
 import { parseMinables } from '../data/MinablesData.ts';
 import { buildScene, objectPeriod, stepScene } from './SystemScene.ts';
+import { createFlightState, makeShipPhysics, stepFlight } from './FlightSim.ts';
+import { ASTEROID_BOARD_RADIUS, BOARD_CLOSING_SPEED, boardApproachSteer, STEPS_PER_SECOND } from './AsteroidOps.ts';
 import { Date } from '../util/Date.ts';
 
 function loadRutilicus() {
@@ -283,5 +285,50 @@ describe('stepScene (the reference AsteroidField::Step / Minable::Move)', () => 
     edge.vy = 0;
     stepScene(scene);
     expect(edge.x).toBeCloseTo(-2044, 6);
+  });
+});
+
+describe('the boarding approach on the real field (SPEC-0030 REQ-0030.4)', () => {
+  // The owner's complaint, 2026-12-10: the asteroids themselves orbit — the
+  // minables ride their belt ellipses — and the weapon-lock-style pursuit
+  // could never land on them. The approach's steering matches the rock's
+  // motion instead; this pin runs it against the real field: a real
+  // minable's real ellipse motion, stepped by the real stepScene.
+  it('lands on a real minable\'s orbit — the owner\'s orbiting asteroids', () => {
+    const { system, starMasses } = loadRutilicus();
+    const scene = buildScene(system, starMasses, new Date(16, 11, 3013), 1337);
+    // One step first: a minable carries its step displacement as velocity
+    // from its first step (Minable::Move) — a build-time rock reads zero.
+    stepScene(scene);
+    const minables = scene.asteroids.filter(a => a.minable);
+    const speed = (a: { vx: number; vy: number }) => Math.hypot(a.vx, a.vy);
+    // The fastest minable — the owner's "quickly moving asteroids".
+    const target = minables.reduce((best, a) => (speed(a) > speed(best) ? a : best));
+    // The Shuttle's real values (FlightSim.test.ts's fixture) — the physics
+    // the approach's pins run on.
+    const physics = makeShipPhysics({
+      emptyMass: 192, drag: 1.8, thrust: 24.075, reverseThrust: 0, turn: 552,
+      accelerationMult: 1, turnMult: 1, inertiaReduction: 1, dragReduction: 1,
+    });
+    // The ship 800u out, at rest, facing the rock (the rock at -y from it).
+    const state = createFlightState(target.x, target.y + 800, 0);
+    let steps = 0;
+    let landed = false;
+    let maxRel = 0;
+    for (; steps < 60 * 60; steps += 1) {
+      stepScene(scene);
+      stepFlight(state, boardApproachSteer(state, physics, target, BOARD_CLOSING_SPEED), physics);
+      const dist = Math.hypot(target.x - state.x, target.y - state.y);
+      maxRel = Math.max(maxRel, Math.hypot(state.vx - target.vx, state.vy - target.vy));
+      if (dist <= ASTEROID_BOARD_RADIUS) {
+        landed = true;
+        break;
+      }
+    }
+    expect(landed,
+      `the approach lands on the real minable orbit within the 60 s budget (${steps} steps)`).toBe(true);
+    // Gentle: the relative speed never exceeds the closing band plus the
+    // tracking slack (a ram reads far above it).
+    expect(maxRel).toBeLessThanOrEqual(BOARD_CLOSING_SPEED / STEPS_PER_SECOND + 2);
   });
 });
