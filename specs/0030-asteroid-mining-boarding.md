@@ -226,10 +226,11 @@ executes it. Human review time goes to this section, not the code.
   closing speed toward the rock — and the panel opens on arrival inside
   the radius; GIVEN the approach running WHEN a manual maneuver key is
   pressed THEN the approach cancels and the panel stays closed.
-- Scenario: the approach lands on a moving rock (REQ-0030.4; test
-  src/game/AsteroidOps.test.ts's convergence pin — the owner's complaint
+- Scenario: the approach lands on a moving rock (REQ-0030.4; tests
+  src/game/AsteroidOps.test.ts's convergence pins — the owner's complaint
   that the weapon-lock-style pursuit "can never land" on an orbiting or
-  fast-moving rock)
+  fast-moving rock; a straight-line pin and an orbiting-rock pin whose
+  velocity direction curves every step)
   GIVEN a rock moving fast enough that pure pursuit never closes the gap
   WHEN the boarding approach steers the flagship
   THEN the flagship's velocity converges on the rock's plus the closing

@@ -181,6 +181,44 @@ describe('the boarding approach (REQ-0030.4)', () => {
     expect(rel).toBeLessThanOrEqual(bound);
   });
 
+  it('lands on an orbiting rock — the velocity direction curves, the ship still closes', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    // The owner's "it orbits it": a minable rides its belt ellipse, so the
+    // rock's velocity direction rotates every step — pure pursuit circles
+    // forever. Here the rock rides a circle of radius 400 at 200 u/s
+    // (3.33 u/step); its tangential velocity turns at ω = v/R each step.
+    const R = 400;
+    const speed = 200 / STEPS_PER_SECOND; // 3.33 u/step
+    const omega = speed / R; // rad per step
+    let theta = 0;
+    const rock = { x: R, y: 0, vx: 0, vy: speed };
+    // The ship far out, at rest, facing the rock.
+    const state = createFlightState(0, 1400, 180);
+    const start = Math.hypot(rock.x - state.x, rock.y - state.y);
+    let steps = 0;
+    let arrived = false;
+    let farthest = 0;
+    for (; steps < 60 * 60; steps += 1) {
+      theta += omega;
+      rock.x = R * Math.cos(theta);
+      rock.y = R * Math.sin(theta);
+      rock.vx = -R * omega * Math.sin(theta);
+      rock.vy = R * omega * Math.cos(theta);
+      stepFlight(state, boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED), physics);
+      const dist = Math.hypot(rock.x - state.x, rock.y - state.y);
+      farthest = Math.max(farthest, dist);
+      if (dist <= ASTEROID_BOARD_RADIUS) {
+        arrived = true;
+        break;
+      }
+    }
+    // It lands — and it tracks: the gap never balloons past where it began
+    // plus a closing margin (a ship that gave up on the curve reads far
+    // above the start distance).
+    expect(arrived, `the approach lands on the orbiting rock within the 60 s budget (${steps} steps)`).toBe(true);
+    expect(farthest).toBeLessThanOrEqual(start + 400);
+  });
+
   it('a matched ship rides with the rock — no input', () => {
     const physics = makeShipPhysics(SHUTTLE_INPUTS);
     const rock = { x: 100, y: 0, vx: 2, vy: 0 };
