@@ -3808,12 +3808,11 @@ export class FlightScreen {
         // ships' lasers mine, and stray combat fire can deplete a rock too
         // (the hit's asteroidId routes the damage, handleWeaponEvents).
         //
-        // Known pre-existing gap (Weapons.ts is outside this package's scope):
-        // the reference defaults a weapon's "minable damage" to its hull
-        // damage (Weapon.cpp:408-409); this build's WeaponSpec defaults it to
-        // 0 (Weapons.ts:194 — no served weapon except the mining lasers states
-        // one). So a non-mining traffic ship's stray fire stops on a rock
-        // without chipping it, where the reference would deal hull damage.
+        // The minable-damage default closed (SPEC-0030 REQ-0030.1,
+        // Weapon.cpp:407-409): a weapon's "minable damage" defaults to its
+        // hull damage when the file states none, so every ship's stray fire
+        // chips a rock the reference's would — the mining lasers' stated
+        // 1.9 stands as written.
         asteroids: this.minableAsteroids(),
         // The reference's government filter (CollisionSet.cpp:184-187): the
         // shooter's enemy governments, plus its current target.

@@ -59,8 +59,8 @@ describe('the command table (REQ-0012.2)', () => {
     const ids = COMMANDS.map(c => c.id);
     expect(ids).toEqual([
       'menu', 'forward', 'left', 'right', 'reverse', 'stop', 'primary',
-      'land', 'hail', 'jump', 'target', 'map', 'zoomIn', 'zoomOut', 'abort',
-      'approach',
+      'board', 'land', 'hail', 'jump', 'target', 'map', 'zoomIn', 'zoomOut',
+      'abort', 'approach',
     ]);
     for (const def of COMMANDS) {
       expect(def.name.length).toBeGreaterThan(0);
@@ -77,6 +77,9 @@ describe('the command table (REQ-0012.2)', () => {
     expect(names.map).toBe('View star map');
     expect(names.primary).toBe('Fire primary weapon');
     expect(names.stop).toBe('Stop your ship');
+    // keys.txt:11 — the reference's description string (issue #70 /
+    // SPEC-0030 REQ-0030.3).
+    expect(names.board).toBe('Board selected ship');
   });
 
   it('every command has a default entry', () => {
@@ -113,6 +116,9 @@ describe('the defaults pin the reference\'s keys.txt set (REQ-0012.10, SPEC-0029
       { key: 's', shift: true }, { key: 'ArrowDown', shift: true },
     ]);
     expect(DEFAULT_BINDINGS.primary).toEqual([{ key: 'Tab' }]);
+    // keys.txt:11 — "Board selected ship" 98 ('b'); issue #70 /
+    // SPEC-0030 REQ-0030.3 (the SPEC-0012 REQ-0012.2 amendment).
+    expect(DEFAULT_BINDINGS.board).toEqual([{ key: 'b' }]);
     expect(DEFAULT_BINDINGS.land).toEqual([{ key: 'l' }]);
     expect(DEFAULT_BINDINGS.jump).toEqual([{ key: 'j' }]);
     // keys.txt:15 — "Select next ship" 110; keys.txt:12 — "Talk to
@@ -134,6 +140,7 @@ describe('the defaults pin the reference\'s keys.txt set (REQ-0012.10, SPEC-0029
     // port-only commands around them.
     expect(bindingMatches('map', ev('m'))).toBe(true);
     expect(bindingMatches('primary', ev('Tab'))).toBe(true);
+    expect(bindingMatches('board', ev('b'))).toBe(true);
     expect(bindingMatches('abort', ev('Escape'))).toBe(true);
     expect(bindingMatches('approach', ev(' '))).toBe(true);
     expect(bindingMatches('stop', ev('S', true))).toBe(true);

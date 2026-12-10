@@ -110,7 +110,10 @@ export interface WeaponSpec {
   // to a MINABLE — the Mining Laser's 1.9 (data/human/weapons.txt:399). The
   // reference's DamageProfile picks this over hullDamage for minable
   // entities (DamageProfile.cpp:117-121); the minable side lives in
-  // src/game/Harvest.ts. (The "relative minable damage" form, Weapon.cpp:
+  // src/game/Harvest.ts. The reference defaults it to the weapon's hull
+  // damage when the file states none (Weapon.cpp:407-409) — SPEC-0030
+  // REQ-0030.1; the port defaulted 0 before, so only the mining lasers
+  // depleted minables. (The "relative minable damage" form, Weapon.cpp:
   // 369-373, is not parsed — no data file uses it.)
   minableDamage: number;
   // Prospecting per hit (Weapon.cpp:384-385): the drop-rate boost a mining
@@ -202,6 +205,7 @@ function str(node: DataNode, key: string): string | null {
 function parseWeaponBlock(outfitName: string, category: string, weaponNode: DataNode): WeaponSpec {
   const velocity = num(weaponNode, 'velocity');
   const lifetime = num(weaponNode, 'lifetime');
+  const hullDamage = num(weaponNode, 'hull damage');
   // The inaccuracy distribution: a sub-node of "inaccuracy" names it
   // (Weapon.cpp:195-212). The served weapons all use the reference's default
   // (triangular); uniform is ported too, the normal-family ones fall back to
@@ -228,8 +232,14 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     acceleration: num(weaponNode, 'acceleration'),
     drag: num(weaponNode, 'drag'),
     shieldDamage: num(weaponNode, 'shield damage'),
-    hullDamage: num(weaponNode, 'hull damage'),
-    minableDamage: num(weaponNode, 'minable damage'),
+    hullDamage,
+    // "Minable damage defaults to hull damage instead of 0" when the file
+    // states none (Weapon.cpp:407-409) — SPEC-0030 REQ-0030.1; a stated
+    // line, 0 included, stands as written. The port defaulted 0 before
+    // this, so only the mining lasers' stated lines chipped a minable.
+    minableDamage: weaponNode.children.some(c => c.tokenOr(0) === 'minable damage')
+      ? num(weaponNode, 'minable damage')
+      : hullDamage,
     prospecting: num(weaponNode, 'prospecting'),
     missileStrength: num(weaponNode, 'missile strength'),
     // The special-weapon markers (Weapon.cpp:234-237: max(0., value)).
