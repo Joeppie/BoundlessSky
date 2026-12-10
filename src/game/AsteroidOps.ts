@@ -451,13 +451,17 @@ export function rollScavenge(rand: () => number): boolean {
 //     yottrite (400,000 — "the value of mining 2 yottrite"), so a common
 //     rock (silicon, 400/unit) yields a large amount (1000 units) but never
 //     more value than the rarest rock.
-//   - Yield: the owner's live-test amendment (2026-12-10: "the waiting and
+//   - Yield: the owner's live-test amendments (2026-12-10: "the waiting and
 //     getting nothing is somewhat annoying ... the yield, not the chance of
-//     getting one, should be random, and that should be multiplied by
-//     crew"): every job succeeds — no roll decides whether the crew comes
-//     away empty — and the YIELD is the random: a uniform draw in
-//     [MINE_YIELD_MIN..MINE_YIELD_MAX] units per crew member, multiplied by
-//     the ship's crew count, capped by the rock's remaining value.
+//     getting one, should be random," then the dice shape: "a roll, like a
+//     DND, but if with 100 crews, you get 100 rolls ... a function to
+//     reduce effectiveness, so yield starts rising asymptotically, and more
+//     than 50 crew makes the 50th crew member only add 50% or so of what a
+//     new crew member did"): every job succeeds — no roll decides whether
+//     the crew comes away empty — and the yield is dice: each member rolls
+//     one die (MINE_ROLL_MIN..MINE_ROLL_MAX), scaled by its position
+//     effectiveness (halving every MINE_CREW_HALF_LIFE members), summed and
+//     floored, capped by the rock's remaining value.
 //   - Climb: each chunk mined makes the next job dearer — the time ×1.2 and
 //     +1 s per chunk, applied AFTER crew scaling so a big crew cannot divide
 //     the climb away ("successful yields will make it harder to then mine
@@ -477,11 +481,25 @@ export const MINE_VALUE_CAP = 400_000;
 // counts it down; the action buttons stay disabled meanwhile.
 export const BOARD_LOCKOUT_SECONDS = 5;
 
-// The yield draw: uniform integers in [MIN..MAX] units PER CREW MEMBER per
-// job (mean 12 — the old chunk), multiplied by the ship's crew count.
-// Tunable — at 8..16 a 3-crew vessel reaches ~50 silicon in two jobs.
-export const MINE_YIELD_MIN = 8;
-export const MINE_YIELD_MAX = 16;
+// The dice: each crew member rolls one die — a uniform integer in
+// [MINE_ROLL_MIN..MINE_ROLL_MAX] (the owner's DND shape: "if with 100
+// crews, you get 100 rolls, with a chance of the amount of rocks per crew
+// member being e.g. 0-12"). A member may roll the low end; a whole crew
+// may come away empty (units 0 — the rock is NOT worked out).
+export const MINE_ROLL_MIN = 0;
+export const MINE_ROLL_MAX = 12;
+
+// The crew effectiveness: each member's roll is scaled by its POSITION —
+// the first member reads full, effectiveness halves every 49 members (the
+// owner: "more than 50 crew makes the 50th crew member only add 50% or so
+// of what a new crew member did compared to having just 1 crew"), so the
+// effectiveness sum converges and the total yield rises asymptotically
+// instead of with the crew count.
+export const MINE_CREW_HALF_LIFE = 49;
+
+export function mineCrewEffectiveness(memberIndex: number): number {
+  return Math.pow(0.5, Math.max(0, memberIndex - 1) / MINE_CREW_HALF_LIFE);
+}
 
 // The climb: each chunk mined makes the next job dearer by ×this factor and
 // +this many seconds (applied after crew scaling).
@@ -529,22 +547,23 @@ export function mineJobSeconds(
   return base * Math.pow(MINE_CLIMB_FACTOR, n) + n * MINE_CLIMB_STEP_SECONDS;
 }
 
-// The outcome of one mining job. Every job yields — the owner's live-test
-// amendment killed the success roll ("the waiting and getting nothing is
-// somewhat annoying"): the yield is the random. units reads 0 only when the
-// rock is worked out (depleted).
+// The outcome of one mining job. Every job rolls — the owner's live-test
+// amendments killed the success gate ("the waiting and getting nothing is
+// somewhat annoying"): the yield is the dice. units reads 0 when the rock
+// is worked out (depleted) or the whole crew rolled empty (not depleted —
+// the rock holds more; re-roll).
 export interface MineRollResult {
   units: number;
   state: MineState;
   depleted: boolean;
 }
 
-// One mining job's yield, at this mineral's worth per unit: a uniform draw
-// in [MINE_YIELD_MIN..MINE_YIELD_MAX] per crew member, multiplied by the
-// crew (minimum one — the captain), capped by the deposit's remaining value.
-// The state is not mutated — the yield reads a new state; the view keeps the
-// rock's state keyed to it. A unit worth more than the value left yields
-// nothing — the rock reads worked out.
+// One mining job's yield, at this mineral's worth per unit: each crew
+// member rolls a die (0..12), scaled by its position effectiveness, the
+// sum floored and capped by the deposit's remaining value. The state is
+// not mutated — the yield reads a new state; the view keeps the rock's
+// state keyed to it. A spent rock (value under one unit) reads worked out;
+// a crew that rolled empty comes away with 0 units and the rock stands.
 export function mineRoll(
   state: MineState,
   mineralValue: number,
@@ -554,14 +573,22 @@ export function mineRoll(
   const affordable = mineralValue > 0
     ? Math.floor(state.valueRemaining / mineralValue)
     : 0;
-  const crew = Math.max(1, Math.floor(crewCount));
-  const draw = MINE_YIELD_MIN
-    + Math.floor(rand() * (MINE_YIELD_MAX - MINE_YIELD_MIN + 1));
-  const units = Math.min(affordable, draw * crew);
-  if (units <= 0) {
+  if (affordable <= 0) {
     // The value left is under one unit — a spent rock or a worthless
     // mineral: nothing more to get, the rock reads worked out.
     return { units: 0, state, depleted: true };
+  }
+  const crew = Math.max(1, Math.floor(crewCount));
+  let total = 0;
+  for (let i = 0; i < crew; i += 1) {
+    const roll = MINE_ROLL_MIN
+      + Math.floor(rand() * (MINE_ROLL_MAX - MINE_ROLL_MIN + 1));
+    total += roll * mineCrewEffectiveness(i + 1);
+  }
+  const units = Math.min(affordable, Math.floor(total));
+  if (units <= 0) {
+    // The whole crew rolled low — empty-handed, but the rock holds more.
+    return { units: 0, state, depleted: false };
   }
   const next: MineState = {
     chunksMined: state.chunksMined + 1,

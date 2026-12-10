@@ -3918,8 +3918,11 @@ export class FlightScreen {
           this.rockMineStates.set(panel.instance, result.state);
           if (result.units > 0) {
             this.deliverMineYield(mineral, result.units, panel.instance);
-          } else {
+          } else if (result.depleted) {
             this.setStatusMessage('The rock is worked out — its value is spent.');
+          } else {
+            // The dice came up empty — the rock holds more; re-roll.
+            this.setStatusMessage('The crew came away empty-handed — the rock holds more; try again.');
           }
         }
       } else {

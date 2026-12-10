@@ -237,26 +237,37 @@ note; it is never deleted.
   rock, and touch had no Board button at all.
 
 - REQ-0030.15 Mining a minable is a per-rock economy (the owner's
-  2026-12-10 redesign, amended the same day after his live test: "the
-  waiting and getting nothing is somewhat annoying though, I think the
-  yield, not the chance of getting one, should be random, and that should
-  be multiplied by crew"): every mining job succeeds — no roll decides
-  whether the crew comes away empty — and the YIELD is the random: a
-  uniform draw in [MINE_YIELD_MIN..MINE_YIELD_MAX] units per crew member
-  (8..16, mean 12), multiplied by the ship's crew count (minimum one),
-  capped by the rock's remaining value. The total yield value any one
-  rock gives is capped at 2× yottrite — 400,000 credits, "the value of
-  mining 2 yottrite" — so a common rock yields a large amount (silicon,
-  400/unit: 1000 units) but never more value than the rarest; the deposit
-  tracks value, so a mixed composition draws off the same cap. Each
-  yielded chunk makes the next job dearer — ×1.2 and +1 s per chunk,
-  applied after the crew scaling so a big crew cannot divide the climb
-  away ("successful yields will make it harder to then mine more from the
-  rock ... more and more expensive to keep mining an asteroid ...
-  asteroids naturally deplete"). Hardness still reads in the job's time
-  (the hull over the mine rate — REQ-0030.8). When the rock's value is
+  2026-12-10 redesign, amended twice the same day after his live tests —
+  "the waiting and getting nothing is somewhat annoying ... the yield,
+  not the chance of getting one, should be random" — then the dice shape:
+  "a roll, like a DND, but if with 100 crews, you get 100 rolls, with a
+  chance of the amount of rocks per crew member being e.g. 0-12. But the
+  total yield is of course capped, and with 100 crew, each crew member
+  has a smaller chance ... a function to reduce effectiveness, so yield
+  starts rising asymptotically, and more than 50 crew makes the 50th
+  crew member only add 50% or so of what a new crew member did compared
+  to having just 1 crew"): every mining job succeeds — no roll decides
+  whether the crew comes away empty — and the yield is dice: each crew
+  member rolls one die (MINE_ROLL_MIN..MINE_ROLL_MAX, 0..12), scaled by
+  the member's position effectiveness — the first member reads full,
+  effectiveness halves every MINE_CREW_HALF_LIFE (49) members, so the
+  50th member adds ~50% of the first and the total rises asymptotically
+  (the effectiveness sum converges) instead of with the crew count. The
+  job's yield is the sum, floored, capped by the rock's remaining
+  value; a member may roll 0 and a whole crew may come away empty
+  (units 0, the rock NOT worked out — the crew re-rolls, no climb without
+  a yield). The total yield value any one rock gives is capped at 2×
+  yottrite — 400,000 credits, "the value of mining 2 yottrite" — so a
+  common rock yields a large amount (silicon, 400/unit: 1000 units) but
+  never more value than the rarest; the deposit tracks value, so a
+  mixed composition draws off the same cap. Each yielded chunk makes the
+  next job dearer — ×1.2 and +1 s per chunk, applied after the crew
+  scaling so a big crew cannot divide the climb away ("successful yields
+  will make it harder to then mine more from the rock ... asteroids
+  naturally deplete"). Hardness still reads in the job's time (the
+  hull over the mine rate — REQ-0030.8). When the rock's value is
   spent it reads worked out: no further yield. The 3-crew target holds:
-  ~50 silicon "relatively easily" in a couple of quick jobs.
+  ~50 silicon "relatively easily" in a few quick jobs.
 
 - REQ-0030.16 Each rock carries its mined state — the chunks mined (the
   climb) and the value left — while the ship is in-system: re-boarding the
@@ -379,16 +390,19 @@ executes it. Human review time goes to this section, not the code.
   succeeding; and the rock is worked by value, not blasted — blasting it
   is what destroys it.
 
-- Scenario: the mining economy — random yield, crew multiplier, climb, cap
+- Scenario: the mining economy — dice yield, crew effectiveness, climb, cap
   (REQ-0030.15; test src/game/AsteroidOps.test.ts)
   GIVEN the value cap of 400,000 credits (2× yottrite)
   WHEN a rock's deposit is read THEN a silicon rock allows 1000 units, a
   uranium rock 80, a yottrite rock 2 — the common rock giving more units
-  but never more value; GIVEN a seeded draw
+  but never more value; GIVEN a crew
   WHEN the job's yield is read
-  THEN it is a uniform 8..16 units per crew member, multiplied by the
-  ship's crew (minimum one), capped by the value left — no roll decides
-  whether the crew comes away empty; GIVEN chunks already mined
+  THEN each member rolls a die (0..12) scaled by its position
+  effectiveness — the first member full, halving every 49 members so the
+  50th adds ~50% of the first and the total rises asymptotically — summed,
+  floored, capped by the value left; no roll decides whether the crew
+  comes away empty (a whole crew may roll 0: units 0, the rock not worked
+  out, no climb); GIVEN chunks already mined
   WHEN the next job's time is read THEN it has climbed ×1.2 and +1 s per
   chunk after the crew scaling; WHEN the value is spent the rock reads
   worked out: no further yield. The 3-crew target holds: ~50 silicon in a
@@ -528,6 +542,14 @@ executes it. Human review time goes to this section, not the code.
       value left (REQ-0030.15); the cap, the climb and the per-rock state
       stand; the yield pins replace the chance pins — pure logic, no e2e
       (the owner: "this is entirely testable without e2e tests")
+- [x] AsteroidOps — the owner's dice amendment (2026-12-10): "a roll, like
+      a DND, but if with 100 crews, you get 100 rolls ... a function to
+      reduce effectiveness, so yield starts rising asymptotically, and more
+      than 50 crew makes the 50th crew member only add 50% or so of what a
+      new crew member did" — each member rolls a die (0..12) scaled by its
+      position effectiveness (halving every 49 members; the 50th reads
+      exactly 50%), the total rising asymptotically; a whole crew may roll
+      0 (empty-handed, not worked out, no climb) (REQ-0030.15)
 
 ## Tests
 

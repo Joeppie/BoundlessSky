@@ -14,10 +14,11 @@ import {
   BOARD_LOCKOUT_SECONDS,
   MINE_CLIMB_FACTOR,
   MINE_CLIMB_STEP_SECONDS,
+  MINE_CREW_HALF_LIFE,
   MINE_HULL_RATE,
+  MINE_ROLL_MAX,
+  MINE_ROLL_MIN,
   MINE_VALUE_CAP,
-  MINE_YIELD_MAX,
-  MINE_YIELD_MIN,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_MIN_SECONDS,
   REPAIR_PART_HULL_FRACTION,
@@ -39,6 +40,7 @@ import {
   jobTotalSteps,
   mineralFamily,
   initMineState,
+  mineCrewEffectiveness,
   mineDepositUnits,
   mineJobSeconds,
   mineRoll,
@@ -621,32 +623,56 @@ describe('the mining economy (REQ-0030.8, .15 — the owner 2026-12-10 redesign 
     expect(mineDepositUnits(0)).toBe(0);          // a worthless mineral: no deposit
   });
 
-  it('the yield is the random — uniform 8..16 per crew member, × crew, every job yields', () => {
+  it('the yield is dice — each member rolls 0..12, scaled by position effectiveness', () => {
     const state = initMineState(); // 400,000 credits of deposit
     expect(state.chunksMined).toBe(0);
     expect(state.valueRemaining).toBe(MINE_VALUE_CAP);
-    // The draw's bounds at one crew: the lowest draw reads MIN, the highest MAX.
+    // One member: the die reads raw — 0 at the low end (empty-handed, NOT
+    // worked out), MINE_ROLL_MAX at the high end, the mean at mid.
+    expect(MINE_ROLL_MIN).toBe(0);
+    expect(MINE_ROLL_MAX).toBe(12);
     const low = mineRoll(state, 400, 1, seqRand([0]));
-    expect(low.units).toBe(MINE_YIELD_MIN);
+    expect(low.units).toBe(0);
+    expect(low.depleted).toBe(false);
     const high = mineRoll(state, 400, 1, seqRand([0.999999]));
-    expect(high.units).toBe(MINE_YIELD_MAX);
-    // The mid draw: 8 + floor(0.5 × 9) = 12 — the old chunk, as the mean.
+    expect(high.units).toBe(MINE_ROLL_MAX);
     const mid = mineRoll(state, 400, 1, seqRand([0.5]));
-    expect(mid.units).toBe(12);
-    // The crew multiplies the yield (the owner: "that should be multiplied
-    // by crew"): 3 crew read 3× the draw.
-    const crew3 = mineRoll(state, 400, 3, seqRand([0.5]));
-    expect(crew3.units).toBe(36);
-    // The state climbs per job: the chunk counts, the units and the value.
-    expect(crew3.state.chunksMined).toBe(1);
-    expect(crew3.state.unitsMined).toBe(36);
-    expect(crew3.state.valueRemaining).toBe(MINE_VALUE_CAP - 36 * 400);
-    expect(crew3.depleted).toBe(false);
+    expect(mid.units).toBe(6); // floor(0.5 × 13)
+    // The state climbs per yielding job: the chunk counts, units, value.
+    expect(high.state.chunksMined).toBe(1);
+    expect(high.state.unitsMined).toBe(MINE_ROLL_MAX);
+    expect(high.state.valueRemaining).toBe(MINE_VALUE_CAP - MINE_ROLL_MAX * 400);
+    expect(high.depleted).toBe(false);
     // The original state is not mutated — the view keys the rock's state.
     expect(state.chunksMined).toBe(0);
+    // An empty-handed job leaves the state standing (no climb, no yield).
+    const empty = mineRoll(state, 400, 1, seqRand([0]));
+    expect(empty.units).toBe(0);
+    expect(empty.state).toBe(state);
+    expect(empty.depleted).toBe(false);
     // A zero crew reads at minimum one (the captain).
-    const zero = mineRoll(state, 400, 0, seqRand([0]));
-    expect(zero.units).toBe(MINE_YIELD_MIN);
+    const zero = mineRoll(state, 400, 0, seqRand([0.999999]));
+    expect(zero.units).toBe(MINE_ROLL_MAX);
+  });
+
+  it('the crew effectiveness halves every 49 members — the 50th adds ~50% of the first', () => {
+    // The owner's anchor: "more than 50 crew makes the 50th crew member only
+    // add 50% or so of what a new crew member did compared to having just
+    // 1 crew."
+    expect(MINE_CREW_HALF_LIFE).toBe(49);
+    expect(mineCrewEffectiveness(1)).toBe(1);
+    expect(mineCrewEffectiveness(50)).toBeCloseTo(0.5, 9);
+    expect(mineCrewEffectiveness(99)).toBeCloseTo(0.25, 9);
+    // The effectiveness sum converges — the total yield rises asymptotically
+    // instead of with the crew count (~71 members' worth at mean roll 6).
+    let sum = 0;
+    for (let i = 1; i <= 1000; i += 1) sum += mineCrewEffectiveness(i);
+    expect(sum).toBeGreaterThan(50);
+    expect(sum).toBeLessThan(72);
+    // Two members at the high die: 12 + floor(12 × eff(2)).
+    const two = mineRoll(initMineState(), 400, 2,
+      seqRand([0.999999, 0.999999]));
+    expect(two.units).toBe(MINE_ROLL_MAX + Math.floor(12 * mineCrewEffectiveness(2)));
   });
 
   it('the climb escalates each job ×1.2 + 1 s per chunk mined, after crew scaling', () => {
@@ -665,14 +691,14 @@ describe('the mining economy (REQ-0030.8, .15 — the owner 2026-12-10 redesign 
 
   it('the yield caps at the deposit left, and the rock depletes', () => {
     // Yottrite at 200,000/unit: the 400k cap allows exactly 2 units — even
-    // the highest draw at 3 crew (48) caps at 2 and depletes the rock in
-    // one job.
+    // the highest dice at 3 crew (12 × (1 + eff(2) + eff(3)) = 35) cap at
+    // 2 and deplete the rock in one job.
     const state = initMineState();
     const win = mineRoll(state, 200_000, 3, seqRand([0.999]));
     expect(win.units).toBe(2);
     expect(win.depleted).toBe(true);
     expect(win.state.valueRemaining).toBe(0);
-    // A depleted rock yields nothing more, however high the draw.
+    // A depleted rock yields nothing more, however high the dice.
     const again = mineRoll(win.state, 200_000, 3, seqRand([0.999]));
     expect(again.units).toBe(0);
     expect(again.depleted).toBe(true);
@@ -699,15 +725,16 @@ describe('the mining economy (REQ-0030.8, .15 — the owner 2026-12-10 redesign 
   });
 
   it('the 50-silicon target: a 3-crew vessel reaches ~50 in a couple of quick jobs', () => {
-    // The owner's target holds under the yield model: 3 crew × 8..16 =
-    // 24..48 per job → ~50 silicon in two jobs; the climb keeps those jobs
-    // quick (the hardness base is small).
+    // The owner's target holds under the dice model: 3 crew at the mid roll
+    // (6 each) sum to floor(6 × (1 + eff(2) + eff(3))) = 17/job → ~50
+    // silicon in three jobs; the climb keeps those jobs quick (the hardness
+    // base is small).
     let state: MineState = initMineState();
     let totalSeconds = 0;
     let jobs = 0;
     while (state.unitsMined < 50 && jobs < 4) {
       totalSeconds += mineJobSeconds(360, 3, state.chunksMined);
-      state = mineRoll(state, 400, 3, seqRand([0.5])).state; // the mid draw: 36/job
+      state = mineRoll(state, 400, 3, seqRand([0.5])).state; // 17/job at mid
       jobs += 1;
     }
     expect(state.unitsMined).toBeGreaterThanOrEqual(50); // ~50 silicon

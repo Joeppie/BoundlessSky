@@ -192,8 +192,11 @@ orbital positions, animated asteroids.
   (the damage to break it) over a rate, so soft rocks are quick and hard
   ones slow. A mine on a minable is the owner's per-rock economy (SPEC-0030
   REQ-0030.15): every job succeeds — the waiting never comes away empty —
-  and the yield is the random: a uniform 8..16 units per crew member,
-  multiplied by the ship's crew, capped by the rock's remaining value;
+  and the yield is dice: each crew member rolls 0..12, scaled by its
+  position effectiveness (halving every 49 members — the 50th adds ~50% of
+  the first), so the total rises asymptotically; a whole crew may roll
+  empty (re-roll, no climb); the yield is capped by the rock's remaining
+  value;
   each chunk climbs the next job's time ×1.2 + 1 s (after the crew
   scaling, so a big crew cannot divide it away), and the rock's total
   yield value is capped at 400,000 credits (2× yottrite) — the rock reads
