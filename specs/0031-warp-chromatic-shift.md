@@ -218,24 +218,37 @@ phase runs is structural and recorded in the task list).
 - The chromatic shift (REQ-0031.2): beyond the reference — the reference has no
   sprite chromatic effect; its hyperspace presentation is the starfield
   streaks, the jump-drive sparks and the optional arrival flash. The owner
-  asked for the Star-Trek stretch + chromatic shift (issue #73) and is
-  permissive on a shader implementation ("shader effect or something"); this
-  change draws it as an SVG filter on the sprite (the effects layer cannot
-  transform an SVG sprite — SPEC-0010's recorded constraint). The shader-pass
-  alternative (drawing the sprite as a texture per channel) is flagged for the
-  owner. Who confirmed: the owner, 2026-12-10. When: at review.
+  asked for the Star-Trek stretch + chromatic shift (issue #73). The technique
+  is settled by the owner's 2026-12-10 follow-up — "use a relatively
+  cheap/inexpensive but modern technique to render ... you have artistic
+  freedom ... just make it happen": this change draws the shift as an SVG
+  filter on the sprite (one shared `#warp-chromatic` def the warp class
+  references, a static filter on a small sprite — cheap; a current web
+  standard, GPU-composited — modern), because the effects layer cannot
+  transform an SVG sprite (SPEC-0010's recorded constraint). The shader-pass
+  alternative (drawing the sprite as a texture per channel on the WebGL
+  effects layer) was the owner's earlier "shader effect or something" permission
+  but is the heavier route; the SVG filter is the cheap/modern choice the
+  follow-up points at. Decided under that green light; the owner can still
+  redirect at review. When: at review.
 - The arrival flash (REQ-0031.6): the reference's one-shot white arrival flash
   sits behind the "Show hyperspace flash" preference, which defaults off
   (Engine.cpp:1838), and is drawn as a full-screen fill (Engine.cpp:1250-1251)
   — SPEC-0010 and docs/LIMITS.md record it as not modeled. This change models
   it per the owner ("model the TNG-style one-shot arrival flash"), as a
-  brief bright flash at the ship (not the reference's full-screen fill) and
-  not an expanding ring ("no pop-ring"). Flagged for the owner: ship-localised
-  flash (built) versus the reference's full-screen fill; whether to gate it
-  behind a preference like the reference; whether traffic ships get an arrival
-  flash too (built: the flagship only — traffic arrivals keep their existing
-  warp-in ring, ping and sound). Who confirmed: the owner, 2026-12-10 (the
-  ask); the shape is this change's reading, for review. When: at review.
+  brief bright flash at the ship and not an expanding ring ("no pop-ring").
+  The shape and scope are decided under the owner's 2026-12-10 artistic
+  freedom: a ship-localised radial bloom (the TNG idiom — the ship flares as
+  it drops out of warp) rather than the reference's full-screen fill, always
+  on (no preference gate — the owner asked for it modeled, not hidden), and
+  for the flagship only — the dramatic "you are arriving" moment; traffic
+  arrivals keep their existing location cues (the warp-in ring, ping and
+  sound) and gain the stretch/chromatic sprite treatment, so a fleet
+  entering together does not stack a bloom per hull. "No pop-ring" is read as
+  the new flash being a flash and not a ring; the existing traffic ring is
+  left as it was (removing prior owner-approved behaviour on an ambiguous
+  word is the owner's call, flagged not assumed). Decided under the green
+  light; the owner can still redirect at review. When: at review.
 - The streaks (REQ-0031.5): not a deviation — the owner's note that the
   starfield streaking is part of the effect and already exists (integrate, do
   not duplicate). The existing `updateWarpStreaks` layer is the streak
