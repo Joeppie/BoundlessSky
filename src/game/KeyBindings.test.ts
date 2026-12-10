@@ -60,6 +60,7 @@ describe('the command table (REQ-0012.2)', () => {
     expect(ids).toEqual([
       'menu', 'forward', 'left', 'right', 'reverse', 'stop', 'primary',
       'land', 'hail', 'jump', 'target', 'map', 'zoomIn', 'zoomOut', 'abort',
+      'approach',
     ]);
     for (const def of COMMANDS) {
       expect(def.name.length).toBeGreaterThan(0);
@@ -115,6 +116,9 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(DEFAULT_BINDINGS.zoomIn).toEqual([{ key: 'x' }, { key: '+' }, { key: '=' }]);
     expect(DEFAULT_BINDINGS.zoomOut).toEqual([{ key: 'z' }, { key: '-' }]);
     expect(DEFAULT_BINDINGS.abort).toEqual([{ key: 'Escape' }]);
+    // SPEC-0025: the port's own approach command — Space, which the
+    // reference binds to nothing (keys.txt carries no SDLK_SPACE entry).
+    expect(DEFAULT_BINDINGS.approach).toEqual([{ key: ' ' }]);
   });
 
   it('the defaults match the old hardcoded checks key for key', () => {
@@ -123,6 +127,7 @@ describe('the defaults pin the port\'s hardcoded bindings (REQ-0012.10)', () => 
     expect(bindingMatches('map', ev('m'))).toBe(true);
     expect(bindingMatches('primary', ev('Tab'))).toBe(true);
     expect(bindingMatches('abort', ev('Escape'))).toBe(true);
+    expect(bindingMatches('approach', ev(' '))).toBe(true);
     expect(bindingMatches('stop', ev('S', true))).toBe(true);
     expect(bindingMatches('stop', ev('ArrowDown', true))).toBe(true);
     expect(bindingMatches('jump', ev('j'))).toBe(true);

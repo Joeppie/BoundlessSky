@@ -88,14 +88,16 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   await expect(page.locator('.options-title')).toHaveText('CONTROLS');
 
   // Every modeled command shows its name and current key — the defaults
-  // are the port's hardcoded bindings (REQ-0012.2).
-  await expect(page.locator('.options-row')).toHaveCount(15);
+  // are the port's hardcoded bindings (REQ-0012.2). Sixteen: the port's
+  // own approach command (SPEC-0025) joined the table.
+  await expect(page.locator('.options-row')).toHaveCount(16);
   expect(await rowKeys(page, 'jump')).toContain('J');
   expect(await rowKeys(page, 'land')).toContain('L');
   expect(await rowKeys(page, 'abort')).toContain('Esc');
   expect(await rowKeys(page, 'forward')).toContain('W');
   expect(await rowKeys(page, 'forward')).toContain('↑');
   expect(await rowKeys(page, 'primary')).toContain('Tab');
+  expect(await rowKeys(page, 'approach')).toContain('Space');
   await expect(page.locator('.options-row[data-command="menu"] .options-row-unbound')).toBeVisible();
 
   // Click a row → the capture state; Escape cancels it, the binding is

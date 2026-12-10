@@ -764,6 +764,13 @@ export class Game {
     return this.flightView?.debugShipState(name) ?? null;
   }
 
+  // The target lock's live state (e2e target-lock.spec.ts, issue #61): the
+  // Approach autopilot's engagement and the lock's name/range state
+  // (FlightScreen's debug surface — no game-facing feature).
+  debugTargetLock(): ReturnType<import('../ui/FlightScreen').FlightScreen['debugTargetLock']> | null {
+    return this.flightView?.debugTargetLock() ?? null;
+  }
+
   // The parley debug hooks (e2e boarding-parley.spec.ts, issue #31): the
   // parley's live state and the player's credits (FlightScreen's debug
   // surface — no game-facing feature).

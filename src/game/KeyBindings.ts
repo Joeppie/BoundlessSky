@@ -47,7 +47,8 @@ export type CommandId =
   | 'map'
   | 'zoomIn'
   | 'zoomOut'
-  | 'abort';
+  | 'abort'
+  | 'approach';
 
 export interface CommandDef {
   id: CommandId;
@@ -58,7 +59,7 @@ export interface CommandDef {
 
 // The display order. The reference enumerates STOP near the end
 // (Command.cpp:87); the port groups it with the movement keys, and the
-// port's own commands (zoom, abort) close the list.
+// port's own commands (zoom, abort, approach) close the list.
 export const COMMANDS: CommandDef[] = [
   { id: 'menu', name: 'Show main menu' },
   { id: 'forward', name: 'Forward thrust' },
@@ -75,6 +76,9 @@ export const COMMANDS: CommandDef[] = [
   { id: 'zoomIn', name: 'Zoom in' },
   { id: 'zoomOut', name: 'Zoom out' },
   { id: 'abort', name: 'Abort flight' },
+  // The port's own (SPEC-0025): the reference has no approach command —
+  // keys.txt binds nothing to Space, so the default costs no parity.
+  { id: 'approach', name: 'Approach target' },
 ];
 
 // --- the binding model ------------------------------------------------------
@@ -108,6 +112,9 @@ export const DEFAULT_BINDINGS: Record<CommandId, KeyBinding[]> = {
   zoomIn: [{ key: 'x' }, { key: '+' }, { key: '=' }],
   zoomOut: [{ key: 'z' }, { key: '-' }],
   abort: [{ key: 'Escape' }],
+  // Space — inert in the reference (keys.txt carries no SDLK_SPACE entry),
+  // so the binding costs no parity (SPEC-0025).
+  approach: [{ key: ' ' }],
 };
 
 // The storage key — the web analogue of the config keys.txt. The prefix
