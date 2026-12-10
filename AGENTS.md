@@ -106,9 +106,10 @@ src/e2e-hygiene.test.ts):
   the claim to the lowest tier that can state it in the same session — the
   replacement lands with the retirement, coverage never shrinks silently;
   lengthening a wait is never the fix.
-- Device laws (REQ-0028.4): device-conditional assertions ride
-  e2e/mobile.spec.ts, the device-law spec; a default device matrix across
-  specs is never added.
+- Device laws (REQ-0028.4): device-conditional assertions ride the spec that
+  owns the device-specific law — the phone control scheme in
+  e2e/mobile.spec.ts — their device-usage counts ratchet down in the
+  inventory, and a default device matrix across specs is never added.
 - Evidence waits (REQ-0028.5): poll the DOM or a state condition; a fixed
   timeout is a premise gate only (app boot, scenario open), and the per-file
   fixed-wait count ratchets down against the inventory baseline.

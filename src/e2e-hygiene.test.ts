@@ -11,7 +11,7 @@
 // What it enforces (the spec's own scenario list):
 //   REQ-0028.1  every e2e test carries a `// e2e-tier because:` comment.
 //   REQ-0028.4  no default device matrix across specs; the device-usage
-//               count in the non-device-law specs ratchets down.
+//               count outside e2e/mobile.spec.ts ratchets down.
 //   REQ-0028.5  the fixed-wait count per spec file ratchets down against the
 //               baseline docs/E2E-INVENTORY.md records.
 //   REQ-0028.6  the inventory lists every spec file and every test; no stale
@@ -188,7 +188,7 @@ describe.skipIf(!hasTree)('e2e hygiene (SPEC-0028)', () => {
       if (!row) continue;
       const actual = countDeviceUses(readFileSync(join(E2E_DIR, f), 'utf8'));
       if (actual > row.device) {
-        errors.push(`${f}: ${actual} device uses, baseline ${row.device} — device assertions belong in e2e/mobile.spec.ts (REQ-0028.4)`);
+        errors.push(`${f}: ${actual} device uses, baseline ${row.device} — device usage outside e2e/mobile.spec.ts only goes down; a new device assertion belongs to the spec that owns the device-specific law (REQ-0028.4)`);
       } else if (actual < row.device) {
         errors.push(`${f}: ${actual} device uses, baseline ${row.device} — lower the inventory number (the ratchet only goes down)`);
       }

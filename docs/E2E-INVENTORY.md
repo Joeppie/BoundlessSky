@@ -229,16 +229,14 @@ A hostile swarm shoots; damage or fire shows within ten seconds.
 | --- | --- | --- |
 | a hostile swarm shoots: damage or fire shows up within ten seconds | the live combat loop — a spawned swarm fires and the damage shows on the rendered flight view. | keep e2e |
 
-## Deviations note — REQ-0028.4 placement
+## Note — REQ-0028.4 placement (amended 2026-12-10, owner direction)
 
-REQ-0028.4 keeps device-conditional assertions in mobile.spec.ts. Three
-specs predate the requirement and carry device or viewport laws of their
-own, which the merged tier map itself assigns to them: corner-hud (touch
-placement below the fullscreen button), flight-info (narrow-viewport
-group-boundary wraps), target-lock (the touch scheme). Moving those laws
-into mobile.spec.ts would split each spec's subject away from its device
-leg; the inventory instead records their device-usage baselines above and
-src/e2e-hygiene.test.ts enforces the ratchet half of the requirement —
-device usage outside mobile.spec.ts only goes down, and the Playwright
-config never grows a default device matrix. Strict mobile-only placement
-is flagged to the owner as a spec-amendment question.
+Three specs carry device or viewport laws of their own, which the tier map
+assigns to them: corner-hud (touch placement below the fullscreen button),
+flight-info (narrow-viewport group-boundary wraps), target-lock (the touch
+scheme). REQ-0028.4 was amended by the owner's direction to match: a
+device-conditional assertion rides the spec that owns the device-specific
+law, and its device-usage count ratchets down in the baselines above.
+src/e2e-hygiene.test.ts enforces that — device usage outside
+mobile.spec.ts only goes down, and the Playwright config never grows a
+default device matrix.

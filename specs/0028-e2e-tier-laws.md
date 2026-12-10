@@ -111,7 +111,7 @@ scenarios and commits cite these IDs. IDs are never reused.
 - REQ-0028.1 WHEN a law can be stated by a tier below e2e (pure logic, DOM/state wiring), THE TEST SUITE SHALL place its test at the lowest tier that can state the law, and every e2e test SHALL carry a one-line `// e2e-tier because:` comment naming the property that binds it to a browser (real pointer or key input, canvas pixels, content serving, IndexedDB or network, a multi-screen ritual).
 - REQ-0028.2 WHEN an e2e test fails intermittently in a landing run, THE TEST SUITE SHALL migrate the claim to the lowest tier that can state it in the same session; a longer wait, an extra poll loop, or a re-run band is never the fix.
 - REQ-0028.3 WHEN an e2e leg is retired, THE TEST SUITE SHALL land its lower-tier replacement in the same commit, and the replacement SHALL reproduce the leg's current green values before any behavior moves; coverage never shrinks silently.
-- REQ-0028.4 WHEN device-conditional assertions are added (touch, phone viewport), THE TEST SUITE SHALL keep them in the device-law spec (e2e/mobile.spec.ts) as tagged tests; a default device matrix across all specs is never added.
+- REQ-0028.4 WHEN device-conditional assertions are added (touch, phone viewport), THE TEST SUITE SHALL keep them in the spec that owns the device-specific law — the phone control scheme in e2e/mobile.spec.ts, a device-specific layout law in the spec whose subject it is — as tagged tests whose device-usage count ratchets down in the inventory; a default device matrix across all specs is never added. (Amended 2026-12-10, owner direction in session; see the Progress log.)
 - REQ-0028.5 WHEN an e2e test waits for application state, THE TEST SUITE SHALL wait on evidence (poll the DOM or a state condition); a fixed timeout appears only as a premise gate (app boot, scenario open). This generalizes specs/0017's polling law to the whole suite.
 - REQ-0028.6 THE REPO SHALL carry an e2e inventory (docs/E2E-INVENTORY.md) listing every spec file, the law each test states, its tier verdict (keep e2e, port to unit, port to jsdom), and its tier membership (fast or full).
 - REQ-0028.7 THE REPO SHALL define a fast e2e tier for per-change iteration as a tagged subset run by an npm script; the merge gate (conformance R3, `npx playwright test`) SHALL keep its full-suite semantics until REQ-0028.10 lands.
@@ -219,3 +219,17 @@ fast-tier wall clock (REQ-0028.8).
   (REQ-0028.8). The REQ-0028.4 placement divergence (corner-hud,
   flight-info, target-lock carry device laws) is recorded in the
   inventory's deviations note and flagged to the owner.
+- 2026-12-10, REQ-0028.4 amendment + Phase 0 measurement (owner direction,
+  in session): the placement half now reads "the spec that owns the
+  device-specific law" — corner-hud's touch placement, flight-info's
+  narrow-viewport wraps and target-lock's touch scheme stay in their subject
+  specs, with the device-usage counts ratcheted in the inventory; the
+  ratchet half and the no-matrix half are unchanged. The inventory's note,
+  the AGENTS.md bullet and the hygiene test's message were aligned in the
+  same change. Measured: fast tier 30 tests / 2 m 32 s wall, 29 passed +
+  1 failed under contention (mobile hold-to-fire — passes alone in 12 s,
+  the same contention shape as the baseline entry; REQ-0028.2 not triggered,
+  the claim is not intermittent in a quiet tree). Full suite first attempt:
+  2 m 50 s, 46 passed + 2 failed with the failure lines outside the captured
+  window; a clean full-suite re-run was in flight at commit time — its
+  numbers land in the next commit on this branch (REQ-0028.8).
