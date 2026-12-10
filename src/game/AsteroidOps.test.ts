@@ -11,6 +11,7 @@ import {
   BOARD_MAX_CLOSING,
   BOARD_MIN_CLOSING,
   DEBRIS_COUNT,
+  MINE_HULL_RATE,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_MIN_SECONDS,
   REPAIR_PART_HULL_FRACTION,
@@ -31,6 +32,7 @@ import {
   jobSeconds,
   jobTotalSteps,
   mineralFamily,
+  pickMineableMineral,
   pickScavengeMineral,
   rollScavenge,
   similarInSystemMinerals,
@@ -110,6 +112,34 @@ describe('the job timing (REQ-0030.7, .8)', () => {
     // A zero or fractional crew reads at minimum one (the captain).
     expect(jobSeconds('repair', 0)).toBe(60);
     expect(jobSeconds('repair', 2.5)).toBeCloseTo(jobSeconds('repair', 2), 6);
+  });
+
+  it('a minable\'s mine time reads its hardness — the hull over the rate', () => {
+    // The owner's 2026-12-10 amendment: mining a minable "should be scaled
+    // depending on how hard the asteroid itself is ... silicon is quick, but
+    // uranium takes proportionally just as long as the amount of damage taken
+    // to break." The base is hull / MINE_HULL_RATE; the served hulls are
+    // multiples of 180, so /60 lands every mineral on a clean integer.
+    expect(MINE_HULL_RATE).toBe(60);
+    // Silicon (hull 360) is quick: 6 s at one crew member.
+    expect(jobSeconds('scavenge', 1, 360)).toBe(6);
+    // Uranium (hull 2880) takes proportionally longer: 48 s = 8× silicon.
+    expect(jobSeconds('scavenge', 1, 2880)).toBe(48);
+    expect(jobSeconds('scavenge', 1, 2880) / jobSeconds('scavenge', 1, 360))
+      .toBeCloseTo(2880 / 360, 6);
+    // Yottrite (hull 18000) — the hardest — at 300 s.
+    expect(jobSeconds('scavenge', 1, 18000)).toBe(300);
+    // Crew still drops it asymptotically toward the 2 s floor.
+    expect(jobSeconds('scavenge', 2, 2880)).toBe(2 + 46 / 2);
+    expect(jobSeconds('scavenge', 300, 18000)).toBeGreaterThanOrEqual(SCAVENGE_MIN_SECONDS);
+    // A regular asteroid (no hull) keeps the fixed 30 s base; the repair
+    // job ignores a hull (its base is fixed).
+    expect(jobSeconds('scavenge', 1)).toBe(30);
+    expect(jobSeconds('repair', 1, 2880)).toBe(60);
+    // An unset hull (harvesting.txt states 0 when a minable carries no hull
+    // line) reads the fixed base, not hull/rate = 0 — the guard routes it.
+    expect(jobSeconds('scavenge', 1, 0)).toBe(30);
+    expect(jobSeconds('scavenge', 1, -100)).toBe(30);
   });
 
   it('a job completes at exactly its step count and not before', () => {
@@ -531,6 +561,19 @@ describe('the scavenge pick (REQ-0030.8)', () => {
   it('a system without minable minerals is barren — the pick is null', () => {
     expect(pickScavengeMineral('metal', [], seqRand([0.5]))).toBeNull();
     expect(pickScavengeMineral(null, [], seqRand([0.5]))).toBeNull();
+  });
+
+  it('a minable yields its own composition, not the family pool', () => {
+    // The owner's 2026-12-10 amendment: mining a minable yields the rock's
+    // own composition (its payloads) — the sustainable way to work it.
+    expect(pickMineableMineral(minableDef(['Uranium']), seqRand([0.5]))).toBe('Uranium');
+    // A multi-payload minable draws among its payloads.
+    const mixed = minableDef(['Iron', 'Gold']);
+    expect(pickMineableMineral(mixed, seqRand([0]))).toBe('Iron');
+    expect(pickMineableMineral(mixed, seqRand([0.99]))).toBe('Gold');
+    // A missing def or an empty composition is barren — null.
+    expect(pickMineableMineral(undefined, seqRand([0.5]))).toBeNull();
+    expect(pickMineableMineral(minableDef([]), seqRand([0.5]))).toBeNull();
   });
 
   it('a success harvests the single stated unit', () => {

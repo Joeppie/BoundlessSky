@@ -76,6 +76,17 @@ export const SCAVENGE_MIN_SECONDS = 2;
 export const SCAVENGE_CHANCE = 0.25;
 export const SCAVENGE_AMOUNT = 1;
 
+// The mine rate (REQ-0030.8, the owner's 2026-12-10 amendment): a minable's
+// mine-job base in seconds is its hull — the damage taken to break it that
+// harvesting.txt states — over this rate, so the time reads the rock's
+// hardness. The hulls are all multiples of 180, so /60 lands every mineral
+// on a clean integer: silicon (360) quick at 6 s, uranium (2880) at 48 s,
+// yottrite (18000) at 300 s — "scaled depending on how hard the asteroid
+// itself is ... uranium takes proportionally just as long as the amount of
+// damage taken to break these asteroids would in EndlessSky". A regular
+// asteroid (no minable hull) keeps the fixed SCAVENGE_SECONDS base.
+export const MINE_HULL_RATE = 60;
+
 // The tether's per-step coupling (REQ-0030.12): the boarded ship advances
 // by its rock's displacement. A wrap jump reads as the jump it is (the
 // reference's field repeats every WRAP — AsteroidField.h — and the ship
@@ -162,15 +173,27 @@ export interface AsteroidJob {
 // below the floor however large the crew ("if you have 300 crew, you dont
 // magically make a repair kit in 0.1 seconds"). The base above the floor is
 // divided by the crew count: n=1 reads the base, n→∞ reads the floor.
-export function jobSeconds(kind: AsteroidJobKind, crewCount: number): number {
+//
+// The base reads the rock for a mine job: a minable's hull (the damage to
+// break it, harvesting.txt) over the mine rate gives its hardness-scaled
+// base, a regular asteroid (no hull) the fixed SCAVENGE_SECONDS base. The
+// repair job's base is fixed.
+export function jobSeconds(kind: AsteroidJobKind, crewCount: number, hull?: number): number {
   const n = Math.max(1, Math.floor(crewCount));
-  const base = kind === 'repair' ? REPAIR_COMPONENT_SECONDS : SCAVENGE_SECONDS;
   const floor = kind === 'repair' ? REPAIR_MIN_SECONDS : SCAVENGE_MIN_SECONDS;
+  let base: number;
+  if (kind === 'repair') {
+    base = REPAIR_COMPONENT_SECONDS;
+  } else if (hull !== undefined && hull > 0) {
+    base = hull / MINE_HULL_RATE;
+  } else {
+    base = SCAVENGE_SECONDS;
+  }
   return floor + (base - floor) / n;
 }
 
-export function jobTotalSteps(kind: AsteroidJobKind, crewCount: number): number {
-  return jobSeconds(kind, crewCount) * STEPS_PER_SECOND;
+export function jobTotalSteps(kind: AsteroidJobKind, crewCount: number, hull?: number): number {
+  return jobSeconds(kind, crewCount, hull) * STEPS_PER_SECOND;
 }
 
 // The crew assignment (REQ-0030.7, REQ-0030.10): the ship's crew is its
@@ -201,19 +224,21 @@ export function assignCrew(requiredCrew: number): CrewAssignment {
 }
 
 // Start one job: the timing and the crew assignment together — the view
-// gates the start on the board radius (canBoardAsteroid) and the rock's
-// type (the mine action is the regular asteroid's).
+// gates the start on the board radius (canBoardAsteroid). A mine job on a
+// minable carries the rock's hull so its time reads the rock's hardness; a
+// regular asteroid and the repair job carry none (the fixed base).
 export function startAsteroidJob(
   kind: AsteroidJobKind,
   asteroidIndex: number,
   requiredCrew: number,
+  hull?: number,
 ): { job: AsteroidJob; assignment: CrewAssignment } {
   const assignment = assignCrew(requiredCrew);
   const job: AsteroidJob = {
     kind,
     asteroidIndex,
     elapsedSteps: 0,
-    totalSteps: jobTotalSteps(kind, assignment.crewCount),
+    totalSteps: jobTotalSteps(kind, assignment.crewCount, hull),
     assignedCrew: assignment.assigned,
   };
   return { job, assignment };
@@ -388,6 +413,20 @@ export function pickScavengeMineral(
   const similar = similarInSystemMinerals(family, systemMinerals);
   const pool = similar.length > 0 ? similar : [...systemMinerals];
   if (pool.length === 0) return null;
+  return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))];
+}
+
+// The mine pick on a minable (REQ-0030.8, the owner's 2026-12-10
+// amendment): the rock's own composition minerals — its payload outfits,
+// the ones harvesting.txt states and the panel's composition line reads.
+// Null when the rock's def is missing or carries no payloads (a barren
+// rock, the nothing-workable outcome the view reads).
+export function pickMineableMineral(
+  def: MinableInfo | undefined,
+  rand: () => number,
+): string | null {
+  if (!def || def.payloads.length === 0) return null;
+  const pool = def.payloads.map(p => p.outfit);
   return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))];
 }
 

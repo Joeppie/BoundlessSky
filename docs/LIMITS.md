@@ -185,10 +185,15 @@ orbital positions, animated asteroids.
   which matches the rock's velocity and keeps a low closing speed toward
   it (SPEC-0030 REQ-0030.4) — and the panel opens on arrival: the rock's composition
   (a minable's payload minerals; a regular asteroid's metal/rock family
-  and the in-system minerals it resembles), a 60-second repair-component
-  job on any boarded rock, a 10-second scavenge mine on regular asteroids
-  (25% chance, one unit of a family-similar in-system mineral through the
-  harvested-outfit path), Cancel and Close. The crew reading is minimal —
+  and the in-system minerals it resembles), a repair-component job and a
+  mine on any boarded rock — both crew-scaled (one crew member takes the
+  full base, more crew drop it asymptotically toward a 2 s floor): craft
+  60 s; a regular asteroid's mine 30 s, a minable's mine scaled to its hull
+  (the damage to break it) over a rate, so soft rocks are quick and hard
+  ones slow. A mine rolls a 25% chance for one unit through the
+  harvested-outfit path — a minable yields its own composition, a regular
+  asteroid a family-similar in-system mineral — and never depletes the
+  rock (shooting it does), Cancel and Close. The crew reading is minimal —
   the hull's required crew, minimum one (the captain); a captain-only job
   incapacitates the ship (the disabled drift path, no controls) until the
   job ends, a spare-crew job leaves it flyable. Jobs are anchored to the

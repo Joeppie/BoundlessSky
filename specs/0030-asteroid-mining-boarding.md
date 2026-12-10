@@ -151,18 +151,29 @@ note; it is never deleted.
   SYSTEM SHALL stop the job without a component and return the crew
   member.
 
-- REQ-0030.8 WHEN Mine is activated on a regular asteroid THE SYSTEM SHALL
-  start a job whose duration reads the ship's crew count on the same
-  asymptotic shape — one crew member takes 30 seconds ("it starts with 30",
-  the owner, 2026-12-10), each further crew member drops it toward a
-  2-second floor; WHEN it completes THE SYSTEM SHALL roll the
-  scavenge chance (25%): on success it SHALL add one unit of an in-system
-  mineral to the fleet hold through the harvested-outfit path — preferring
-  the in-system minerals the rock's family resembles, else any in-system
-  mineral at random — write the harvested record and post what came up
-  (the hold's free-space clamp applying as it does on a flotsam pickup,
-  the message saying so when no unit fits); on failure it SHALL post that
-  the rock yielded nothing workable.
+- REQ-0030.8 WHEN Mine is activated on an asteroid — a regular one or a
+  minable — THE SYSTEM SHALL start a job whose duration reads the ship's
+  crew count on the asymptotic shape (floor + (base − floor)/crew): one crew
+  member takes the base, each further crew member drops it toward the
+  2-second floor. The base reads the rock's hardness: a regular asteroid
+  takes 30 seconds ("it starts with 30", the owner, 2026-12-10); a minable's
+  base scales with the hull — the damage taken to break it that
+  harvesting.txt gives — over the mine rate, so the soft rocks are quick and
+  the hard ones slow in proportion (the owner, 2026-12-10: mining "should
+  also work for mineable asteroids as a more sustainable way of mining them,
+  but it should be scaled depending on how hard the asteroid itself is ...
+  silicon is quick, but e.g. uranium takes proportionally just as long as
+  the amount of damage taken to break these asteroids would in EndlessSky").
+  Mining a minable is the sustainable way to work it: it never depletes the
+  rock (shooting it does). WHEN the job completes THE SYSTEM SHALL roll the
+  scavenge chance (25%): on success it SHALL add one unit to the fleet hold
+  through the harvested-outfit path — a minable yields one of its own
+  composition's minerals, a regular asteroid prefers the in-system minerals
+  its family resembles, else any in-system mineral at random — write the
+  harvested record and post what came up (the hold's free-space clamp
+  applying as it does on a flotsam pickup, the message saying so when no
+  unit fits); on failure it SHALL post that the rock yielded nothing
+  workable.
 
 - REQ-0030.9 WHEN the ship carries at least one repair component and its
   hull is below maximum THE SYSTEM SHALL offer a repair action on the
@@ -315,6 +326,17 @@ executes it. Human review time goes to this section, not the code.
   free-space clamp (PlayerInfo's addHarvestedOutfit path) and the
   harvested record is written on success.
 
+- Scenario: mining a minable — the sustainable way, timed by hardness
+  (REQ-0030.8; test src/game/AsteroidOps.test.ts)
+  GIVEN a minable whose hull harvesting.txt states (silicon 360, uranium
+  2880)
+  WHEN its mine job's duration is read
+  THEN the base is the hull over the mine rate (silicon quick at 6 s,
+  uranium proportionally longer at 48 s), crew dropping it toward the floor
+  as ever; WHEN it completes on a successful roll THE SYSTEM SHALL yield one
+  of the rock's own composition minerals (not the family pool); and mining
+  never depletes the rock — blasting it is what depletes it.
+
 - Scenario: a component repairs the hull (REQ-0030.9; test
   src/game/AsteroidOps.test.ts, src/game/SaveLoad.test.ts)
   GIVEN a hull at half its maximum and one component
@@ -415,6 +437,14 @@ executes it. Human review time goes to this section, not the code.
       the repair component restores +10% of max hull per kit, the
       "minimum required to fly" anchor an open reading (REQ-0030.9); the
       docking-seat and crew-scaling pins, the repair pin updated
+- [x] FlightScreen + AsteroidOps — mining minables (the owner's
+      2026-12-10 ask): the Mine action reaches a minable as well as a
+      regular asteroid; a minable's mine time reads its hardness — the hull
+      harvesting.txt states over the mine rate (MINE_HULL_RATE 60, so every
+      served hull lands on a clean integer: silicon 6 s, uranium 48 s) —
+      and it yields the rock's own composition (pickMineableMineral), never
+      depleting it (the sustainable way to work a minable); the hull-scaled
+      timing and composition pins
 
 ## Tests
 

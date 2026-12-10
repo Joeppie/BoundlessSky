@@ -179,6 +179,7 @@ import {
   depletedRockDeparts,
   inSystemMinerals,
   jobShouldCancel,
+  pickMineableMineral,
   pickScavengeMineral,
   rollScavenge,
   SCAVENGE_AMOUNT,
@@ -3728,13 +3729,14 @@ export class FlightScreen {
     const craft = mkButton('Make repair component', () => this.startPanelJob('repair'));
     this.asteroidPanelCraft = craft;
     actions.appendChild(craft);
-    // The mine action is the regular asteroid's (REQ-0030.8) — a minable
-    // is mined by shooting it (the reference's chain), not by hand.
-    if (!instance.minable) {
-      const mine = mkButton('Mine', () => this.startPanelJob('scavenge'));
-      this.asteroidPanelMine = mine;
-      actions.appendChild(mine);
-    }
+    // The mine action works on every rock (REQ-0030.8, the owner's
+    // 2026-12-10 amendment): a regular asteroid scavenges its family's
+    // minerals; a minable yields its own composition — the sustainable way
+    // to work a minable (it never depletes the rock, shooting it does),
+    // the job's time scaled to the rock's hardness.
+    const mine = mkButton('Mine', () => this.startPanelJob('scavenge'));
+    this.asteroidPanelMine = mine;
+    actions.appendChild(mine);
     const cancel = mkButton('Cancel', () => this.cancelPanelJob());
     cancel.style.display = 'none';
     this.asteroidPanelCancel = cancel;
@@ -3801,8 +3803,14 @@ export class FlightScreen {
     const panel = this.asteroidPanel;
     if (!panel || panel.job) return;
     if (this.landing || this.hyperspace || this.gameOver) return;
+    // A minable's hull scales the mine job's time to the rock's hardness
+    // (REQ-0030.8, the owner's 2026-12-10 amendment); a regular asteroid
+    // and the repair job carry no hull (the fixed base).
+    const hull = panel.instance.minable
+      ? this.minableDefs.get(panel.instance.name)?.hull
+      : undefined;
     const { job, assignment } = startAsteroidJob(
-      kind, panel.index, this.shipInfo?.requiredCrew ?? 1,
+      kind, panel.index, this.shipInfo?.requiredCrew ?? 1, hull,
     );
     panel.job = job;
     panel.assignment = assignment;
@@ -3826,14 +3834,28 @@ export class FlightScreen {
       this.setStatusMessage(`Repair component fabricated — ${this.player.repairParts} carried.`);
       this.audio.play('soft');
     } else {
-      const family = asteroidFamily(panel.instance.name);
-      const systemMinerals = this.systemMineralNames();
+      // The mine job (REQ-0030.8): a minable yields its own composition
+      // (the rock's hardness already scaled the job's time); a regular
+      // asteroid scavenges its family's in-system minerals. Both roll the
+      // scavenge chance. Mining never depletes the rock — the sustainable
+      // way to work a minable; shooting it is what depletes it.
+      const def = panel.instance.minable
+        ? this.minableDefs.get(panel.instance.name)
+        : undefined;
       if (!rollScavenge(Math.random)) {
         this.setStatusMessage('The rock yielded nothing workable.');
       } else {
-        const mineral = pickScavengeMineral(family, systemMinerals, Math.random);
+        const mineral = def !== undefined
+          ? pickMineableMineral(def, Math.random)
+          : pickScavengeMineral(
+              asteroidFamily(panel.instance.name),
+              this.systemMineralNames(),
+              Math.random,
+            );
         if (mineral === null) {
-          this.setStatusMessage('This system carries no minable minerals — the rock yielded nothing.');
+          this.setStatusMessage(def !== undefined
+            ? 'This rock carries no minable minerals — the job yielded nothing.'
+            : 'This system carries no minable minerals — the rock yielded nothing.');
         } else {
           const added = this.player.addHarvestedOutfit(mineral, SCAVENGE_AMOUNT);
           if (added > 0) {
