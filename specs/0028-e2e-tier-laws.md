@@ -1,6 +1,7 @@
 # SPEC-0028 — E2E test-tier laws, inventory, and a migration ladder
 
-Status: proposed
+Status: accepted — the owner's approval (2026-12-10, in session) flips
+it per the template; the flip rides this PR.
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin)
 
 Parity rows: none. This spec adds no game behavior. It shapes the
@@ -31,7 +32,7 @@ specs/0017's polling law), commit b4d235d (mobile e2e load race), and the
 | piece | measurement |
 | --- | --- |
 | unit suite (`npx vitest run`) | 1503 tests, 2.5 s run, 2.9 s wall |
-| e2e suite (`npx playwright test`) | 16 specs, 46 tests; wall clock in the Progress log below |
+| e2e suite (`npx playwright test`) | 16 specs, 46 tests at measurement (17 specs / 49 tests after the warp-interlude and self-repair merges landed on main; the Progress log records both) |
 | typecheck (`npm run typecheck`) | 2.8 s |
 | `npm run conformance` (fast: R1 + static rules) | 2.5 s |
 | `npm run conformance:full` (adds R2 + R3) | unit + e2e on top of the above; the e2e tier is the minutes-scale piece |
@@ -71,7 +72,7 @@ sites) and a typed debug accessor (`window.__boundlessSky`, 13 members
 across 9 specs: spawn a target or a swarm, land at, read quest and order
 state); archean's diagnosis-3 shape (an untyped string-keyed hook channel,
 251 call sites driving engine internals) is not present here. The
-overkill is running all 46 journey tests on every merge regardless of the
+overkill is running every journey test on every merge regardless of the
 diff, and the DOM-wiring claims that sit between the tiers (the mutation
 gate's FlightScreen entries). The laws below keep the tier from
 re-inflating while those two are fixed.
@@ -86,7 +87,7 @@ state part of the claim.
 | --- | --- | --- | --- | --- |
 | new-pilot-flow | 2 | the pilot-start ritual end to end | fast | start-flow critical path |
 | buttons | 2 | name-prompt buttons follow the fields | fast | jsdom candidate (DOM wiring) |
-| flight | 9 | thrust/coast/stop, target and land, star-map course, jump keys, ships-menu Escape, sprite placeholders | fast | flight critical path; real pointer + canvas; per-leg audit later |
+| flight | 11 | thrust/coast/stop, target and land, star-map course, jump keys, ships-menu Escape, sprite placeholders, warp interlude (countdown, Linger, mid-jump ships menu), save refused during warp | fast | flight critical path; real pointer + canvas; per-leg audit later |
 | stray-space | 2 | stray Space does not re-press; Space advances conversation | fast | input plumbing (REQ-0028.1 keeps it) |
 | key-bindings | 2 | options screen capture/cancel; rebind persists across reload | fast | split candidate: options DOM to jsdom, persistence leg stays |
 | planet-screens | 1 | player info + outfitter from the planet menu | fast | gating critical path; named guard in critical-path.md |
@@ -100,6 +101,7 @@ state part of the claim.
 | boarding-parley | 3 | tribute pay/refuse/leave rituals | full | parley integration |
 | traffic-combat | 1 | a hostile swarm shoots; damage shows within ten seconds | full | combat integration |
 | target-lock | 6 | Approach autopilot, fire assist, lock ring, hint states | full | combat/flight journeys |
+| self-repair | 1 | disabled → the captain slowly repairs the hull → recovered | full | landed on main 2026-12-10 (PR #57); the repair logic is unit-pinned (CaptainRepair.test.ts), the e2e leg rides the flight-view ritual |
 
 ## Requirements
 
@@ -191,3 +193,9 @@ fast-tier wall clock (REQ-0028.8).
   contention lesson, reproduced). No migrations yet; the ratchet baseline
   is the current fixed-wait count per spec file (recorded in the
   inventory when Phase 0 lands).
+- 2026-12-10, acceptance flip: the owner approved in session. The spec
+  rebased onto main twice around the flip: the warp-interlude merge
+  (PR #63, flight.spec.ts +2: the interlude break and the save refusal
+  during warp) and the self-repair merge (PR #57, self-repair.spec.ts
+  +1). The suite is 17 specs / 49 tests. The 2 m 33 s wall clock is the
+  46-test measurement; Phase 0 re-measures per REQ-0028.8.
