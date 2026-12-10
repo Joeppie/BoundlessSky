@@ -969,8 +969,12 @@ export function warpStretch(pct: number): WarpStretch {
 // offset along the direction of travel — the group's local y after the
 // heading rotate, so the group's rotate carries the offset to any heading —
 // read by the #warp-chromatic filter the CSS applies during the warp phase.
-// A named constant so the unit test pins it.
-export const WARP_CHROMA_OFFSET = 3;
+// Tuned by eye against a frozen-pose render of the filter (the owner's
+// artistic-freedom green light): at 3 the split reads as a red/cyan
+// anaglyph that loses the hull, at 0 there is no shift; 2 fringes the hull's
+// edges and detail while the ship stays a ship. A named constant so the unit
+// test pins it.
+export const WARP_CHROMA_OFFSET = 2;
 
 // A traffic ship's warp percentage (SPEC-0031): its hyperspace count over
 // the entry steps — counting UP through the jump-out ramp (hyperspaceCount

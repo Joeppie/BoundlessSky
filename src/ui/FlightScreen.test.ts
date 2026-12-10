@@ -702,9 +702,10 @@ describe('warp on every ship (issue #73 / SPEC-0031)', () => {
 
   it('pins the chromatic shift\'s channel-split offset', () => {
     // REQ-0031.2: the offset the #warp-chromatic filter reads (the ship
-    // group's local units). The owner's tuning question (how strong the
-    // fringing reads) stays open on the issue; a tuned value updates this.
-    expect(WARP_CHROMA_OFFSET).toBe(3);
+    // group's local units). Tuned by eye against a frozen-pose render (the
+    // owner's artistic-freedom green light): 3 read as an anaglyph, 2 fringes
+    // the hull while the ship stays a ship. A retune updates this pin.
+    expect(WARP_CHROMA_OFFSET).toBe(2);
   });
 });
 
