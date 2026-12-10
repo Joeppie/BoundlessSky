@@ -325,3 +325,187 @@ gap as an explicit owner decision) before merge. Findings 2-5 are notes
 the producer may fold into the same round; finding 3's verification and
 the gate obligations are the pre-merge checklist. The spec statuses stay
 `proposed` until the owner's review.
+
+---
+
+## Round 2 (2026-12-10) — the fix commits bb8f2f1 and 2abfe07, tip 2abfe07
+
+Reviewer: the same session as round 1 (independence as recorded above).
+Reviewed: the two commits since the round-1 artifact (56fcb93) —
+`bb8f2f1` (the board command's surfaces made reachable; the review's
+blocking finding closed) and `2abfe07` (the boarding approach; the owner's
+new direction) — plus the round-1 findings' dispositions. Read: both
+commit messages; the full diff since 56fcb93 (11 files, +305/−24);
+specs/0030's amended REQ-0030.4/.5, new REQ-0030.14, their scenarios and
+task rows; the FlightScreen diff (BOARD_HOLD, the 'board' autopilot mode,
+boardApproachInput, activateBoard's too-far branch, openAsteroidPanel's
+switch message, refreshOrdersHud's asteroid branch, commandInput's cancel
+rules); TouchControls + its test + style.css; the FlightScreen.test
+additions; e2e/key-bindings.spec.ts's new test and e2e/mobile.spec.ts's
+legs; docs/LIMITS.md, docs/E2E-INVENTORY.md, docs/feedback-log.md; the PR
+body (updated); the new AGENTS.md rules (rebase-before-merge, spec-number
+allocation, the e2e tier laws). The producer's session output was not
+read; its claims were verified or attributed below.
+
+Merge base: `04c5756` — the current origin/main tip (the branch is NOT on
+a stale base; the merge session still re-runs the gates on the latest
+main per the standing rule). Branch tip at review: `2abfe07`.
+
+### Finding dispositions
+
+1. **Blocking finding 1 — CLOSED, verified.** REQ-0030.14 now words the
+   requirement (the board command reachable on every control surface: the
+   key, the orders cluster's Board button — the row shown for an asteroid
+   lock with the ship orders disabled there — and the touch Board button,
+   the Approach button's pattern). The code delivers it:
+   refreshOrdersHud shows the row for `lock.kind === 'asteroid'` (the ship
+   orders disabled and titled "Ship orders — target a ship"; the Board
+   button carries the engageable gate, the "Board the locked rock" title,
+   and the click routes through activateBoard — FlightScreen.ts
+   :7731-7775); TouchControls gains the Board button above Approach with
+   onBoard -> activateBoard (the same decision the key and the orders
+   button share), pinned in TouchControls.test.ts; the touch help line
+   names it; the mobile e2e thumb leg runs it (the no-lock hint, then the
+   CanBoard refusal over the tap once the targeting row locks a ship).
+   Empirically verified this round: the mobile spec's thumb test passes
+   with both Board legs (8.2 s), and the orders-row change breaks no
+   existing assertion (no test pinned the row hidden for asteroid locks;
+   the cluster's no-lock-hidden and ship-lock-visible pins are unchanged —
+   grep-verified).
+2. **Finding 2 (the PR body) — CLOSED.** The body now covers every commit
+   on the branch, the SPEC-0009 scale bench included (verified: the body
+   names the stand-in boxes / 0009). The feedback-log's spec-numbering
+   entry was already on main (b696d1d/0db0e43's landing); this branch's
+   addition is the gesture-scheme e2e entry — the REQ-0028.2 shape
+   (the claim stays e2e, the sibling claim reworked to a poll in the same
+   session, the environmental hang recorded with its evidence).
+3. **Finding 3 (the tether task row) — ruling: accept as recorded.** The
+   task stays unchecked honestly; the implementation landed in 72dadab and
+   is code-reviewed and unit-pinned (tetherDelta, depletedRockDeparts);
+   the live verification is partial — the unmanned drift line observed
+   live, the manned tether unit-pinned only, the servo-boarding tool
+   limitation (drag-less coast) recorded in the dispatch, not in the repo.
+   The owner's verify-web-work pass closes it; the partial-verification
+   state should get a durable record at merge time (a PR comment per
+   issue #38, or the spec's scenario note when the pass lands). Not a
+   merge blocker: the pure mechanics are pinned, the view wiring is
+   reviewed, and the task row does not claim more than is verified.
+4. **Finding 4 (the silent mid-job cancel) — CLOSED, verified.**
+   openAsteroidPanel now posts the job's end message on a switch
+   ("Crafting/Mining ended with the rock you left."; the crew returns, no
+   component); REQ-0030.5 amended to word it; the scenario and the task
+   row carry it.
+5. **Finding 5 (B on a depleted boarded rock) — ruling: accept as
+   recorded.** Cosmetic, no resource path; the dispatch left it as
+   recorded and that is proportionate.
+6. **Finding 6 (issue #38 placement) — unchanged.** This round-2 section
+   follows the same instruction as round 1 (the artifact on the branch);
+   whether the review content also rides a PR comment per #38 stays the
+   dispatcher's/owner's call. Nothing was posted to GitHub.
+7. **Finding 7 (pre-merge obligations) — updated below.**
+
+### The boarding approach (2abfe07) — spec agreement
+
+agree. REQ-0030.4 as rewritten matches the code: the too-far branch
+engages the 'board' autopilot mode (the autopilot command slot;
+cancelShipOrder first, the one-command rule REQ-0018.10); boardApproachInput
+reuses approachLockInput — the weapon-lock trajectory match (REQ-0027.8) —
+with BOARD_HOLD (the board radius − 12 = 45.5) as its hold band; arrival
+inside the band opens the panel and ends the approach; the cancels ride as
+worded — any manual maneuver key (commandInput's generic autopilot
+cancel), a re-press of the board command (cancels with "Boarding approach
+cancelled."), the rock leaving the field or depleting ("The boarded rock
+is gone."), phase changes (engageJump/engageLand/setWarpTarget replace the
+autopilot; the engage commands close the panel); the unmanned ship refuses
+(activateBoard's too-far branch gates boardUnmanned first). The e2e leg
+(the rock clicked from the field, 'b' pressed, the panel opening on
+arrival — poll-based, the click retried while the field drifts) passed
+this round at 54.6 s — the full approach flight over the live view.
+
+Two semantic observations, neither a defect: (i) the hold state is
+subsumed by arrival — approachLockInput's hold branch reads the same
+threshold the arrival check fires at, so the panel opens on band entry
+rather than after a hold; the spec's "close, then hold, open on arrival"
+describes the reused mechanism, and band entry is inside the radius as the
+REQ words arrival — consistent with the owner's landing analogy.
+(ii) Pressing the board command on a rock inside the radius but outside
+the hold band while an approach runs opens the panel without clearing the
+approach; the ship glides in and arrival ends it (openAsteroidPanel
+early-returns on the same instance). Self-terminating and cosmetic —
+worth an eye during the owner's pass, no code change required. Likewise
+the panel-open-while-approaching-a-second-rock edge converges on arrival
+(the panel switches with the job-end message); and a stale
+boardApproachRock after a phase change is guarded by every read's
+autopilot === 'board' check (the field comment's "every cancel clear it"
+is aspirational for the manual cancel — harmless).
+
+### REQ-0030.14's scenario and the spec hygiene
+
+agree, one note: the spec's Tests section (round 1's) was not updated to
+enumerate the new tests — TouchControls.test.ts's onBoard pin,
+e2e/mobile.spec.ts's thumb leg, e2e/key-bindings.spec.ts's boarding-
+approach test. The scenarios and the task rows cite all three, so the
+record exists where a reviewer reads; the Tests list is stale by omission.
+Minor — fold into the next spec touch on the branch (or the merge
+session's rebase), no new requirement needed.
+
+### New AGENTS.md rules — compliance at the tip
+
+- Rebase before merge: the base is current now (merge-base = origin/main
+  tip `04c5756`); the merge session re-fetches, re-runs the gates on the
+  latest main and pushes with --force-with-lease — the standing rule, not
+  a finding.
+- Spec numbers: 0030 is allocated against main (ends at 0029) and the
+  open-branch set (this is the only open change/* branch, remote-verified);
+  src/specs-numbering.test.ts rides the green suite. REQ-0030.14 extends
+  the in-flight spec — no new number claimed.
+- E2E tier laws: the new test carries its `// e2e-tier because:` comment
+  and polls (no fixed waits — the ratchet held, the inventory's key-bindings
+  row 3→4 tests with the new title, fixed waits still 2); the mobile
+  one-shot became a condition poll (REQ-0028.5); the gesture claim stands
+  with its environmental hang recorded (REQ-0028.2's migrate-not-heal
+  shape). The hygiene gate (vitest) is green.
+
+### Gate numbers (this round, at tip 2abfe07)
+
+- `npm run typecheck` — clean.
+- `npx vitest run` — 81 files, 1556/1556 passed (1.60 s). The count is
+  round 1's by design: the new pins extend existing tests (the
+  TouchControls callback, the box citations), no new test functions.
+- `npm run conformance` (fast) — fails=0, warnings=0; R1-R11 PASS (R11
+  single-track now passes — the stale change/* branches were cleaned up
+  since round 1; R8's hint: lane B).
+- e2e (headless Chromium, a private port; the producer's server untouched):
+  key-bindings.spec.ts 4/4 — including the new boarding-approach test
+  (54.6 s) — and mobile.spec.ts 3/3 — including the Board thumb legs and
+  the converted header poll — 7/7 in 1.4 min.
+- `npm run conformance:full` — the producer ran it at the tip (mode=full,
+  fails=0, warnings=0, R1-R11 PASS with R3's full e2e); not independently
+  re-run this round — fast plus the two changed specs reproduce the
+  changed surfaces, and the merge session re-runs the gates on the latest
+  base per the standing rule.
+- Credential sweep — clean (R5 PASS; the round-2 diff and this section
+  carry no secret material).
+- Issue sharing — unchanged: #70 + #71 only, the owner's direction; the
+  scale bench and the round-2 work carry no further issues.
+
+### Verdict (round 2)
+
+approve.
+
+The blocking finding is closed and empirically verified (the surfaces
+render, the touch path works, the e2e legs pass); findings 2 and 4 are
+closed; 3, 5 and 6 are disposed as recorded above; the boarding approach
+delivers the owner's direction with the spec amended first and the
+trajectory match reused rather than rebuilt. The notes are: the spec's
+Tests-section staleness (fold into the next touch), the two cosmetic
+edge cases (the band-entry panel open, the concurrent tether-approach
+edge — the owner's eyes pass), and the partial-verification record for
+the tether task (durable at merge time). Pre-merge obligations that
+remain: the mutation run for the change set (AsteroidOps.ts is the
+unit-testable module, per the self-repair precedent — no run recorded
+yet), the owner's verify-web-work pass (the panel DOM, the tether and
+the persistence live), the owner's sign-off on the flagged tuning
+numbers, and the merge session's rebase-and-rerun on the latest main.
+The spec statuses stay `proposed` until the owner's review; this review
+does not flip them, and it does not merge anything.
