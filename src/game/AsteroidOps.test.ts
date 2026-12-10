@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ASTEROID_BOARD_RADIUS,
+  BOARD_CLOSING_SPEED,
   DEBRIS_COUNT,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_PART_HULL_FRACTION,
@@ -17,6 +18,7 @@ import {
   applyRepairPart,
   asteroidFamily,
   assignCrew,
+  boardApproachSteer,
   boardDecision,
   canBoardAsteroid,
   depletedRockDeparts,
@@ -33,8 +35,25 @@ import {
   stepDebrisFragments,
   tetherDelta,
 } from './AsteroidOps';
+import { createFlightState, makeShipPhysics, stepFlight, NO_INPUT } from './FlightSim';
+import type { PhysicsInputs } from './FlightSim';
 import type { MinableInfo, MinablePayload } from '../data/MinablesData';
 import type { AsteroidFamily, AsteroidJobKind, BoardDecision, DebrisFragment } from './AsteroidOps';
+
+// The Shuttle's real values from FlightSim.test.ts — the physics the
+// boarding approach's convergence pins run on (maxVelocity 13.375 u/step =
+// 802 u/s, acceleration 0.125 u/step², turnRate 2.875 °/step).
+const SHUTTLE_INPUTS: PhysicsInputs = {
+  emptyMass: 192,
+  drag: 1.8,
+  thrust: 24.075,
+  reverseThrust: 0,
+  turn: 552,
+  accelerationMult: 1,
+  turnMult: 1,
+  inertiaReduction: 1,
+  dragReduction: 1,
+};
 
 // A rand source over a fixed sequence — the draws are the test's.
 function seqRand(values: number[]): () => number {
@@ -120,6 +139,140 @@ describe('the board gate and the dispatch decision (REQ-0030.3, .4)', () => {
       .toBe('hint-too-far');
     expect(boardDecision({ shipLocked: false, asteroidLocked: false, asteroidInRange: false }))
       .toBe('hint-none');
+  });
+});
+
+describe('the boarding approach (REQ-0030.4)', () => {
+  // The owner's complaint, 2026-12-10: the weapon-lock-style pursuit
+  // "can never land" on a moving rock — pursuit of a tangentially moving
+  // target never closes the gap. The steering matches the rock's velocity
+  // and keeps a low closing speed instead; these pins are the claim.
+  it('lands on a fast-moving rock the pursuit never could', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    // The ship off-axis, facing up; the rock 900u away along +x at a
+    // minable's speed — 300 u/s (5 u/step).
+    const state = createFlightState(0, 200, 0);
+    const rock = { x: 900, y: 0, vx: 5, vy: 0 };
+    const jitter = physics.acceleration; // one step of thrust, u/step
+    const bound = BOARD_CLOSING_SPEED / STEPS_PER_SECOND + 2 * jitter + 1e-9;
+    let prevDist = Math.hypot(rock.x - state.x, rock.y - state.y);
+    let maxClosing = 0;
+    let steps = 0;
+    let arrived = false;
+    for (; steps < 60 * 40; steps += 1) {
+      rock.x += rock.vx;
+      rock.y += rock.vy;
+      stepFlight(state, boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED), physics);
+      const dist = Math.hypot(rock.x - state.x, rock.y - state.y);
+      maxClosing = Math.max(maxClosing, prevDist - dist);
+      prevDist = dist;
+      if (dist <= ASTEROID_BOARD_RADIUS) {
+        arrived = true;
+        break;
+      }
+    }
+    expect(arrived, `the approach lands within the 40 s budget (${steps} steps)`).toBe(true);
+    // The landing is gentle — the gap never shrinks faster than the closing
+    // speed plus the thrust jitter band (a ram reads far above it).
+    expect(maxClosing).toBeLessThanOrEqual(bound);
+    // And matched at the end — the ship rides the rock's velocity, the
+    // tether's hand-off.
+    const rel = Math.hypot(state.vx - rock.vx, state.vy - rock.vy);
+    expect(rel).toBeLessThanOrEqual(bound);
+  });
+
+  it('a matched ship rides with the rock — no input', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    const rock = { x: 100, y: 0, vx: 2, vy: 0 };
+    // The desired velocity: the rock's plus the closing component (1 u/step)
+    // toward the rock at +x — (3, 0). The ship already flies it.
+    const state = createFlightState(0, 0, 90);
+    state.vx = 3;
+    state.vy = 0;
+    state.speed = 3;
+    expect(boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED)).toEqual(NO_INPUT);
+  });
+
+  it('turns toward the velocity error, and reverses when it lies behind', () => {
+    const rock = { x: 100, y: 0, vx: 0, vy: 0 };
+    // Facing 270° — away from the error (the rock at +x reads 90°).
+    const away = createFlightState(0, 0, 270);
+    const withReverse = makeShipPhysics({ ...SHUTTLE_INPUTS, reverseThrust: 5 });
+    const reversed = boardApproachSteer(away, withReverse, rock, BOARD_CLOSING_SPEED);
+    // The error lies behind (facingDot −1) and the hull has reverse
+    // thrusters — the attack rule's reverse arm, shape included.
+    expect(reversed.reverse).toBe(true);
+    expect(reversed.thrust).toBe(false);
+    expect(reversed.stop).toBe(false);
+    // Without them the ship turns toward the error instead.
+    const plain = boardApproachSteer(away, makeShipPhysics(SHUTTLE_INPUTS), rock, BOARD_CLOSING_SPEED);
+    expect(plain.reverse).toBe(false);
+    // The coast return, not the thrust arm (a forced thrust condition
+    // fires here) — and the stop literal stands.
+    expect(plain.thrust).toBe(false);
+    expect(plain.stop).toBe(false);
+    expect(plain.turn).not.toBe(0);
+  });
+
+  it('reverses only for an error behind — a lateral error turns instead', () => {
+    const physics = makeShipPhysics({ ...SHUTTLE_INPUTS, reverseThrust: 5 });
+    // The rock at +x, still; the ship faces up — the error lies lateral
+    // (facingDot 0), clear of the reverse band's edge.
+    const lateral = createFlightState(0, 0, 0);
+    const input = boardApproachSteer(lateral, physics, { x: 100, y: 0, vx: 0, vy: 0 }, BOARD_CLOSING_SPEED);
+    // facingDot 0 is not < −0.75: no reverse (a +0.75 threshold would
+    // reverse here); the ship turns toward the error and coasts.
+    expect(input.reverse).toBe(false);
+    expect(input.thrust).toBe(false);
+    expect(input.turn).not.toBe(0);
+  });
+
+  it('thrusts toward an error ahead, coasts within a step of the match', () => {
+    const physics = makeShipPhysics({ ...SHUTTLE_INPUTS, reverseThrust: 5 });
+    // The rock above (−y), moving up: the error points up and the ship
+    // faces up — the error lies ahead (facingDot +1). A flipped facingDot
+    // term or a forced reverse condition reverses instead of thrusting.
+    const ahead = createFlightState(0, 0, 0);
+    const input = boardApproachSteer(ahead, physics, { x: 0, y: -100, vx: 0, vy: -2 }, BOARD_CLOSING_SPEED);
+    expect(input.thrust).toBe(true);
+    expect(input.reverse).toBe(false);
+    expect(input.stop).toBe(false);
+    // Within a step of the match the ship coasts — thrusting would
+    // overshoot the error (the overshoot guard's coast arm).
+    const nearly = createFlightState(0, 0, 90);
+    // The rock at +x, still: the desired velocity is (1, 0); the ship
+    // already flies (0.95, 0) — err 0.05, inside one step of thrust.
+    nearly.vx = 0.95;
+    nearly.speed = 0.95;
+    const coast = boardApproachSteer(nearly, physics, { x: 100, y: 0, vx: 0, vy: 0 }, BOARD_CLOSING_SPEED);
+    expect(coast.thrust).toBe(false);
+  });
+
+  it('the ship at the rock reads no input — the view\'s backstop guard', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    const state = createFlightState(50, 50, 0);
+    // dist 0: the view opens the panel on arrival before steering, so the
+    // guard is the backstop — an emptied return would read as a corrupted
+    // facing downstream (stepFlight turns on the undefined).
+    expect(boardApproachSteer(state, physics, { x: 50, y: 50, vx: 1, vy: 0 }, BOARD_CLOSING_SPEED))
+      .toEqual(NO_INPUT);
+  });
+
+  it('reads the closing speed it is given — the component scales with it', () => {
+    const physics = makeShipPhysics(SHUTTLE_INPUTS);
+    // Off-axis so both components carry the closing: the rock at (100, 100),
+    // still — dir (√2/2, √2/2); at 120 u/s the closing component is 2 u/step
+    // along it. The ship already flies the matched velocity.
+    const rock = { x: 100, y: 100, vx: 0, vy: 0 };
+    const state = createFlightState(0, 0, 0);
+    const close = 120 / STEPS_PER_SECOND; // 2 u/step
+    state.vx = Math.SQRT1_2 * close;
+    state.vy = Math.SQRT1_2 * close;
+    state.speed = Math.hypot(state.vx, state.vy);
+    expect(boardApproachSteer(state, physics, rock, 120)).toEqual(NO_INPUT);
+    // At 60 u/s the same ship is NOT matched — the component halves and
+    // the error reads a u/step along the diagonal.
+    expect(boardApproachSteer(state, physics, rock, BOARD_CLOSING_SPEED)).not.toEqual(NO_INPUT);
   });
 });
 

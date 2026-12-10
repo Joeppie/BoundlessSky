@@ -81,16 +81,22 @@ note; it is never deleted.
   asteroid THE SYSTEM SHALL open the asteroid panel only when the flagship
   is inside the board radius — the rock's radius plus the 40-unit approach
   band, mirroring the ship board's BOARD_APPROACH_RADIUS (ShipOrders.ts).
-  WHEN outside it THE SYSTEM SHALL fly the flagship to the rock — the
-  same trajectory match the weapon-lock approach (REQ-0027.8) and the
-  landing autopilot use: close on the lock, then hold inside the board
-  band — and open the panel on arrival inside the radius (the owner's
-  direction, 2026-12-10: boarding "should work quite similarly to how we
-  match a target's trajectory for weapons lock, as well as for landing on
-  a planet"). The approach rides the autopilot command slot (the
-  one-command rule, REQ-0018.10); any manual maneuver key, a re-press of
-  the board command, the rock leaving the field or depleting, or a phase
-  change ends it; the re-press cancels with a report.
+  WHEN outside it THE SYSTEM SHALL fly the flagship to the rock by
+  matching its motion: the approach matches the rock's velocity and keeps
+  a low constant closing speed toward the rock, and opens the panel on
+  arrival inside the radius (the owner's direction, 2026-12-10 — first
+  "should work quite similarly to how we match a target's trajectory for
+  weapons lock, as well as for landing on a planet", then, the
+  weapon-lock-style pursuit having proved unable to land on a moving
+  rock: "it should match speed perfectly so it can land on it, similar to
+  how AI attacks it, but instead keep a low speed towards the asteroid so
+  its easier to land on it quickly, which is necessary for quickly moving
+  asteroids"). Pure pursuit cannot hold a band around a moving rock — the
+  ship must ride the rock's motion. The approach rides the autopilot
+  command slot (the one-command rule, REQ-0018.10); any manual maneuver
+  key, a re-press of the board command, the rock leaving the field or
+  depleting, or a phase change ends it; the re-press cancels with a
+  report.
 
 - REQ-0030.5 WHEN the asteroid panel is open THE SYSTEM SHALL show the
   rock's name, its composition line (REQ-0030.6) and its actions — Make
@@ -216,10 +222,19 @@ executes it. Human review time goes to this section, not the code.
   REQ-0030.4; test e2e/key-bindings.spec.ts's boarding-approach leg)
   GIVEN a rock locked outside the board radius
   WHEN the board command is activated
-  THEN the ship matches the rock's trajectory — close, then hold inside
-  the board band — and the panel opens on arrival inside the radius;
-  GIVEN the approach running WHEN a manual maneuver key is pressed THEN
-  the approach cancels and the panel stays closed.
+  THEN the ship matches the rock's motion — its velocity plus a low
+  closing speed toward the rock — and the panel opens on arrival inside
+  the radius; GIVEN the approach running WHEN a manual maneuver key is
+  pressed THEN the approach cancels and the panel stays closed.
+- Scenario: the approach lands on a moving rock (REQ-0030.4; test
+  src/game/AsteroidOps.test.ts's convergence pin — the owner's complaint
+  that the weapon-lock-style pursuit "can never land" on an orbiting or
+  fast-moving rock)
+  GIVEN a rock moving fast enough that pure pursuit never closes the gap
+  WHEN the boarding approach steers the flagship
+  THEN the flagship's velocity converges on the rock's plus the closing
+  component, the gap shrinks at the closing speed, and the ship reaches
+  the board band — the approach never rams and never gives up.
 - Scenario: the panel's composition (REQ-0030.5, REQ-0030.6; test
   src/game/AsteroidOps.test.ts)
   GIVEN a minable whose payloads are Copper
@@ -332,10 +347,13 @@ executes it. Human review time goes to this section, not the code.
       disabled and titled, the Board button carrying the engageable gate),
       the touch Board button, the help lines; the mobile e2e thumb leg
       (REQ-0030.14 — the review's blocking finding)
-- [x] FlightScreen — the boarding approach: the autopilot's 'board' mode
-      (approachLockInput with the board band as its hold), arrival opening
-      the panel, the cancels of REQ-0030.4; the switch-cancel message
+- [x] FlightScreen + AsteroidOps — the boarding approach: the autopilot's
+      'board' mode, arrival opening the panel, the cancels of REQ-0030.4;
+      the steering as amended 2026-12-10 — boardApproachSteer matches the
+      rock's velocity and keeps a low closing speed toward it (the pure
+      pursuit could not land on a moving rock); the switch-cancel message
       (REQ-0030.5, the review's finding 4); the e2e boarding-approach leg
+      and the convergence pin
 
 ## Tests
 

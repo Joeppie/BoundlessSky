@@ -171,8 +171,10 @@ import { stepCaptainRepair } from '../game/CaptainRepair';
 import {
   applyRepairPart,
   asteroidFamily,
+  boardApproachSteer,
   boardDecision,
   ASTEROID_BOARD_RADIUS,
+  BOARD_CLOSING_SPEED,
   canBoardAsteroid,
   depletedRockDeparts,
   inSystemMinerals,
@@ -3592,10 +3594,10 @@ export class FlightScreen {
     }
     if (decision === 'hint-too-far') {
       // Outside the radius the command flies the ship to the rock — the
-      // trajectory match the weapon lock and the landing autopilot use
-      // (REQ-0030.4, the owner's 2026-12-10 direction); a re-press
-      // cancels with a report. The unmanned ship refuses like every
-      // engagement (REQ-0030.7).
+      // boarding approach matches the rock's velocity and keeps a low
+      // closing speed toward it (REQ-0030.4, the owner's 2026-12-10
+      // direction); a re-press cancels with a report. The unmanned ship
+      // refuses like every engagement (REQ-0030.7).
       if (this.boardUnmanned) {
         this.unmannedHint();
         return;
@@ -3610,7 +3612,7 @@ export class FlightScreen {
       this.cancelShipOrder();
       this.autopilot = 'board';
       this.boardApproachRock = rock;
-      this.setStatusMessage('Matching trajectory to the rock — hold on.');
+      this.setStatusMessage('Matching the rock\'s motion — closing in.');
       this.audio.play('soft');
       return;
     }
@@ -7236,19 +7238,10 @@ export class FlightScreen {
       this.openAsteroidPanel(rock, index);
       return { ...NO_INPUT };
     }
-    const view = this.asteroidLock(rock);
-    if (!view) {
-      this.autopilot = null;
-      this.boardApproachRock = null;
-      return { ...NO_INPUT };
-    }
-    return approachLockInput(
-      this.state,
-      this.physics,
-      view,
-      BOARD_HOLD,
-      this.playerWeaponReach().projectileSpeed,
-    );
+    // The velocity-matching steering (REQ-0030.4, the owner's amended
+    // direction): the rock reads as its position and per-step velocity —
+    // the same fields the lock view carries.
+    return boardApproachSteer(this.state, this.physics, rock, BOARD_CLOSING_SPEED);
   }
 
   private toggleApproach(): void {

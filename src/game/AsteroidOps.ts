@@ -22,6 +22,9 @@
 // food, rumors) stays research; nothing here reads or writes it.
 
 import type { MinableInfo } from '../data/MinablesData';
+import { facingUnit, NO_INPUT, stepsToDegrees } from './FlightSim';
+import type { FlightInput, FlightState, ShipPhysics } from './FlightSim';
+import { facingToward, turnToward } from './TrafficCombat';
 
 // --- the tuning constants (SPEC-0030's Deviations) --------------------------
 
@@ -37,6 +40,13 @@ export const STEPS_PER_SECOND = 60;
 // steps every frame, so a distance rule would cancel jobs within seconds
 // on drift alone).
 export const ASTEROID_BOARD_RADIUS = 57.5;
+
+// The boarding approach's closing speed (units per second) — the low speed
+// the approach keeps toward the rock while matching its velocity (the
+// owner's 2026-12-10 direction: "keep a low speed towards the asteroid so
+// its easier to land on it quickly"). Flagged tuning, like the module's
+// other numbers.
+export const BOARD_CLOSING_SPEED = 60;
 
 // The repair-component job (REQ-0030.7): the owner's stated minute.
 export const REPAIR_COMPONENT_SECONDS = 60;
@@ -201,6 +211,52 @@ export function boardDecision(input: {
   if (input.shipLocked) return 'ship-order';
   if (!input.asteroidLocked) return 'hint-none';
   return input.asteroidInRange ? 'open-panel' : 'hint-too-far';
+}
+
+// The boarding approach's steering (REQ-0030.4, the owner's 2026-12-10
+// direction as amended): the weapon-lock-style pure pursuit cannot land on
+// a moving rock — pursuit of a tangentially moving target never closes the
+// gap, and the hold-station margin rule is a firing-range holder, not a
+// landing controller. The approach instead matches the rock's motion: the
+// desired velocity is the rock's per-step velocity plus a low closing
+// component along the ship-to-rock direction, and each step steers the
+// ship's velocity error toward that — turn toward the error, thrust while
+// facing it and a step of thrust would not overshoot it, reverse when the
+// error lies behind and the hull has reverse thrusters (the attack rule's
+// shape, AI::MoveToAttack, AI.cpp:3014-3044, read against the velocity
+// error). Matched velocities coast — the ship rides the rock's motion, and
+// the tether (tetherDelta) takes over from the arrival.
+export function boardApproachSteer(
+  state: FlightState,
+  physics: ShipPhysics,
+  rock: { x: number; y: number; vx: number; vy: number },
+  closingSpeed: number,
+): FlightInput {
+  const dx = rock.x - state.x;
+  const dy = rock.y - state.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 0) return { ...NO_INPUT };
+  // The desired velocity — the rock's per-step motion plus the closing
+  // component toward it (units per second read per step).
+  const close = closingSpeed / STEPS_PER_SECOND;
+  const ex = rock.vx + (dx / dist) * close - state.vx;
+  const ey = rock.vy + (dy / dist) * close - state.vy;
+  const err = Math.hypot(ex, ey);
+  if (err < 1e-9) return { ...NO_INPUT }; // matched — ride with the rock
+  const aimDeg = facingToward(state.x, state.y, state.x + ex, state.y + ey);
+  const turn = turnToward(stepsToDegrees(state.facing), aimDeg);
+  const facing = facingUnit(state.facing);
+  const facingDot = (facing.x * ex + facing.y * ey) / err;
+  if (facingDot < -0.75 && physics.reverseThrust > 0) {
+    return { thrust: false, reverse: true, stop: false, turn };
+  }
+  // Thrust while facing the error and a step of thrust would not overshoot
+  // it; within a step of the match, coast — the ship rides the rock's
+  // motion from there (the drag rides thrust only, Ship.cpp DoMovement).
+  if (facingDot >= 0.9 && err > physics.acceleration) {
+    return { thrust: true, reverse: false, stop: false, turn };
+  }
+  return { thrust: false, reverse: false, stop: false, turn };
 }
 
 // --- the composition reads (REQ-0030.6) -------------------------------------
