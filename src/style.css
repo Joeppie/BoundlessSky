@@ -4051,7 +4051,7 @@ button { font-family: inherit; }
   }
 }
 
-/* The corner HUD (issue #50, SPEC-0022): the reference's player-status block
+/* The corner HUD (issue #50, SPEC-0024): the reference's player-status block
    (interfaces.txt "hud" :1198 — anchor top right) never had any CSS. The
    element Game.ts appends to the body sat in flow below #app, grew body's
    scrollable range once a ship was owned, and every scroll-into-view dragged

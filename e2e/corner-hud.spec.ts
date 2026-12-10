@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-// The corner HUD (issue #50, SPEC-0022): fixed top-right, out of flow, never
+// The corner HUD (issue #50, SPEC-0024): fixed top-right, out of flow, never
 // taking a pointer. Pre-fix the element had no CSS at all — an unstyled
 // in-flow div below #app that grew body's scrollable range once a ship was
 // owned, so any scroll-into-view dragged the whole app (the mobile geometry
