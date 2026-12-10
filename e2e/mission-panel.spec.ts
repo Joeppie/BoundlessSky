@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // End-to-end: the mission panel (the reference's MissionPanel) — opened from
@@ -57,6 +58,7 @@ async function acceptOffer(page: Page) {
   throw new Error('the offer conversation never reached [done]');
 }
 
+// e2e-tier because: the panel ritual over the planet menu with the reference confirm dialog — multi-screen, real clicks.
 test('mission panel: list, details, the cancel path and the abort', async ({ page }) => {
   await startPilotWithShuttle(page);
 
@@ -131,6 +133,7 @@ test('mission panel: list, details, the cancel path and the abort', async ({ pag
   await expect(page.locator('.mission-empty')).toContainText('No accepted missions.');
 });
 
+// e2e-tier because: the star chart renders the markers after the accept — rendered output across the menu-to-map ritual.
 test('mission markers: an accepted mission\'s destination shows on the star map', async ({ page }) => {
   await startPilotWithShuttle(page);
 

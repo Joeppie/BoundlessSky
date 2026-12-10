@@ -32,7 +32,7 @@ specs/0017's polling law), commit b4d235d (mobile e2e load race), and the
 | piece | measurement |
 | --- | --- |
 | unit suite (`npx vitest run`) | 1503 tests, 2.5 s run, 2.9 s wall |
-| e2e suite (`npx playwright test`) | 16 specs, 46 tests at measurement (17 specs / 49 tests after the warp-interlude and self-repair merges landed on main; the Progress log records both) |
+| e2e suite (`npx playwright test`) | 16 specs, 45 tests at measurement (the recorded 46 overcounted by one: the count method read flight.spec.ts's `.test(` regex call as a test declaration; corrected in Phase 0). 17 specs / 48 tests after the warp-interlude and self-repair merges landed on main; the Progress log records both |
 | typecheck (`npm run typecheck`) | 2.8 s |
 | `npm run conformance` (fast: R1 + static rules) | 2.5 s |
 | `npm run conformance:full` (adds R2 + R3) | unit + e2e on top of the above; the e2e tier is the minutes-scale piece |
@@ -87,7 +87,7 @@ state part of the claim.
 | --- | --- | --- | --- | --- |
 | new-pilot-flow | 2 | the pilot-start ritual end to end | fast | start-flow critical path |
 | buttons | 2 | name-prompt buttons follow the fields | fast | jsdom candidate (DOM wiring) |
-| flight | 11 | thrust/coast/stop, target and land, star-map course, jump keys, ships-menu Escape, sprite placeholders, warp interlude (countdown, Linger, mid-jump ships menu), save refused during warp | fast | flight critical path; real pointer + canvas; per-leg audit later |
+| flight | 10 | thrust/coast/stop, target and land, star-map course, jump keys, ships-menu Escape, sprite placeholders, warp interlude (countdown, Linger, mid-jump ships menu), save refused during warp | fast | flight critical path; real pointer + canvas; per-leg audit later |
 | stray-space | 2 | stray Space does not re-press; Space advances conversation | fast | input plumbing (REQ-0028.1 keeps it) |
 | key-bindings | 2 | options screen capture/cancel; rebind persists across reload | fast | split candidate: options DOM to jsdom, persistence leg stays |
 | planet-screens | 1 | player info + outfitter from the planet menu | fast | gating critical path; named guard in critical-path.md |
@@ -111,7 +111,7 @@ scenarios and commits cite these IDs. IDs are never reused.
 - REQ-0028.1 WHEN a law can be stated by a tier below e2e (pure logic, DOM/state wiring), THE TEST SUITE SHALL place its test at the lowest tier that can state the law, and every e2e test SHALL carry a one-line `// e2e-tier because:` comment naming the property that binds it to a browser (real pointer or key input, canvas pixels, content serving, IndexedDB or network, a multi-screen ritual).
 - REQ-0028.2 WHEN an e2e test fails intermittently in a landing run, THE TEST SUITE SHALL migrate the claim to the lowest tier that can state it in the same session; a longer wait, an extra poll loop, or a re-run band is never the fix.
 - REQ-0028.3 WHEN an e2e leg is retired, THE TEST SUITE SHALL land its lower-tier replacement in the same commit, and the replacement SHALL reproduce the leg's current green values before any behavior moves; coverage never shrinks silently.
-- REQ-0028.4 WHEN device-conditional assertions are added (touch, phone viewport), THE TEST SUITE SHALL keep them in the device-law spec (e2e/mobile.spec.ts) as tagged tests; a default device matrix across all specs is never added.
+- REQ-0028.4 WHEN device-conditional assertions are added (touch, phone viewport), THE TEST SUITE SHALL keep them in the spec that owns the device-specific law — the phone control scheme in e2e/mobile.spec.ts, a device-specific layout law in the spec whose subject it is — as tagged tests whose device-usage count ratchets down in the inventory; a default device matrix across all specs is never added. (Amended 2026-12-10, owner direction in session; see the Progress log.)
 - REQ-0028.5 WHEN an e2e test waits for application state, THE TEST SUITE SHALL wait on evidence (poll the DOM or a state condition); a fixed timeout appears only as a premise gate (app boot, scenario open). This generalizes specs/0017's polling law to the whole suite.
 - REQ-0028.6 THE REPO SHALL carry an e2e inventory (docs/E2E-INVENTORY.md) listing every spec file, the law each test states, its tier verdict (keep e2e, port to unit, port to jsdom), and its tier membership (fast or full).
 - REQ-0028.7 THE REPO SHALL define a fast e2e tier for per-change iteration as a tagged subset run by an npm script; the merge gate (conformance R3, `npx playwright test`) SHALL keep its full-suite semantics until REQ-0028.10 lands.
@@ -156,11 +156,11 @@ the process laws are review-checked.
 
 Phase 0 (implementation lands after the owner accepts this spec):
 
-- [ ] Land the laws' short form in the AGENTS.md Tests section, citing the REQ IDs (REQ-0028.1 to REQ-0028.5)
-- [ ] Write docs/E2E-INVENTORY.md: every spec, per-test law, verdict, tier membership, fixed-wait baseline (REQ-0028.6, REQ-0028.8)
-- [ ] Add the tier tags and the `npm run e2e:fast` script; R3 semantics unchanged (REQ-0028.7)
-- [ ] Land src/e2e-hygiene.test.ts (REQ-0028.1, REQ-0028.4, REQ-0028.5, REQ-0028.6, REQ-0028.7)
-- [ ] Record the measured baselines in the Progress log (REQ-0028.8)
+- [x] Land the laws' short form in the AGENTS.md Tests section, citing the REQ IDs (REQ-0028.1 to REQ-0028.5)
+- [x] Write docs/E2E-INVENTORY.md: every spec, per-test law, verdict, tier membership, fixed-wait baseline (REQ-0028.6, REQ-0028.8)
+- [x] Add the tier tags and the `npm run e2e:fast` script; R3 semantics unchanged (REQ-0028.7)
+- [x] Land src/e2e-hygiene.test.ts (REQ-0028.1, REQ-0028.4, REQ-0028.5, REQ-0028.6, REQ-0028.7)
+- [x] Record the measured baselines in the Progress log (REQ-0028.8)
 
 Phase 1+ (separate change sets, each following REQ-0028.3):
 
@@ -170,7 +170,7 @@ Phase 1+ (separate change sets, each following REQ-0028.3):
 
 ## Tests
 
-- src/e2e-hygiene.test.ts (new in Phase 0): enforces REQ-0028.1 (justification comment present), REQ-0028.4 (device assertions only in mobile.spec.ts), REQ-0028.5 (fixed-wait ratchet), REQ-0028.6 (inventory completeness), REQ-0028.7 (tags valid; no config narrowing).
+- src/e2e-hygiene.test.ts (new in Phase 0): enforces REQ-0028.1 (justification comment present), REQ-0028.4 (device-usage ratchet outside mobile.spec.ts; no config device matrix), REQ-0028.5 (fixed-wait ratchet), REQ-0028.6 (inventory completeness), REQ-0028.7 (tags valid; no config narrowing).
 - e2e/*.spec.ts: unchanged in Phase 0 except the `// e2e-tier because:` comments and tier tags; each spec's comments satisfy REQ-0028.1.
 - src/specs-numbering.test.ts: unchanged; this spec's number follows its allocation protocol (0028 was free against main and every open change branch on 2026-12-10).
 
@@ -198,5 +198,47 @@ fast-tier wall clock (REQ-0028.8).
   rebased onto main twice around the flip: the warp-interlude merge
   (PR #63, flight.spec.ts +2: the interlude break and the save refusal
   during warp) and the self-repair merge (PR #57, self-repair.spec.ts
-  +1). The suite is 17 specs / 49 tests. The 2 m 33 s wall clock is the
-  46-test measurement; Phase 0 re-measures per REQ-0028.8.
+  +1). The suite is 17 specs / 48 tests (the 49 figure overcounted by
+  one — the count method read flight.spec.ts's `.test(` regex call as
+  a test declaration; flight holds 10, not 11). The 2 m 33 s wall clock
+  is the pre-warp measurement; Phase 0 re-measures per REQ-0028.8.
+- 2026-12-10, Phase 0 landed on change/e2e-phase0: the laws' short form in
+  the AGENTS.md Tests section; docs/E2E-INVENTORY.md lists every spec and
+  every test with its binding, verdict and the fixed-wait and device
+  baselines; every spec file carries a `// tier: fast|full` tag and every
+  test a `// e2e-tier because:` comment; `npm run e2e:fast` selects the
+  tagged subset (R3 untouched); src/e2e-hygiene.test.ts enforces
+  REQ-0028.1/.4/.5/.6/.7 — negative-checked in-session (dropping one
+  comment and adding one fixed wait reds the suite by name; restored
+  green). Measured on this branch: vitest 1523 tests / 1.5 s run;
+  typecheck green; conformance fast 0 fails, 3 expected warnings
+  (R7/R10/R11). Tier map final: 10 fast specs / 30 tests, 7 full specs /
+  18 tests; the spec's 49-test figure corrected to 48 above. The
+  fast-tier and full-suite wall-clock runs were in flight at commit
+  time; their numbers land in this entry's amendment on the same branch
+  (REQ-0028.8). The REQ-0028.4 placement divergence (corner-hud,
+  flight-info, target-lock carry device laws) is recorded in the
+  inventory's deviations note and flagged to the owner.
+- 2026-12-10, REQ-0028.4 amendment + Phase 0 measurement (owner direction,
+  in session): the placement half now reads "the spec that owns the
+  device-specific law" — corner-hud's touch placement, flight-info's
+  narrow-viewport wraps and target-lock's touch scheme stay in their subject
+  specs, with the device-usage counts ratcheted in the inventory; the
+  ratchet half and the no-matrix half are unchanged. The inventory's note,
+  the AGENTS.md bullet and the hygiene test's message were aligned in the
+  same change. Measured: fast tier 30 tests / 2 m 32 s wall, 29 passed +
+  1 failed under contention (mobile hold-to-fire — passes alone in 12 s,
+  the same contention shape as the baseline entry; REQ-0028.2 not triggered,
+  the claim is not intermittent in a quiet tree). Full suite first attempt:
+  2 m 50 s, 46 passed + 2 failed with the failure lines outside the captured
+  window; a clean full-suite re-run was in flight at commit time — its
+  numbers land in the next commit on this branch (REQ-0028.8).
+- 2026-12-10, Phase 0 closing commit: the reviewer's two non-blocking
+  findings closed. (1) The Tests section's REQ-0028.4 summary aligned with
+  the amendment (it still quoted the pre-amendment rule). (2) The
+  full-suite re-measurement the entry above promised: clean, 48/48 passed
+  in 2 m 48 s — the two earlier failures were contention (mobile
+  hold-to-fire passes alone in 12 s; REQ-0028.2 not triggered, the claims
+  are not intermittent in a quiet tree). Fast tier: 30 tests / 2 m 32 s.
+  The REQ-0028.8 baselines are complete: vitest 1523 / ~2 s, fast tier
+  2 m 32 s, full suite 2 m 48 s, conformance fast ~3 s.

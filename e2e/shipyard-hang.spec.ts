@@ -1,9 +1,11 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // The reported phone bug: the shipyard stock fetch can stall (slow/dead
 // connection). The screen must never hang on "Loading" — it must show an
 // error state with a Retry button, and Retry must really refetch.
 
+// e2e-tier because: network — the stock fetch is stalled by route interception, then retried against the live server.
 test('the shipyard shows an error + Retry when the stock fetch stalls', async ({ page }) => {
   // Swallow the content responses — the fetch never settles.
   const handler = async () => {};

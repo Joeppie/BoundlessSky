@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // The captain's self-repair end to end (issue #33 / SPEC-0023): the disabled
@@ -73,6 +74,7 @@ async function stats(page: Page) {
   return page.evaluate(() => window.__boundlessSky.debugStats());
 }
 
+// e2e-tier because: the repair runs on the live flight loop at the fixed slow rate; the wait polls the live state.
 test('disabled → the captain slowly repairs the hull → recovered', async ({ page }) => {
   test.setTimeout(240_000);
   await startPilotAndBuyShip(page);

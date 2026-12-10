@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // SPEC-0025 (issue #59): the flight bottom bar — five logical groups
@@ -60,6 +61,7 @@ async function groupBoxes(page): Promise<Array<{ cls: string; top: number; left:
   });
 }
 
+// e2e-tier because: CSS layout measurement — the bar row height and wrap state in a real browser viewport.
 test('the desktop bar is one unwrapped row within 3.5 rem', async ({ page }) => {
   await reachShipyard(page);
   await buyAndFly(page);
@@ -107,6 +109,7 @@ test('the desktop bar is one unwrapped row within 3.5 rem', async ({ page }) => 
   await expect(message).toHaveCSS('pointer-events', 'none');
 });
 
+// e2e-tier because: CSS layout under resized viewports — the bar wraps only at group boundaries.
 test('narrow viewports wrap at group boundaries', async ({ page }) => {
   // The phone viewport with touch controls forced — the mobile suite's
   // scheme (e2e/mobile.spec.ts).

@@ -1,3 +1,4 @@
+// tier: full
 import { test, expect, type Page } from '@playwright/test';
 
 // The target-lock assist end to end (issue #61 / SPEC-0027): the Approach
@@ -90,6 +91,7 @@ async function orderState(page: Page): Promise<{ kind: string } | null> {
   );
 }
 
+// e2e-tier because: real key input (Space, held W) over the live flight loop with a spawned target.
 test('Approach: Space engages the autopilot, toggles off, and manual input cancels it', async ({ page }) => {
   await bootToFlight(page);
   const name = await spawnAndTarget(page, 'Pirate');
@@ -120,6 +122,7 @@ test('Approach: Space engages the autopilot, toggles off, and manual input cance
   expect((await targetLock(page))?.approachActive).toBe(false);
 });
 
+// e2e-tier because: the rendered HUD readout over the live flight view with a spawned target.
 test('the target readout shows the name, the distance and the range state (REQ-0027.13)', async ({ page }) => {
   await bootToFlight(page);
 
@@ -144,6 +147,7 @@ test('the target readout shows the name, the distance and the range state (REQ-0
   expect(['in-range', 'out-of-range', 'out-of-reach']).toContain(lock?.rangeState);
 });
 
+// e2e-tier because: real key input — Space with no lock posts the hint on the live flight view.
 test('Approach with no lock posts a hint and engages nothing (REQ-0027.11)', async ({ page }) => {
   await bootToFlight(page);
   await page.keyboard.press('Space');
@@ -151,6 +155,7 @@ test('Approach with no lock posts a hint and engages nothing (REQ-0027.11)', asy
   await expect(page.locator('.flight-message')).toContainText('Target a ship');
 });
 
+// e2e-tier because: a held Tab key over the live flight loop while the assist closes the distance.
 test('the fire assist closes on the lock while fire is held (REQ-0027.3, REQ-0027.4)', async ({ page }) => {
   await bootToFlight(page);
   await spawnAndTarget(page, 'Pirate');
@@ -176,6 +181,7 @@ test('the fire assist closes on the lock while fire is held (REQ-0027.3, REQ-002
   expect((await targetLock(page))?.approachActive).toBe(false);
 });
 
+// e2e-tier because: real button clicks and key input over the live flight loop (the one-command rule).
 test('Approach cancels an active ship order — the one-command rule (REQ-0027.10, REQ-0018.10)', async ({ page }) => {
   await bootToFlight(page);
   await spawnAndTarget(page, 'Pirate');
@@ -193,6 +199,7 @@ test('Approach cancels an active ship order — the one-command rule (REQ-0027.1
 });
 
 test.describe('the touch scheme (issue #61 / SPEC-0027)', () => {
+  // e2e-tier because: the touch-control scheme — real clicks on the Approach and Fire buttons.
   test('the Approach button toggles and the Fire button carries the lock ring (REQ-0027.12, REQ-0027.14)', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await bootToFlight(page);

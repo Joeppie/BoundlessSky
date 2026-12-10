@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect, type Page } from '@playwright/test';
 
 // The key bindings (issue #27, SPEC-0012) — the issue's acceptance sketch:
@@ -78,6 +79,7 @@ async function rowKeys(page: Page, command: string): Promise<string> {
   return (await page.locator(`.options-row[data-command="${command}"] .options-row-keys`).textContent()) ?? '';
 }
 
+// e2e-tier because: real key capture — the options screen records physical key presses and cancels them.
 test('the options screen: rows, capture, cancel, clear, conflict, the menu-key confirmation, reset', async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto('/');
@@ -167,6 +169,7 @@ test('the options screen: rows, capture, cancel, clear, conflict, the menu-key c
   await expect(page.locator('.options-screen')).toBeVisible();
 });
 
+// e2e-tier because: real key input honoured in the flight view, and the rebind persists across a page reload.
 test('rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores', async ({ page }) => {
   test.setTimeout(180_000);
   await page.goto('/');

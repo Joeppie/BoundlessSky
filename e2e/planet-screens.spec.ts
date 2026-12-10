@@ -1,8 +1,10 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // The planet-menu screens: Player Info (tabs, fleet), the outfitter (organized
 // grid + detail + ships), and the corner HUD.
 
+// e2e-tier because: a multi-screen ritual (planet menu → info/outfitter) with real clicks and key navigation.
 test('player info + outfitter, launched from the planet menu', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });

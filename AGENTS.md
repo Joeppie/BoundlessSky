@@ -96,6 +96,29 @@ Behavior is verified against the reference implementation, not by feel:
 - The reference data file (`endless-sky/data/starts.txt`) is the expected-output
   oracle for the start flow tests. Load it, don't invent scenarios.
 
+E2E tier laws (SPEC-0028; the record is docs/E2E-INVENTORY.md, the machinery
+src/e2e-hygiene.test.ts):
+
+- Lowest tier (REQ-0028.1): a law a lower tier can state (pure logic, DOM/state
+  wiring) does not ride e2e; every e2e test carries a one-line
+  `// e2e-tier because:` comment naming the browser-bound property.
+- Flakes migrate, not heal (REQ-0028.2/.3): an intermittent e2e failure moves
+  the claim to the lowest tier that can state it in the same session — the
+  replacement lands with the retirement, coverage never shrinks silently;
+  lengthening a wait is never the fix.
+- Device laws (REQ-0028.4): device-conditional assertions ride the spec that
+  owns the device-specific law — the phone control scheme in
+  e2e/mobile.spec.ts — their device-usage counts ratchet down in the
+  inventory, and a default device matrix across specs is never added.
+- Evidence waits (REQ-0028.5): poll the DOM or a state condition; a fixed
+  timeout is a premise gate only (app boot, scenario open), and the per-file
+  fixed-wait count ratchets down against the inventory baseline.
+- Tiers (REQ-0028.6/.7): every spec file is tagged `// tier: fast` or
+  `// tier: full`; `npm run e2e:fast` runs the fast tier for per-change
+  iteration. The merge gate (conformance R3) keeps full-suite semantics until
+  the stack track (REQ-0028.10) lands; the repo never narrows R3 through the
+  Playwright config.
+
 ## Deploy
 
 The Pages deploy should happen — not merely be allowed — when main is in a good

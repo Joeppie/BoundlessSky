@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect } from '@playwright/test';
 
 // The phone control scheme. The controls are forced on with the localStorage
@@ -41,6 +42,7 @@ async function buyAndFly(page): Promise<void> {
 test.describe('mobile flight controls', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
+  // e2e-tier because: pointer hold and tap gestures on the touch-control scheme — real pointer input a thumb provides.
   test('hold-to-fire, the targeting row and the Map button answer a thumb', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await reachShipyard(page);
@@ -100,6 +102,7 @@ test.describe('mobile flight controls', () => {
     await expect(page.locator('.flight-touch')).toBeVisible();
   });
 
+  // e2e-tier because: multi-touch pointer gestures — one finger turns, two thrust; real pointer input.
   test('one finger turns, two fingers thrust: the gesture scheme answers a thumb', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await reachShipyard(page);
@@ -178,6 +181,7 @@ test.describe('mobile flight controls', () => {
     await expect(page.locator('.flight-status')).toHaveText('coasting');
   });
 
+  // e2e-tier because: phone-viewport layout — the footer stays reachable without hunting for the fold.
   test('the shipyard footer stays reachable on a phone', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
     await reachShipyard(page);

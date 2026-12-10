@@ -1,3 +1,4 @@
+// tier: fast
 import { test, expect, type Page } from '@playwright/test';
 
 // Issue #24 / SPEC-0014 — a stray Space re-pressed the last-clicked button:
@@ -47,6 +48,7 @@ async function stopShip(page: Page) {
   await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
 }
 
+// e2e-tier because: the issue's own input sequence — a real pointer click followed by a stray Space key press.
 test('a pointer-clicked flight-view button does not re-press on stray Space', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilot(page);
@@ -98,6 +100,7 @@ test('a pointer-clicked flight-view button does not re-press on stray Space', as
   await expect(page.locator('.map-overlay')).toBeHidden();
 });
 
+// e2e-tier because: real key input — Space advances the conversation screens and types into text inputs.
 test('Space still advances conversation and text inputs still receive it', async ({ page }) => {
   test.setTimeout(180_000);
   await startPilot(page);
