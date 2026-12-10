@@ -119,6 +119,7 @@ scenarios and commits cite these IDs. IDs are never reused.
 - REQ-0028.9 WHEN the unit environment gains DOM test infrastructure (jsdom), THE TEST SUITE SHALL migrate the FlightScreen.ts DOM claims named in the 2026-12-08 mutation entries first; the infrastructure itself lands as its own change set.
 - REQ-0028.10 THE REPO SHALL record the divergence between rules.md's R3 wording ("journeys the diff touches; full suite weekly") and gates/conformance.sh's implementation (full suite on every full run), and route the fix through the gate-change flow (stack-repo branch, standards review, owner merge, re-copy); the repo side never narrows R3 through Playwright config.
 - REQ-0028.11 WHEN the debug accessor (`window.__boundlessSky`) is used, THE TEST SUITE SHALL keep it a typed, documented test API for scenario setup and state reads; engine-law assertions never ride on it (they follow REQ-0028.1 and REQ-0028.3), and a new member lands with its typed definition and its citing specs updated in the same change set.
+- REQ-0028.12 WHEN a Pages publish is prepared, THE REPO SHALL treat a green full test suite (build, conformance, e2e) as the best-practice default to run first, not an absolute precondition: the owner may override it, and when several changes are queued the full suite may run at the end of the queue with its result resolved afterwards.
 
 ## Scenarios
 
@@ -176,7 +177,7 @@ Phase 1+ (separate change sets, each following REQ-0028.3):
 ## Deviations
 
 - archean L2 (fixtures beat corpora) is adapted, not adopted as written: this constitution's oracle is the reference data (principle 6; AGENTS.md Tests section), so fixtures apply to feature pins and never replace an oracle load.
-- archean L6 (the fixture owns the boot environment) and L8 (the publish queue) are deferred: boot cost is not yet measured here (the Phase 0 baselines decide whether L6 is needed), and the deploy rule in AGENTS.md (deploy only with e2e passed) already carries L8's shape of "not in every per-change run".
+- archean L6 (the fixture owns the boot environment) and L8 (the publish queue) are deferred: boot cost is not yet measured here (the Phase 0 baselines decide whether L6 is needed), and the deploy rule in AGENTS.md (deploy only with e2e passed) already carries L8's shape of "not in every per-change run". The owner's 2026-12-10 direction records that policy as REQ-0028.12: the full suite before a Pages publish is a best-practice default, not sacred — the owner may override it, and with a queue of changes it may run at the end of the queue with its resolution later.
 - The stack track (REQ-0028.10) lands outside this repo's merge: the permission act is the owner's merge in the stack repo (gating.md's gate-change flow); this spec records the divergence and the routing, it does not perform them.
 
 ## Progress log
