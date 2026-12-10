@@ -126,21 +126,21 @@ executes it. Human review time goes to this section, not the code.
 
 ## Tasks
 
-- [ ] specs/0029 — this spec: the chosen binding set with the reference
+- [x] specs/0029 — this spec: the chosen binding set with the reference
       citations (REQ-0029.1–.6)
-- [ ] src/game/KeyBindings.ts — the defaults table: hail H → T, target T →
+- [x] src/game/KeyBindings.ts — the defaults table: hail H → T, target T →
       N; the comment citations to keys.txt (REQ-0029.1, .2, .3)
-- [ ] src/ui/FlightScreen.ts — the target/hail status messages read the
+- [x] src/ui/FlightScreen.ts — the target/hail status messages read the
       live bindings (statusKey); the no-target hail hint posts as a
       transient message (the orders-hint surface); the T/H comments
       updated (REQ-0029.4)
-- [ ] docs/DESIGN.md §10 — the deviation row: WASD kept, the T/H set
+- [x] docs/DESIGN.md §10 — the deviation row: WASD kept, the T/H set
       adopted, the gaps recorded (REQ-0029.2, .3, .5)
-- [ ] docs/LIMITS.md — the keys.txt gap record; the board-order note
+- [x] docs/LIMITS.md — the keys.txt gap record; the board-order note
       updated (REQ-0029.3)
-- [ ] Unit tests — the defaults pin, the statusKey live reads
+- [x] Unit tests — the defaults pin, the statusKey live reads
       (REQ-0029.1, .4)
-- [ ] e2e — the bound keys fire their commands, the unbound keys do
+- [x] e2e — the bound keys fire their commands, the unbound keys do
       nothing, the options rows and reset read the new defaults
       (REQ-0029.1, .3, .6)
 
