@@ -2713,6 +2713,12 @@ button { font-family: inherit; }
   border-radius: 0;
   overflow: hidden;
   position: relative;
+  /* A stacking context (issue #30 / SPEC-0026): the flight view is one unit
+     under the surfaces that open over it (the ships menu, the map overlay, a
+     fired action's panel — later siblings of .flight-inner, painted above by
+     DOM order), while the pieces inside keep their own order (the warp
+     interlude's z-index: 4 rides over the map and the effects canvas). */
+  z-index: 0;
 }
 
 .flight-header {
@@ -3080,7 +3086,10 @@ button { font-family: inherit; }
    underneath keeps the click that is the Linger gesture), centred: the
    countdown digits, a small label, and the hint copy. The ring layer behind
    the digits is pure CSS — three staggered rings expanding and fading on an
-   infinite loop, procedural, no asset (REQ-0026.4). */
+   infinite loop, procedural, no asset (REQ-0026.4). No z-index on purpose:
+   the surfaces that open over the flight view (the ships menu, the map
+   overlay, a fired action's panel) are later siblings painted by DOM order
+   — a positive z-index here would paint the digits over the ships menu. */
 .warp-interlude {
   position: absolute;
   inset: 0;
@@ -3089,6 +3098,11 @@ button { font-family: inherit; }
   align-content: center;
   gap: 0.35rem;
   pointer-events: none;
+  /* Contained by .flight-inner's stacking context (z-index: 0): inside the
+     flight view the overlay sits over the map and the effects canvas (z-index
+     1); outside it, the surfaces that open over the flight view (the ships
+     menu, the map overlay, a fired action's panel) are later siblings and
+     paint above the whole flight view by DOM order. */
   z-index: 4;
   text-align: center;
 }
