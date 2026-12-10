@@ -34,6 +34,18 @@ as the version check. On a rejected push, fetch, rebase onto the new main, re-ru
 the gates (typecheck, tests, conformance), and push again. Never defer work on
 the theory that someone else holds the repo.
 
+A PR is never merged on a stale base. Immediately before the merge, the
+session owning the branch — or a build task dispatched for it — fetches,
+rebases onto the latest main, re-runs the gates (typecheck, tests,
+conformance) on the new base, and pushes with `--force-with-lease`; then
+the PR merges. The rebase is where base drift and conflicts get resolved,
+never the merge button: in principle the merge is conflict-less, and the
+tree the gates passed on is the tree that lands. A PR that conflicts at
+merge time, or whose gates last ran against an older main, is a procedure
+failure — record it, don't smooth it over. Standing rule in
+`docs/RECONCILIATION.md` § "Rebase before merge", generalising the
+conflict-rebase rule below from conflict-only to always.
+
 An open PR that goes CONFLICTING against main is rebased onto main by the
 session owning the branch, or a build task dispatched for it — the issue timer
 flags it but never touches branches. Resolution is mechanical, per the standing

@@ -167,6 +167,43 @@ was rebased, not rejected. Disclosed behaviour delta: the ships menu now
 follows the live 'abort' binding (SPEC-0012); rebinding 'abort' moves the
 key, clearing it leaves the key inert.
 
+## Rebase before merge — standing rule (2026-12-10)
+
+Owner direction of 2026-12-10, after the spec-number collisions reached
+main: a PR is never merged on a stale base. Immediately before the
+merge, the session owning the branch — or a build task dispatched for it
+(the issue timer never touches branches, per the rule above) — fetches,
+rebases onto the latest main, re-runs the gates (typecheck, unit tests,
+conformance; e2e where the diff touches it) on the new base, and pushes
+with `--force-with-lease`. Then the PR merges.
+
+This generalises the rule above from "a conflicting PR is rebased" to
+"every PR is rebased before it merges": the trigger is no longer a
+CONFLICTING report, it is the merge itself. In principle the merge is
+conflict-less — any drift is resolved on the branch (by the conflict
+rule above when the rebase conflicts), and the merge button is pressed
+only on a tree the gates passed on. A PR that conflicts at merge time,
+or whose gates last ran against an older main, is a procedure failure to
+record in the feedback log, not a merge to smooth over.
+
+Why it matters beyond conflicts: a stale merge is where semantic
+collisions hide. The 2026-12-10 spec-number duplicates (0020, 0022,
+0025 — docs/feedback-log.md) were clean in git's eyes because the
+colliding files had different names, and nothing between branch and main
+compared them. A branch rebased onto main before merge carries main's
+state into the gates, so the checks that compare against main
+(`src/specs-numbering.test.ts`'s merge-collision check, the conformance
+change-set rules) run against the true merge result: the merge result is
+the checked result.
+
+GitHub-side state (checked 2026-12-10): main's protection requires a PR
+but no status checks and no strict mode; the repo disables the "Update
+branch" button (`allow_update_branch: false`), so a branch is brought
+up to date by rebase, not by merging main into it. Mechanically blocking
+stale merges — a minimal required check plus "require branches to be up
+to date before merging" — is an owner decision (it touches the
+in-flight draft PRs) and is not part of this rule.
+
 ## Known gaps kept deliberately
 
 - No weapons / ammo / mining — Milestone 3+.
