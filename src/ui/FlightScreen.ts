@@ -458,6 +458,10 @@ const NPC_ENTRY_RADIUS = 1000;
 // judder; a hold = steer").
 const TAP_HOLD_MS = 220;
 const TAP_DRAG_PX = 8;
+// The target readout's distance is rewritten every frame and flickers while
+// the ship or target moves; the readout refreshes at this interval instead
+// (display only — the assist and the ring fly on the live state).
+const READOUT_THROTTLE_MS = 150;
 // The reference's MAX_THRUST_HELD_FRAMES (Ship.cpp:99) — the thruster-held
 // frame cap the flame scale reads (ThrustHeldFraction = held / 12, Ship.cpp:
 // 3812-3816).
@@ -1080,6 +1084,13 @@ export class FlightScreen {
   private boardOrderButton: HTMLButtonElement | null = null;
   private lastOrdersHidden: boolean | null = null;
   private lastOrdersLabel = '';
+  // The readout's distance is rewritten every frame and flickers while the
+  // ship or target moves; the label is throttled to ~150ms (ordersLabelAt) and
+  // refreshed at once when the target changes (ordersLockName), so re-targeting
+  // never shows a stale readout. Display only — the assist and the ring fly on
+  // the live state.
+  private ordersLabelAt = 0;
+  private ordersLockName = '';
   private lastOrdersRowVisible: boolean | null = null;
   private lastOrderButtonsKey = '';
 
@@ -6172,10 +6183,11 @@ export class FlightScreen {
   // asteroid, per the owner's "this also goes for asteroids" (REQ-0025.1).
   // Null when nothing is selected or the lock is gone — the ship destroyed
   // or left the system, the minable depleted (the gone rules read the
-  // traffic state here, with it). The asteroid's velocities are its own
-  // drift (a minable orbits — its instance velocities read zero, and the
-  // lead falls back to the current position, which is what a mining hold
-  // wants).
+  // traffic state here, with it). An asteroid's velocities are its own: a
+  // regular rock carries its drift, a minable carries its per-step orbital
+  // velocity (SystemScene's stepScene computes it the way the reference's
+  // Minable::Move does), so the lead tracks an orbiting minable instead of
+  // chasing its current spot — the owner's "maintain a decent orbit".
   private lockView(): TargetLockView | null {
     const ship = this.targetShip;
     if (ship && !ship.dead && this.traffic.includes(ship)) {
@@ -6707,12 +6719,21 @@ export class FlightScreen {
     }
     if (!lock) return;
     // The readout: the lock's name, its distance in world units and its
-    // range state (REQ-0025.13) — "Target: <name> — 1240u · in range".
+    // range state (REQ-0025.13) — "Target: <name> — 1240u · in range". The
+    // distance is rewritten every frame and flickers while moving, so the
+    // label is throttled to ~150ms — but a changed target refreshes at once,
+    // so re-targeting never shows a stale readout (and the distance and state
+    // stay consistent, both riding the same write).
     const status = this.currentLockStatus();
     const label = `Target: ${lock.name} — ${Math.round(status.dist)}u · ${lockStateWords(status.state)}`;
-    if (label !== this.lastOrdersLabel) {
+    const now = performance.now();
+    const targetChanged = lock.name !== this.ordersLockName;
+    if (label !== this.lastOrdersLabel
+      && (targetChanged || now - this.ordersLabelAt >= READOUT_THROTTLE_MS)) {
       this.ordersTargetText.textContent = label;
       this.lastOrdersLabel = label;
+      this.ordersLabelAt = now;
+      this.ordersLockName = lock.name;
     }
     // The order buttons are ship-only — they are ship orders (REQ-0018);
     // an asteroid lock shows the readout alone.
