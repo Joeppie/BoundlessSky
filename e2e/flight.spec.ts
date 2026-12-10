@@ -453,3 +453,122 @@ test('Escape in flight opens the ships menu, paused; closing returns to the same
   await expect(menu).toBeHidden();
   await expect(page.locator('.flight-screen')).toBeVisible();
 });
+
+// The warp interlude (issue #30 / SPEC-0026 — beyond the reference: the
+// reference's jump runs straight through). The owner's break: when the entry
+// frames complete, a 5-second countdown opens over the looping warp effect;
+// Space or a click keeps the warp looping (the Linger semantics,
+// owner-confirmed 2026-12-09); the ships menu (#28's surface) opens paused
+// over the break; expiry runs the system switch as before.
+test('the warp interlude breaks the jump: countdown, Linger, ships menu, then the switch', async ({ page }) => {
+  test.setTimeout(240_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
+  await stopShip(page);
+
+  // Plot a course to a direct neighbour and engage the jump (the same flow
+  // as the star-map test).
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  await page.locator('.map-ring[data-system-name="Arcturus"]').click({ force: true });
+  await expect(page.locator('.map-banner')).toContainText('(1 jump away)', { timeout: 10_000 });
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+  await page.keyboard.press('j');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Arcturus system.', { timeout: 15_000 });
+
+  // REQ-0026.1: the interlude opens when the 100 entry frames complete —
+  // the countdown overlay shows over the looping warp effect. The maneuver
+  // phase runs first, so the poll is generous.
+  const interlude = page.locator('.warp-interlude');
+  const countdown = page.locator('.warp-interlude-countdown');
+  await expect(interlude).toBeVisible({ timeout: 90_000 });
+  await expect(countdown).toHaveText(/^\d\.\d$/);
+  // REQ-0026.4: the procedural ring layer — three staggered CSS rings, no
+  // asset behind them.
+  await expect(page.locator('.warp-interlude-ring')).toHaveCount(3);
+
+  // REQ-0026.2 (Space Linger): let the countdown run down, press Space — the
+  // countdown restarts near full and the warp keeps looping.
+  await expect(async () => {
+    const value = parseFloat((await countdown.textContent()) ?? '0');
+    if (!(value < 4.5)) throw new Error('the countdown has not run down yet');
+  }).toPass({ timeout: 10_000, intervals: [100] });
+  await page.keyboard.press(' ');
+  await expect(async () => {
+    const value = parseFloat((await countdown.textContent()) ?? '0');
+    if (!(value >= 4.5)) throw new Error('Space did not restart the countdown');
+  }).toPass({ timeout: 5_000, intervals: [50] });
+
+  // REQ-0026.2 (click Linger): let it run down again, click the map — the
+  // countdown restarts as well.
+  await expect(async () => {
+    const value = parseFloat((await countdown.textContent()) ?? '0');
+    if (!(value < 4.5)) throw new Error('the countdown has not run down yet');
+  }).toPass({ timeout: 10_000, intervals: [100] });
+  await page.locator('.flight-map').click({ position: { x: 40, y: 40 }, force: true });
+  await expect(async () => {
+    const value = parseFloat((await countdown.textContent()) ?? '0');
+    if (!(value >= 4.5)) throw new Error('the click did not restart the countdown');
+  }).toPass({ timeout: 5_000, intervals: [50] });
+
+  // REQ-0026.5/.6: the ships menu (#28's surface) opens paused over the
+  // interlude — the countdown holds while it is open, and Escape closes it
+  // back to the break. Fleet-config view/arrange only: no cargo door in
+  // flight (the footer carries Done alone, as #28 decided).
+  await page.keyboard.press('Escape');
+  const menu = page.locator('.playerinfo-screen');
+  await expect(menu).toBeVisible({ timeout: 10_000 });
+  await expect(menu.locator('.playerinfo-cargo')).toHaveCount(0);
+  const held = await countdown.textContent();
+  await page.waitForTimeout(600);
+  expect(await countdown.textContent(), 'the countdown holds while the menu is open').toBe(held);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden({ timeout: 10_000 });
+
+  // REQ-0026.3: no more Linger — the countdown runs out and the system
+  // switch runs: the destination view builds, then the exit deceleration.
+  await expect(async () => {
+    const kicker = await page.locator('.flight-kicker').allTextContents();
+    if (kicker[0] !== 'Arcturus — flight') throw new Error('not Arcturus yet');
+  }).toPass({ timeout: 30_000, intervals: [250] });
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });
+  // The interlude overlay left with the departure screen — the arrival
+  // view's own overlay stays hidden (the arrival spawns mid-warp: the exit
+  // phase runs, no interlude of its own).
+  await expect(page.locator('.warp-interlude:visible')).toHaveCount(0);
+});
+
+// Saving during warp (issue #30 / SPEC-0026 REQ-0026.7 — the owner's
+// decision 2026-12-10: refuse with a clear message, not the corrupted-save
+// alternative). The Menu button over an interrupted jump keeps the game's
+// warp state (Game.inWarp survives the flight view's unmount — the save is
+// refused in that limbo too), so the refusal reads in the menu's status.
+test('saving during warp is refused with a clear message', async ({ page }) => {
+  test.setTimeout(240_000);
+  await startPilotAndBuyShip(page);
+  await departToFlight(page);
+  await stopShip(page);
+
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeVisible({ timeout: 20_000 });
+  await page.locator('.map-ring[data-system-name="Arcturus"]').click({ force: true });
+  await expect(page.locator('.map-banner')).toContainText('(1 jump away)', { timeout: 10_000 });
+  await page.keyboard.press('m');
+  await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+  await page.keyboard.press('j');
+  await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Arcturus system.', { timeout: 15_000 });
+
+  // Wait for the interlude — the comfortable window over the warp.
+  await expect(page.locator('.warp-interlude')).toBeVisible({ timeout: 90_000 });
+
+  // Menu → Save Game: the save is refused, and the message says why. The
+  // registry is read before and after — the refusal writes no slot.
+  const registryBefore = await page.evaluate(() => window.localStorage.getItem('boundless-sky:save-slots'));
+  await page.locator('.flight-menu-button').click();
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.menu-button--save').click();
+  await expect(page.locator('.menu-status')).toContainText('You cannot save while in warp', { timeout: 10_000 });
+  const registryAfter = await page.evaluate(() => window.localStorage.getItem('boundless-sky:save-slots'));
+  expect(registryAfter, 'the refusal wrote a slot').toBe(registryBefore);
+});

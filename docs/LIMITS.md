@@ -172,6 +172,20 @@ orbital positions, animated asteroids.
   sprite distortion during the phases (the skew/stretch along the heading,
   fade and glow — SPEC-0010) is beyond the reference: a deliberate
   deviation the owner asked for (issue #5, DESIGN.md §10).
+- **The warp interlude** (issue #30 / SPEC-0026 — beyond the reference: the
+  reference's jump runs entry → switch → exit straight through) — when the
+  100 entry frames complete, the system switch waits while the owner's
+  5-second break runs: a countdown over the looping warp effect (the streak
+  layer pulsed in waves + CSS warp rings — procedural, no asset). Space or a
+  click keeps the warp looping (the Linger semantics, owner-confirmed
+  2026-12-09): the countdown restarts; the interlude ends when the countdown
+  expires with no Linger input, and the switch runs as before. The ships
+  menu (#28's surface) opens paused over the break — fleet-config
+  view/arrange only (no passenger interaction, no in-flight outfit swaps —
+  the owner's scope decision of 2026-12-10). Saving during warp is refused
+  with a clear message (the owner's decision: not the corrupted-save
+  alternative). The interlude advances no date of its own — the day between
+  jumps still advances at the system switch.
 - **The in-game date advances** +1 day on game start and on every system
   entry (the reference's `Engine::Place`/`EnterSystem` → `AdvanceDate`). The
   reference also runs daily events and the daily economy on each advance —
@@ -381,9 +395,12 @@ orbital positions, animated asteroids.
   flight view (issue #28 / SPEC-0015 — the owner's choice of the Esc
   destination, not the reference's main menu; the flight state is intact on
   close). The fleet-cargo door is not offered in flight (the footer carries
-  Done alone; the planet-side panel keeps its cargo entry), and there is no
-  in-flight configuration — the warp interlude (issue #30) wants that
-  surface later.
+  Done alone; the planet-side panel keeps its cargo entry). During the warp
+  interlude (issue #30 / SPEC-0026) this is the in-flight ship-management
+  surface — fleet-config view/arrange only: no passenger interaction
+  (passengers are hold entries only) and no in-flight outfit swaps (no
+  reference precedent; its own issue if pursued — the owner's scope decision
+  of 2026-12-10).
 
 ## The Outfitter
 

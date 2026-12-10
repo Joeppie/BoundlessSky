@@ -386,6 +386,12 @@ export interface FlightScreenOptions {
   // was plotted on the star map and no travel destination was picked, the
   // ship's facing and speed at the moment of the jump).
   onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
+  // The warp-state report (issue #30 / SPEC-0026 REQ-0026.7): the app's
+  // save gate reads it to refuse a save in warp with a clear message. True
+  // when the hyperspace sequence begins (the jump entry, or an arrival
+  // screen's exit phase — the warp carries across the onWarp handover),
+  // false when the exit completes. The handover itself does not clear it.
+  onWarpStateChange?: (inWarp: boolean) => void;
   onMenu: () => void;
   // Whether the ship is launching from a planet (the reference's takeoff:
   // velocity 1 u/step in a random heading).
@@ -888,6 +894,38 @@ export function warpStretch(pct: number): WarpStretch {
   };
 }
 
+// The warp interlude (issue #30 / SPEC-0026 — beyond the reference: the
+// reference's DoHyperspaceLogic runs entry → switch → exit straight
+// through). The owner's ask (2026-12-08): "in the game a day passes
+// between warps, so it feels entirely logical that we can take a break
+// there, while warping, have a 5 second timer in the screen" — the
+// interlude is that break: when the entry frames complete, the system
+// switch waits while a 5-second countdown runs and the warp effect loops.
+// The Linger semantics (owner-confirmed 2026-12-09): Space or a click
+// during the interlude keeps the warp looping — the countdown restarts;
+// the interlude ends only when the countdown expires with no Linger
+// input. The engine steps at 1/60 s (STEP_SECONDS), so 5 s is 300 steps.
+export const WARP_INTERLUDE_SECONDS = 5;
+export const WARP_INTERLUDE_STEPS = Math.round(WARP_INTERLUDE_SECONDS / STEP_SECONDS);
+
+// The interlude countdown's copy (REQ-0026.1): the seconds remaining at
+// one decimal place — "5.0" at full, clamped at "0.0". Exported so the
+// unit test pins the copy the overlay reads.
+export function warpInterludeCountdown(stepsRemaining: number): string {
+  const seconds = Math.max(0, stepsRemaining) * STEP_SECONDS;
+  return seconds.toFixed(1);
+}
+
+// The interlude's streak pulse (REQ-0026.4): the wave the streak layer
+// modulates its flow and alpha with while the interlude loops, so the
+// stars flash by in waves. A sinusoid over the elapsed steps in [0, 1] —
+// pure so the unit test pins it. The period is ~78 steps (~1.3 s): a few
+// waves per interlude, not a strobe.
+export const WARP_INTERLUDE_PULSE_PERIOD = 78;
+export function warpInterludePulse(elapsedSteps: number): number {
+  return 0.5 + 0.5 * Math.sin((elapsedSteps / WARP_INTERLUDE_PULSE_PERIOD) * Math.PI * 2);
+}
+
 // The player's autopilot modes — the reference's autoPilot commands
 // (AI.cpp: STOP / LAND / JUMP). Any manual maneuver key cancels them.
 type Autopilot = 'stop' | 'land' | 'jump' | 'approach' | null;
@@ -899,9 +937,12 @@ type Autopilot = 'stop' | 'land' | 'jump' | 'approach' | null;
 type ActiveShipOrder = ShipOrder & { target: TrafficShip };
 
 // The hyperspace phases — the reference's DoHyperspaceLogic: 100 steps of
-// entry (the ship accelerates along its heading, HYPER_A/step), the system
-// switch (handled by the caller via onWarp), then the exit deceleration.
-type HyperspacePhase = 'entering' | 'exiting';
+// entry (the ship accelerates along its heading, HYPER_A/step), then the
+// system switch (handled by the caller via onWarp), then the exit
+// deceleration. The port's deviation (issue #30 / SPEC-0026): between the
+// entry and the switch runs the warp interlude — the owner's 5-second
+// break with the warp effect looping (the 'interlude' phase).
+type HyperspacePhase = 'entering' | 'interlude' | 'exiting';
 
 export class FlightScreen {
   readonly element: HTMLElement;
@@ -918,6 +959,9 @@ export class FlightScreen {
   private getMissionMarkers: (() => Promise<MapMissionMarker[]> | MapMissionMarker[]) | undefined;
   private onLand: (spec: Planet, system: System) => void;
   private onWarp: (system: System, planetName: string | null, facingDeg: number, speed: number) => void;
+  // The warp-state report (issue #30 / SPEC-0026) — optional; the app's save
+  // gate reads it to refuse a save in warp.
+  private onWarpStateChange: ((inWarp: boolean) => void) | undefined;
   private onMenu: () => void;
   private launchedFromPlanet: boolean;
   private arrival: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
@@ -1013,8 +1057,24 @@ export class FlightScreen {
   // The landing sequence (DoLandingLogic): the ship eases toward the planet
   // center while the view "zooms" (the ship sprite scales down).
   private landing: { target: LandableTarget; x: number; y: number; count: number; total: number } | null = null;
-  // The hyperspace sequence (DoHyperspaceLogic).
-  private hyperspace: { phase: HyperspacePhase; count: number; exitV: number } | null = null;
+  // The hyperspace sequence (DoHyperspaceLogic). The interlude (issue #30 /
+  // SPEC-0026) rides the 'interlude' phase: `interludeSteps` counts the break
+  // down (WARP_INTERLUDE_STEPS → 0) and `interludeElapsed` counts up for the
+  // streak pulse's wave position. Both read 0 outside the interlude.
+  private hyperspace: {
+    phase: HyperspacePhase;
+    count: number;
+    exitV: number;
+    interludeSteps: number;
+    interludeElapsed: number;
+  } | null = null;
+  // The warp interlude overlay (issue #30 / SPEC-0026): the countdown, its
+  // copy and the looping ring layer — built once with the view, shown while
+  // the interlude runs. `lastInterludeText` caches the countdown copy so the
+  // per-frame refresh writes the DOM only when the second changes.
+  private warpInterludeEl: HTMLElement | null = null;
+  private warpInterludeCountdownEl: HTMLElement | null = null;
+  private lastInterludeText = '';
   // Planet radii in world units, from the rendered sprite dimensions.
   private planetRadii = new Map<SystemPlanet, number>();
 
@@ -1285,6 +1345,7 @@ export class FlightScreen {
     this.resolveTimerFire = options.resolveTimerFire;
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
+    this.onWarpStateChange = options.onWarpStateChange;
     this.onMenu = options.onMenu;
     this.launchedFromPlanet = options.launchedFromPlanet !== false;
     this.arrival = options.arrival ?? null;
@@ -1357,6 +1418,14 @@ export class FlightScreen {
     // canvas — the backdrop's context is behind the screens and paused here;
     // see src/render/EffectsLayer.ts).
     this.effects = new EffectsLayer(mapWrap);
+
+    // The warp interlude overlay (issue #30 / SPEC-0026): the countdown and
+    // its hint copy over the map, with a looping ring layer behind the digits.
+    // Built once with the view, hidden until the interlude runs (shown/hidden
+    // by showWarpInterlude/hideWarpInterlude). Pointer-transparent — the map
+    // underneath keeps the click that is the Linger gesture (handleSteerDown).
+    this.buildWarpInterlude();
+    mapWrap.appendChild(this.warpInterludeEl!);
 
     // --- the bottom HUD — five logical groups, not a web page (the owner:
     // "the bottom parts of the interface feel very wrong, too html-y" →
@@ -1686,7 +1755,14 @@ export class FlightScreen {
         phase: 'exiting',
         count: HYPERSPACE_ENTRY_STEPS,
         exitV: hyperspaceExitVelocity(this.physics),
+        interludeSteps: 0,
+        interludeElapsed: 0,
       };
+      // The warp carries across the onWarp handover (issue #30 / SPEC-0026
+      // REQ-0026.7): the arrival screen spawns mid-warp (the exit phase), so
+      // the app's warp flag is (re)set true here — it clears when this exit
+      // completes (stepHyperspace's onWarpStateChange(false)).
+      this.onWarpStateChange?.(true);
       return;
     }
     // The reference's takeoff (Engine::Place): the ship launches from the
@@ -2342,6 +2418,84 @@ export class FlightScreen {
     this.mapSvg.appendChild(warp);
   }
 
+  // The warp interlude overlay (issue #30 / SPEC-0026): the countdown digits
+  // and the hint copy over the map, with a looping ring layer behind them. The
+  // rings are pure CSS (the `warp-interlude-ring` keyframes) — procedural, no
+  // asset (REQ-0026.4); the streak layer underneath keeps streaming at full
+  // hyperspace percentage (hyperspacePct reads 1 through the interlude), pulsed
+  // by updateWarpStreaks so the stars flash by in waves.
+  private buildWarpInterlude(): void {
+    const overlay = document.createElement('div');
+    overlay.className = 'warp-interlude';
+    overlay.style.display = 'none';
+
+    const rings = document.createElement('div');
+    rings.className = 'warp-interlude-rings';
+    // Three staggered rings so the loop reads as continuous expansion, not a
+    // single pulse — the CSS animation-delay staggers them by a third.
+    for (let i = 0; i < 3; i += 1) {
+      const ring = document.createElement('div');
+      ring.className = 'warp-interlude-ring';
+      ring.style.animationDelay = `${(i / 3).toFixed(2)}s`;
+      rings.appendChild(ring);
+    }
+
+    const countdown = document.createElement('div');
+    countdown.className = 'warp-interlude-countdown';
+    countdown.textContent = warpInterludeCountdown(WARP_INTERLUDE_STEPS);
+    this.warpInterludeCountdownEl = countdown;
+
+    const label = document.createElement('div');
+    label.className = 'warp-interlude-label';
+    label.textContent = 'warp interlude';
+
+    const hint = document.createElement('div');
+    hint.className = 'warp-interlude-hint';
+    hint.textContent = 'Space or click to keep warping · Esc for the ships menu';
+
+    overlay.append(rings, countdown, label, hint);
+    this.warpInterludeEl = overlay;
+  }
+
+  // Show the interlude overlay and reset its countdown copy (the Linger reset
+  // calls this too — the digits snap back to 5.0).
+  private showWarpInterlude(): void {
+    if (!this.warpInterludeEl) return;
+    this.warpInterludeEl.style.display = '';
+    this.lastInterludeText = '';
+    this.updateWarpInterlude();
+  }
+
+  private hideWarpInterlude(): void {
+    if (!this.warpInterludeEl) return;
+    this.warpInterludeEl.style.display = 'none';
+    this.lastInterludeText = '';
+  }
+
+  // The per-frame countdown refresh: the copy changes once a tenth of a
+  // second, so the DOM is written only when the formatted string changes.
+  private updateWarpInterlude(): void {
+    if (!this.warpInterludeEl || this.warpInterludeEl.style.display === 'none') return;
+    if (!this.hyperspace || this.hyperspace.phase !== 'interlude') return;
+    const text = warpInterludeCountdown(this.hyperspace.interludeSteps);
+    if (text !== this.lastInterludeText && this.warpInterludeCountdownEl) {
+      this.warpInterludeCountdownEl.textContent = text;
+      this.lastInterludeText = text;
+    }
+  }
+
+  // The Linger gesture (REQ-0026.2): Space or a click during the interlude
+  // keeps the warp looping — the countdown restarts from full. No-op outside
+  // the interlude phase. The confirmation sound is the caller's: a held
+  // Space repeats the key at the OS rate, and the sound rides the discrete
+  // presses and clicks only.
+  private lingerWarp(): void {
+    if (!this.hyperspace || this.hyperspace.phase !== 'interlude') return;
+    this.hyperspace.interludeSteps = WARP_INTERLUDE_STEPS;
+    this.hyperspace.interludeElapsed = 0;
+    this.showWarpInterlude();
+  }
+
   // The hyperspace percentage (the reference's GetHyperspacePercentage / 100,
   // Engine.cpp:1667): ramps 0→1 over the 100 entry frames, then 1→0 over the
   // exit deceleration.
@@ -2377,9 +2531,19 @@ export class FlightScreen {
     }
     const width = this.mapRect.width || 1200;
     const height = this.mapRect.height || 800;
+    // The interlude's wave (issue #30 / SPEC-0026 REQ-0026.4): while the
+    // interlude loops, the streak flow and alpha ride a sinusoid so the stars
+    // flash by in waves. Outside the interlude the pulse is 1 — no change to
+    // the reference's entry/exit look.
+    const pulsing = this.hyperspace?.phase === 'interlude';
+    const pulse = pulsing && this.hyperspace
+      ? warpInterludePulse(this.hyperspace.interludeElapsed)
+      : 1;
+    const flowMod = pulsing ? 0.7 + 0.6 * pulse : 1;
+    const alphaMod = pulsing ? 0.75 + 0.5 * pulse : 1;
     // px per frame: the ship's own motion at the view zoom plus the
     // percentage-squared flow the reference's blur amplification gives.
-    const flow = pct * pct * 30 + pct * 2;
+    const flow = (pct * pct * 30 + pct * 2) * flowMod;
     const baseElong = pct * speed * this.zoom() * 0.9 + pct * pct * 140;
     for (let i = 0; i < this.warpSeeds.length; i += 1) {
       const s = this.warpSeeds[i];
@@ -2390,7 +2554,7 @@ export class FlightScreen {
       if (s.y < -60) s.y += height + 120;
       if (s.y > height + 60) s.y -= height + 120;
       const elong = baseElong * (0.5 + s.jit);
-      const alpha = (0.05 + 0.55 * pct) * (4 / (4 + elong / 6));
+      const alpha = (0.05 + 0.55 * pct) * (4 / (4 + elong / 6)) * alphaMod;
       const line = this.warpLines[i];
       line.setAttribute('x1', s.x.toFixed(1));
       line.setAttribute('y1', s.y.toFixed(1));
@@ -4466,8 +4630,10 @@ export class FlightScreen {
 
     // The target (:69-85): entering hyperspace or holding the jump command →
     // the jump target (the minimap lingers 300 frames); otherwise the travel
-    // plan's back.
-    const entering = this.hyperspace?.phase === 'entering';
+    // plan's back. The interlude (issue #30 / SPEC-0026) is part of the jump,
+    // so it keeps the target up too — the ship is still committed to it.
+    const entering = this.hyperspace?.phase === 'entering'
+      || this.hyperspace?.phase === 'interlude';
     const preparing = this.autopilot === 'jump' && !!this.warpTarget;
     let next: string | null = null;
     if (entering || preparing) {
@@ -5413,11 +5579,16 @@ export class FlightScreen {
       phase: 'entering',
       count: 0,
       exitV: hyperspaceExitVelocity(this.physics),
+      interludeSteps: 0,
+      interludeElapsed: 0,
     };
     this.autopilot = null;
     // The handover ends any active ship order (REQ-0018.8's target-lost arm
     // would end it on arrival; the jump ends it now).
     this.order = null;
+    // The warp-state report (issue #30 / SPEC-0026 REQ-0026.7): the app's save
+    // gate reads it — a save attempted in warp is refused with a clear message.
+    this.onWarpStateChange?.(true);
     // The reference's departure sound the moment the flagship begins entering
     // hyperspace (Engine.cpp:1801-1820): "hyperdrive" for a hyperdrive ship.
     // The flagship plays no arrival sound — the reference's "hyperdrive in" is
@@ -5445,17 +5616,30 @@ export class FlightScreen {
       this.state.x += this.state.vx;
       this.state.y += this.state.vy;
       if (this.hyperspace.count >= HYPERSPACE_ENTRY_STEPS) {
-        const target = this.warpTarget!;
-        const speed = this.state.speed;
-        // The onWarp handover carries facing in degrees (the screen
-        // boundary); the arrival side converts back to angle steps.
-        const shipFacing = stepsToDegrees(this.state.facing);
-        // Clear the phase first: the handover replaces this screen (and
-        // unmounts it), and no further step may run the jump again.
-        this.hyperspace = null;
-        // The system switch is the caller's: it advances the date and builds
-        // the destination's flight view with the arrival parameters.
-        this.onWarp(target.system, target.planetName, shipFacing, speed);
+        // The interlude (issue #30 / SPEC-0026 REQ-0026.1 — the port's
+        // deviation): instead of the system switch right here, the break
+        // opens — the 5-second countdown runs and the warp effect loops.
+        // The switch waits for the interlude to expire (finishWarpInterlude).
+        this.hyperspace.phase = 'interlude';
+        this.hyperspace.interludeSteps = WARP_INTERLUDE_STEPS;
+        this.hyperspace.interludeElapsed = 0;
+        this.showWarpInterlude();
+      }
+      return;
+    }
+    if (this.hyperspace.phase === 'interlude') {
+      // The break (REQ-0026.1/.2): the ship coasts at the speed the entry
+      // frames reached — the streaks keep streaming at full percentage —
+      // while the countdown steps down and the pulse waves the stars. The
+      // Linger gesture (Space / click) restarts the countdown (lingerWarp);
+      // expiry runs the system switch as before (REQ-0026.3).
+      this.hyperspace.interludeSteps -= 1;
+      this.hyperspace.interludeElapsed += 1;
+      this.state.x += this.state.vx;
+      this.state.y += this.state.vy;
+      if (this.hyperspace.interludeSteps <= 0) {
+        this.hyperspace.interludeSteps = 0;
+        this.finishWarpInterlude();
       }
       return;
     }
@@ -5473,9 +5657,32 @@ export class FlightScreen {
       this.state.vy = facing.y * this.hyperspace.exitV;
       this.state.speed = this.hyperspace.exitV;
       this.hyperspace = null;
+      // The warp is over (REQ-0026.7): the app's save gate reads the flag
+      // again — saves are refused only while the ship is in warp.
+      this.onWarpStateChange?.(false);
     }
     this.state.x += this.state.vx;
     this.state.y += this.state.vy;
+  }
+
+  // The interlude's expiry (REQ-0026.3): the system switch the entry phase
+  // used to run straight into — the same onWarp handover, carrying the speed
+  // the ship reached (the interlude coasts, it does not change the speed).
+  // The warp carries across the handover: the app's warp flag stays set until
+  // the arrival screen's exit completes (onWarpStateChange).
+  private finishWarpInterlude(): void {
+    const target = this.warpTarget!;
+    const speed = this.state.speed;
+    // The onWarp handover carries facing in degrees (the screen
+    // boundary); the arrival side converts back to angle steps.
+    const shipFacing = stepsToDegrees(this.state.facing);
+    this.hideWarpInterlude();
+    // Clear the phase first: the handover replaces this screen (and
+    // unmounts it), and no further step may run the jump again.
+    this.hyperspace = null;
+    // The system switch is the caller's: it advances the date and builds
+    // the destination's flight view with the arrival parameters.
+    this.onWarp(target.system, target.planetName, shipFacing, speed);
   }
 
   // --- the landing sequence (DoLandingLogic) ---------------------------------
@@ -6548,6 +6755,7 @@ export class FlightScreen {
       );
     }
     this.updateWarpStreaks();
+    this.updateWarpInterlude();
   }
 
   // The HUD navigation line — the reference's "navigation mode" +
@@ -6588,7 +6796,13 @@ export class FlightScreen {
       // modeled — the ship is left drifting with the destroyed message.
       text = 'destroyed';
     } else if (this.hyperspace) {
-      text = this.hyperspace.phase === 'entering' ? 'entering hyperspace…' : 'exiting hyperspace…';
+      // The interlude (issue #30 / SPEC-0026) reads as its own state — the
+      // countdown overlay carries the running part.
+      text = this.hyperspace.phase === 'entering'
+        ? 'entering hyperspace…'
+        : this.hyperspace.phase === 'interlude'
+          ? 'warp interlude'
+          : 'exiting hyperspace…';
     } else if (this.landing) {
       text = 'landing…';
     } else if (this.order) {
@@ -6966,6 +7180,15 @@ export class FlightScreen {
 
   private handleSteerDown(event: PointerEvent): void {
     if (!this.system || !this.physics || !this.mapSvg) return;
+    // The warp interlude's Linger (issue #30 / SPEC-0026 REQ-0026.2): a click
+    // on the map during the interlude keeps the warp looping — the countdown
+    // restarts. No steering gesture runs in the interlude (the ship is
+    // committed to the jump), so this stands in for the hyperspace guard below.
+    if (this.hyperspace?.phase === 'interlude') {
+      this.audio.play('soft');
+      this.lingerWarp();
+      return;
+    }
     if (this.hyperspace || this.landing || this.mapOpen) return;
     const target = event.target as Element;
     // Planets, ships and asteroids are click surfaces — a press on them
@@ -7170,6 +7393,19 @@ export class FlightScreen {
     // not reach the ship underneath.
     if (this.parley) {
       if (event.key === 'Escape') this.closeParley();
+      return true;
+    }
+
+    // The warp interlude's Linger (issue #30 / SPEC-0026 REQ-0026.2): Space
+    // during the interlude keeps the warp looping — the countdown restarts.
+    // keys.txt binds nothing to Space in the flight view (SPEC-0006), so this
+    // is the key's only job here; the overlays above already took the keyboard.
+    // A held Space repeats at the OS rate — the repeat keeps the warp looping
+    // too, but the confirmation sound rides the discrete presses only.
+    if (this.hyperspace?.phase === 'interlude' && event.key === ' ') {
+      event.preventDefault();
+      if (!event.repeat) this.audio.play('soft');
+      this.lingerWarp();
       return true;
     }
 

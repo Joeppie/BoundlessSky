@@ -40,6 +40,11 @@ import {
   WARP_SKEW_DEG,
   WARP_SQUEEZE_ACROSS,
   WARP_STRETCH_ALONG,
+  WARP_INTERLUDE_SECONDS,
+  WARP_INTERLUDE_STEPS,
+  WARP_INTERLUDE_PULSE_PERIOD,
+  warpInterludeCountdown,
+  warpInterludePulse,
   warpStretch,
   type MiniMapPointerSlot,
   type SpritePlaceholderKind,
@@ -573,5 +578,49 @@ describe('the flagship\'s warp distortion (issue #5, SPEC-0010)', () => {
     expect(WARP_SQUEEZE_ACROSS).toBe(0.18);
     expect(WARP_SKEW_DEG).toBe(5);
     expect(WARP_FADE).toBe(0.22);
+  });
+});
+
+describe('the warp interlude (issue #30 / SPEC-0026)', () => {
+  it('ships the owner\'s 5-second break at the engine step rate', () => {
+    // The owner's ask (issue #30, 2026-12-08): "have a 5 second timer in the
+    // screen". The engine steps at 1/60 s, so the break is 300 steps.
+    expect(WARP_INTERLUDE_SECONDS).toBe(5);
+    expect(WARP_INTERLUDE_STEPS).toBe(300);
+  });
+
+  it('formats the countdown at one decimal place, clamped at zero', () => {
+    // REQ-0026.1: the countdown the overlay reads — "5.0" at full, one
+    // decimal as it runs down, "0.0" clamped (the copy the e2e polls).
+    expect(warpInterludeCountdown(WARP_INTERLUDE_STEPS)).toBe('5.0');
+    expect(warpInterludeCountdown(150)).toBe('2.5');
+    expect(warpInterludeCountdown(1)).toBe('0.0');
+    expect(warpInterludeCountdown(0)).toBe('0.0');
+    expect(warpInterludeCountdown(-30)).toBe('0.0');
+  });
+
+  it('waves the streaks in [0, 1] over the interlude pulse period', () => {
+    // REQ-0026.4: the pulse modulates the streak flow and alpha so the stars
+    // flash by in waves while the interlude loops. A sinusoid in [0, 1] with
+    // the period the copy cites — a few waves per 5-second break, not a
+    // strobe.
+    expect(WARP_INTERLUDE_PULSE_PERIOD).toBe(78);
+    for (let i = 0; i <= WARP_INTERLUDE_STEPS; i += 7) {
+      const pulse = warpInterludePulse(i);
+      expect(pulse).toBeGreaterThanOrEqual(0);
+      expect(pulse).toBeLessThanOrEqual(1);
+    }
+    // One full period returns to the start value.
+    expect(warpInterludePulse(0)).toBeCloseTo(warpInterludePulse(WARP_INTERLUDE_PULSE_PERIOD), 6);
+    // The extremes are reached within one period.
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = 0; i < WARP_INTERLUDE_PULSE_PERIOD; i += 1) {
+      const pulse = warpInterludePulse(i);
+      min = Math.min(min, pulse);
+      max = Math.max(max, pulse);
+    }
+    expect(min).toBeLessThan(0.05);
+    expect(max).toBeGreaterThan(0.95);
   });
 });

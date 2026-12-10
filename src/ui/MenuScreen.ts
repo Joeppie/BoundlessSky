@@ -47,12 +47,14 @@ export class MenuScreen {
   private onNewPilot: () => void;
   private onContinue: () => void;
   private onQuit: () => void;
-  // Save writes the running game to the current slot and reports whether it
-  // landed; Load opens the save-slot screen (the app swaps this screen out);
+  // Save writes the running game to the current slot and returns the refusal
+  // message when it did not land (null when it did — the menu says "Game
+  // saved."); the warp refusal of issue #30 / SPEC-0026 rides this return.
+  // Load opens the save-slot screen (the app swaps this screen out);
   // ContinueRecent loads the most recently saved slot and returns a status
   // message on failure (null when the game resumed — the menu is replaced);
   // Options opens the options screen (the app swaps this screen out).
-  private onSave: () => boolean;
+  private onSave: () => string | null;
   private onLoad: () => void;
   private onContinueRecent: () => Promise<string | null>;
   private onOptions: () => void;
@@ -63,7 +65,7 @@ export class MenuScreen {
     onNewPilot: () => void,
     onContinue: () => void,
     onQuit: () => void,
-    onSave: () => boolean,
+    onSave: () => string | null,
     onLoad: () => void,
     onContinueRecent: () => Promise<string | null>,
     onOptions: () => void,
@@ -241,8 +243,10 @@ export class MenuScreen {
 
   private clickSave(): void {
     if (this.saveButton.disabled) return;
-    const saved = this.onSave();
-    this.setStatus(saved ? 'Game saved.' : 'Could not save — the storage or the slot is unavailable.');
+    // The app returns the refusal message when the save did not land (null
+    // when it did) — the warp refusal of issue #30 / SPEC-0026 reads here.
+    const refusal = this.onSave();
+    this.setStatus(refusal ?? 'Game saved.');
     // A landed save makes the slot list available right away.
     this.loadButton.disabled = listSlots().length === 0;
   }

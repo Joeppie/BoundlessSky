@@ -141,6 +141,16 @@ export class Game {
   // The current flight view, for the swarm/performance hooks; stale between
   // flights (the spawner guards on the view's own destroyed flag).
   private flightView: FlightScreen | null = null;
+  // Whether the game is in warp (issue #30 / SPEC-0026 REQ-0026.7): the
+  // flight view reports its hyperspace sequence through onWarpStateChange —
+  // true from the jump entry (and across the onWarp handover, which the
+  // arrival view's exit phase carries on), false when the exit completes.
+  // The save gate reads it to refuse a save in warp with a clear message; it
+  // clears at the planet menu (landing / continue) and when a fresh flight
+  // view is built. The flag deliberately survives the flight view's unmount
+  // while the menu stands over an interrupted jump: the save is refused in
+  // that limbo too, and the warp message is the honest reason.
+  private inWarp = false;
   private data: LoadedGameData | null = null;
   private player = new PlayerInfo();
   private starting = false;
@@ -431,6 +441,9 @@ export class Game {
   // any offerable mission's conversation (PlanetPanel.cpp:186-198).
   private enterPlanetMenu(): void {
     this.resumeScene = 'planet';
+    // Landing ends the warp (issue #30 / SPEC-0026 REQ-0026.7): the save gate
+    // reads inWarp, and a landed player is no longer in warp.
+    this.inWarp = false;
     // The planet menu is a surface change: a panel's or the flight view's
     // pending offer return does not ride along, and the in-flight lists
     // (the reference's, cleared by CreateMissions at the landing,
@@ -639,6 +652,10 @@ export class Game {
     arrival?: { facingDeg: number; targetPlanetName: string | null; speed: number } | null,
   ): FlightScreen {
     this.resumeScene = 'space';
+    // A fresh flight view starts out of warp (issue #30 / SPEC-0026): the
+    // arrival view's exit phase reports the carried warp through
+    // onWarpStateChange once its scene loads (spawnShip).
+    this.inWarp = false;
     const screen = new FlightScreen({
       audio: this.audio,
       player: this.player,
@@ -718,6 +735,11 @@ export class Game {
         // (MainPanel.cpp:109-121: transition first, then entering) runs
         // from the lists built here.
         void this.runInFlightOffers({ facingDeg, targetPlanetName: planetName, speed });
+      },
+      // The warp-state report (issue #30 / SPEC-0026 REQ-0026.7): the save
+      // gate reads this.inWarp to refuse a save in warp with a clear message.
+      onWarpStateChange: (inWarp) => {
+        this.inWarp = inWarp;
       },
       // Esc in flight has no Game-level destination: FlightScreen opens the
       // paused ships-menu overlay itself (issue #28 / SPEC-0015).
@@ -2358,17 +2380,27 @@ export class Game {
 
   // Save the running game into the CURRENT slot (the reference's
   // PlayerInfo::Save writes the same substance to the pilot's file). Returns
-  // whether the save landed — the menu reports a refusal (no pilot, no slot,
-  // not landed, storage unavailable).
-  private saveGame(): boolean {
+  // null when the save landed, else the refusal message for the menu to
+  // report (no pilot, no slot, not landed, storage unavailable — and, in
+  // warp, the warp refusal of issue #30 / SPEC-0026 REQ-0026.7).
+  private saveGame(): string | null {
+    // The warp refusal (issue #30, owner decision 2026-12-10: refuse with a
+    // clear message — not the corrupted-save alternative). A save in warp
+    // would write a resume-in-space blob with no precise state (SPEC-0013.5),
+    // and the owner's rule is that the break is for the fleet view, not the
+    // save file.
+    if (this.inWarp) return 'You cannot save while in warp — land at a planet first.';
     // The manual save rides the same gate as the silent one — the reference's
     // CanBeSaved gates both (PlayerInfo.cpp:5621-5624): no save while not
     // landed (issue #29).
-    if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return false;
+    if (!canAutoSave(this.player, this.currentSlot, this.resumeScene))
+      return 'Could not save — the storage or the slot is unavailable.';
     // The economy snapshot rides the blob (the reference's GameData::Save
     // writes the supplies and the purchases into the same save file,
     // GameData.cpp:384-415).
-    return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot());
+    return writeSlot(this.currentSlot!, this.player, this.resumeScene, undefined, this.economy?.snapshot())
+      ? null
+      : 'Could not save — the storage or the slot is unavailable.';
   }
 
   // --- the save-slot screen (the reference's LoadPanel is the content model) ---
