@@ -1,0 +1,24 @@
+# Minimal required check for main (owner decision 2026-12-10, with PR #65):
+# the two hard rules (typecheck + unit suite) against the reference data the
+# tests read. E2E stays a local/pre-merge gate (conformance:full R3); the
+# spec-number gate from PR #65 rides the unit suite.
+name: gates
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reference data (shallow submodule at the pinned tag)
+        run: git submodule update --init --depth 1 endless-sky
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
