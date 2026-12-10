@@ -15,7 +15,7 @@ export interface TouchControlsOptions {
 }
 
 // The Fire button's lock-ring state (SPEC-0025 REQ-0025.14): no ring
-// without a lock, a ring while the lock is outside the reach band, a bright
+// without a lock, a ring while the lock is outside the firing reach, a bright
 // solid ring while inside it.
 export type LockRingState = 'none' | 'out' | 'in';
 

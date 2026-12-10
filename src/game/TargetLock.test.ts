@@ -1,13 +1,14 @@
-// The target-lock assist's pure logic (issue #61 / SPEC-0025): the band and
-// the range states, the hold-station margin rule, the close steering and the
-// two entry points. The view's wiring (the engagement gates, the Approach
-// autopilot, the readout, the indicators) rides e2e/target-lock.spec.ts;
-// these tests hold the commands at behavior level, the way ShipOrders.test.ts
-// holds the orders.
+// The target-lock assist's pure logic (issue #61 / SPEC-0025): the reach
+// and the range states, the hold-station margin rule, the close steering
+// and the two entry points. The view's wiring (the engagement gates, the
+// Approach autopilot, the readout, the indicators) rides e2e/target-lock.
+// spec.ts; these tests hold the commands at behavior level, the way
+// ShipOrders.test.ts holds the orders.
 //
-// Conventions (the flight sim's): 0 degrees is up, clockwise positive; screen
-// coordinates are y-down, so a target "ahead" of a ship facing 0 sits at
-// negative y.
+// Conventions (the flight sim's): 0 degrees is up, clockwise positive;
+// screen coordinates are y-down, so a target "ahead" of a ship facing 0
+// sits at negative y. The firing reach is the longest weapon range (the
+// tests use 500 unless they say otherwise).
 import { describe, it, expect } from 'vitest';
 import {
   ASSIST_CHASE_LIMIT,
@@ -21,7 +22,6 @@ import {
   closeOnLock,
   holdStationInput,
   lockAimDeg,
-  lockBand,
   lockStatus,
   targetLockAssistInput,
 } from './TargetLock';
@@ -95,33 +95,35 @@ describe('the constants (the owner\'s decisions, issue #61)', () => {
   });
 });
 
-describe('lockBand (REQ-0025.2)', () => {
-  it('is 1.5× the longest weapon range — the reference\'s reach band', () => {
-    expect(lockBand(500)).toBeCloseTo(750);
-  });
-
-  it('reads zero unarmed — every distance is out of range', () => {
-    expect(lockBand(0)).toBe(0);
+describe('the lock view (REQ-0025.1)', () => {
+  it('carries the kind — a ship lock or an asteroid lock', () => {
+    // The view reads the kind: the ship lock takes precedence and carries
+    // the order buttons; the asteroid lock (the owner: "this also goes for
+    // asteroids") shows the readout alone.
+    const shipLock: LockKind = lock(0, -300).kind;
+    const rockLock: LockKind = lock(0, -300, { kind: 'asteroid' }).kind;
+    expect(shipLock).toBe('ship');
+    expect(rockLock).toBe('asteroid');
   });
 });
 
 describe('lockStatus (REQ-0025.2, REQ-0025.6)', () => {
-  const band = 750; // maxRange 500.
+  const reach = 500; // the longest weapon range.
 
   it('reads none without a lock, and none for a gone lock', () => {
     expect(lockStatus(ship(), null, 500).state).toBe<LockRangeState>('none');
     expect(lockStatus(ship(), lock(0, -100, { gone: true }), 500).state).toBe('none');
   });
 
-  it('reads in range inside the band', () => {
-    const status: LockStatus = lockStatus(ship(), lock(0, -700), 500);
+  it('reads in range inside the firing reach', () => {
+    const status: LockStatus = lockStatus(ship(), lock(0, -400), 500);
     expect(status.state).toBe('in-range');
-    expect(status.dist).toBeCloseTo(700);
-    expect(status.band).toBe(band);
+    expect(status.dist).toBeCloseTo(400);
+    expect(status.reach).toBe(reach);
   });
 
-  it('reads out of range outside the band but within the chase bound', () => {
-    expect(lockStatus(ship(), lock(0, -1000), 500).state).toBe('out-of-range');
+  it('reads out of range outside the reach but within the chase bound', () => {
+    expect(lockStatus(ship(), lock(0, -600), 500).state).toBe('out-of-range');
     // The bound's edge reads out of range, not out of reach.
     expect(lockStatus(ship(), lock(0, -4000), 500).state).toBe('out-of-range');
   });
@@ -135,40 +137,28 @@ describe('lockStatus (REQ-0025.2, REQ-0025.6)', () => {
   });
 });
 
-describe('the lock view (REQ-0025.1)', () => {
-  it('carries the kind — a ship lock or an asteroid lock', () => {
-    // The view reads the kind: the ship lock takes precedence and carries
-    // the order buttons; the asteroid lock (the owner: "this also goes for
-    // asteroids") shows the readout alone.
-    const shipLock: LockKind = lock(0, -300).kind;
-    const rockLock: LockKind = lock(0, -300, { kind: 'asteroid' }).kind;
-    expect(shipLock).toBe('ship');
-    expect(rockLock).toBe('asteroid');
-  });
-});
-
 describe('holdStationInput (REQ-0025.5)', () => {
   // The aim straight ahead: the lead of a target directly ahead with any
   // lateral-free velocity reads 0 degrees.
   const aimAhead = 0;
 
-  it('thrusts when the gap is projected to leave the band within the margin', () => {
-    // Ahead at 700 (band 750), the lock moves away at 10/step: the gap
-    // exits the band in (750-700)/10 = 5 steps — within the 90-step margin.
-    const input = holdStationInput(ship(), physics(), lock(0, -700, { vy: -10 }), 750, aimAhead);
+  it('thrusts when the gap is projected to leave the reach within the margin', () => {
+    // Ahead at 480 (reach 500), the lock moves away at 10/step: the gap
+    // exits the reach in (500-480)/10 = 2 steps — within the 90-step margin.
+    const input = holdStationInput(ship(), physics(), lock(0, -480, { vy: -10 }), 500, aimAhead);
     expect(input.thrust).toBe(true);
     expect(input.reverse).toBe(false);
   });
 
   it('coasts when the exit projection is beyond the margin', () => {
-    // The same gap, a 0.5/step drift: (750-700)/0.5 = 100 steps > 90.
-    const input = holdStationInput(ship(), physics(), lock(0, -700, { vy: -0.5 }), 750, aimAhead);
+    // The same gap, a 0.2/step drift: (500-480)/0.2 = 100 steps > 90.
+    const input = holdStationInput(ship(), physics(), lock(0, -480, { vy: -0.2 }), 500, aimAhead);
     expect(input.thrust).toBe(false);
   });
 
   it('coasts at matched velocities (the gap neither grows nor shrinks)', () => {
     // Both move up at 5/step: sep = 0 — the owner's "match it speed".
-    const input = holdStationInput(ship(0, 0, -5), physics(), lock(0, -700, { vy: -5 }), 750, aimAhead);
+    const input = holdStationInput(ship(0, 0, -5), physics(), lock(0, -480, { vy: -5 }), 500, aimAhead);
     expect(input.thrust).toBe(false);
     expect(input.reverse).toBe(false);
   });
@@ -176,14 +166,14 @@ describe('holdStationInput (REQ-0025.5)', () => {
   it('reverses when the gap is projected to fall below the floor within the margin', () => {
     // Ahead at 300, closing at 10/step: the floor (150) is (300-150)/10 = 15
     // steps off — within the margin.
-    const input = holdStationInput(ship(0, 0, -10), physics(), lock(0, -300), 750, aimAhead);
+    const input = holdStationInput(ship(0, 0, -10), physics(), lock(0, -300), 500, aimAhead);
     expect(input.reverse).toBe(true);
     expect(input.thrust).toBe(false);
   });
 
   it('coasts at the floor projection when the hull has no reverse thrusters', () => {
     const hull = physics({ reverseThrust: 0, reverseAcceleration: 0 });
-    const input = holdStationInput(ship(0, 0, -10), hull, lock(0, -300), 750, aimAhead);
+    const input = holdStationInput(ship(0, 0, -10), hull, lock(0, -300), 500, aimAhead);
     expect(input.reverse).toBe(false);
     expect(input.thrust).toBe(false);
   });
@@ -192,7 +182,7 @@ describe('holdStationInput (REQ-0025.5)', () => {
     // Facing down (180), the lock ahead-up at 700 drifting away: the margin
     // says thrust, but the facing guard withholds it — the turn owns the
     // step.
-    const input = holdStationInput(ship(180), physics(), lock(0, -700, { vy: -10 }), 750, aimAhead);
+    const input = holdStationInput(ship(180), physics(), lock(0, -700, { vy: -10 }), 500, aimAhead);
     expect(input.thrust).toBe(false);
     expect(input.turn).not.toBe(0);
   });
@@ -200,7 +190,7 @@ describe('holdStationInput (REQ-0025.5)', () => {
   it('turns toward the aim', () => {
     // The lock sits to the right (east) of a ship facing up: the aim leans
     // right, the turn commands right.
-    const input = holdStationInput(ship(0), physics(), lock(300, 0), 750, 90);
+    const input = holdStationInput(ship(0), physics(), lock(300, 0), 500, 90);
     expect(input.turn).toBeGreaterThan(0);
   });
 });
@@ -235,16 +225,16 @@ describe('targetLockAssistInput (REQ-0025.3-6)', () => {
     expect(input.turn).toBe(0);
   });
 
-  it('closes outside the band but within the bound', () => {
-    // 1000 out, band 750: the close steering thrusts toward the target.
+  it('closes outside the reach but within the bound', () => {
+    // 1000 out, reach 500: the close steering thrusts toward the target.
     const input = targetLockAssistInput(ship(), physics(), lock(0, -1000), 500, 300);
     expect(input.thrust).toBe(true);
   });
 
-  it('holds station inside the band', () => {
-    // 700 out (band 750), the lock drifting away at 10/step: the margin
+  it('holds station inside the reach', () => {
+    // 480 out (reach 500), the lock drifting away at 10/step: the margin
     // rule thrusts.
-    const input = targetLockAssistInput(ship(), physics(), lock(0, -700, { vy: -10 }), 500, 300);
+    const input = targetLockAssistInput(ship(), physics(), lock(0, -480, { vy: -10 }), 500, 300);
     expect(input.thrust).toBe(true);
   });
 });
@@ -256,16 +246,97 @@ describe('approachLockInput (REQ-0025.8)', () => {
     expect(input.thrust).toBe(true);
   });
 
-  it('holds station inside the band', () => {
-    const input = approachLockInput(ship(), physics(), lock(0, -700, { vy: -10 }), 500, 300);
+  it('holds station inside the reach', () => {
+    const input = approachLockInput(ship(), physics(), lock(0, -480, { vy: -10 }), 500, 300);
     expect(input.thrust).toBe(true);
-    const coast = approachLockInput(ship(0, 0, -5), physics(), lock(0, -700, { vy: -5 }), 500, 300);
+    const coast = approachLockInput(ship(0, 0, -5), physics(), lock(0, -480, { vy: -5 }), 500, 300);
     expect(coast.thrust).toBe(false);
   });
 
-  it('closes to the lock when unarmed (a zero band reads as always closing)', () => {
+  it('closes to the lock when unarmed (a zero reach reads as always closing)', () => {
     const input = approachLockInput(ship(), physics(), lock(0, -300), 0, 300);
     expect(input.thrust).toBe(true);
+  });
+});
+
+// The suite's other tests place the ship at the origin and the lock on an
+// axis, so a dx/dy operator flip leaves the gap unchanged (0 + x == 0 - x)
+// and the decision boundaries never get sat on. These cases put the ship off
+// the origin, the lock on a diagonal, and the geometry exactly on each
+// comparison's boundary, so the arithmetic and the operators are pinned.
+describe('the geometry and the decision boundaries', () => {
+  it('lockStatus measures a diagonal gap from a non-origin ship', () => {
+    // Ship at (100, 50); lock at (400, -350): dx=300, dy=-400, dist=500.
+    const state = createFlightState(100, 50, 0);
+    const status = lockStatus(state, lock(400, -350), 500);
+    expect(status.dist).toBeCloseTo(500);
+    // dist == reach reads in range — the <= boundary.
+    expect(status.state).toBe('in-range');
+  });
+
+  it('lockStatus reads in range at exactly the reach, out of range a step beyond', () => {
+    expect(lockStatus(ship(), lock(0, -500), 500).state).toBe('in-range');
+    expect(lockStatus(ship(), lock(0, -501), 500).state).toBe('out-of-range');
+  });
+
+  it('the assist closes at exactly the chase bound and coasts a step beyond', () => {
+    // dist == ASSIST_CHASE_LIMIT is NOT beyond the bound — it closes.
+    const atBound = targetLockAssistInput(ship(), physics(), lock(0, -4000), 500, 300);
+    expect(atBound.thrust).toBe(true);
+    const beyond = targetLockAssistInput(ship(), physics(), lock(0, -4001), 500, 300);
+    expect(beyond.thrust).toBe(false);
+  });
+
+  it('the assist holds at exactly the reach, not closes', () => {
+    // dist == maxRange: `dist > maxRange` is false — hold station. A
+    // stationary lock (sep 0) coasts.
+    const input = targetLockAssistInput(ship(), physics(), lock(0, -500), 500, 300);
+    expect(input.thrust).toBe(false);
+  });
+
+  it('Approach holds at exactly the reach, not closes', () => {
+    const input = approachLockInput(ship(), physics(), lock(0, -500), 500, 300);
+    expect(input.thrust).toBe(false);
+  });
+
+  it('hold station thrusts at facingDot exactly zero — the lock perpendicular', () => {
+    // Ship facing up; lock due east (perpendicular): facingDot = 0. The
+    // facing guard is >= 0, so the gap-growing margin still thrusts.
+    const input = holdStationInput(ship(0), physics(), lock(400, 0, { vx: 10 }), 500, 90);
+    expect(input.thrust).toBe(true);
+  });
+
+  it('hold station turns only when the lock is behind — facingDot negative', () => {
+    // Ship facing up; lock down-and-right (behind): facingDot < 0 withholds
+    // thrust even with the gap growing — the turn owns the step, and the
+    // floor reverse does not fire (sep > 0).
+    const input = holdStationInput(ship(0), physics(), lock(300, 400, { vy: 10 }), 500, 130);
+    expect(input.thrust).toBe(false);
+    expect(input.reverse).toBe(false);
+  });
+
+  it('the floor reverse needs BOTH reverse thrusters — one absent coasts', () => {
+    // Lock ahead closing at 10/step from 200: the floor (150) is 50 away and
+    // 50 <= 10*90 — the floor projection holds, so only a hull with BOTH
+    // reverse thrusters reverses; a hull missing either coasts.
+    const closing = lock(0, -200, { vy: 10 });
+    const both = holdStationInput(
+      ship(0), physics({ reverseThrust: 60, reverseAcceleration: 1 }), closing, 500, 0,
+    );
+    expect(both.reverse).toBe(true);
+    expect(both.thrust).toBe(false);
+
+    const noAccel = holdStationInput(
+      ship(0), physics({ reverseThrust: 60, reverseAcceleration: 0 }), closing, 500, 0,
+    );
+    expect(noAccel.reverse).toBe(false);
+    expect(noAccel.thrust).toBe(false);
+
+    const noThrust = holdStationInput(
+      ship(0), physics({ reverseThrust: 0, reverseAcceleration: 60 }), closing, 500, 0,
+    );
+    expect(noThrust.reverse).toBe(false);
+    expect(noThrust.thrust).toBe(false);
   });
 });
 

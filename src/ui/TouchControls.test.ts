@@ -11,7 +11,7 @@ import type { LockRingState, TouchControlsOptions } from './TouchControls';
 describe('the lock-ring state vocabulary (REQ-0025.14)', () => {
   it('the ring admits exactly the three states the flight view maps', () => {
     // FlightScreen maps the lock's range state per frame: 'none' (no
-    // lock), 'out' (outside the reach band), 'in' (inside it). The type
+    // lock), 'out' (outside the firing reach), 'in' (inside it). The type
     // admits exactly these — a fourth state would need a mapping and a
     // ring class.
     const states: LockRingState[] = ['none', 'out', 'in'];

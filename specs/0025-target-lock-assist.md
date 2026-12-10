@@ -3,15 +3,18 @@
 Status: proposed — issue #61 (owner, 2026-12-10) asks for a ship that keeps
 its firing lock without manual input; the owner's three design decisions
 (asteroids, hold-station Approach, the 4000-unit chase bound) are recorded on
-the issue and in the Deviations.
+the issue and in the Deviations. Amended 2026-12-10 after the review round:
+the hold/close target is the raw weapon range (the owner's "fire range"),
+not the 1.5× engagement band — the band version held the ship outside the
+range its shots actually reach (Deviations).
 Pin: agentic-stack@14240c0 (docs/STACK.md's recorded pin).
 
 Parity rows: docs/PARITY.md's "Flight movement + commands" row (the player's
 command model — this spec adds a fire-held assist and an Approach command the
 reference has no row for) and its "Weapons: beams + projectiles" row (the
-assist keeps the ship in the weapons' reach band). The behavior is a deliberate
-deviation — the reference never auto-flies the player's ship (issue #26's
-premise) — recorded in docs/DESIGN.md §10.
+assist keeps the ship inside the weapons' firing range). The behavior is a
+deliberate deviation — the reference never auto-flies the player's ship
+(issue #26's premise) — recorded in docs/DESIGN.md §10.
 
 Reference: endless-sky v0.11.4 (the pinned submodule):
 
@@ -25,9 +28,13 @@ Reference: endless-sky v0.11.4 (the pinned submodule):
   carries (TrafficCombat.leadPoint / attackMoveInput, reused by SPEC-0018's
   destroy order): turn toward the lead point, thrust when roughly facing and
   far enough not to overshoot.
-- AI.cpp (RANGE_FACTOR) — the reach band: enemies within 1.5× the weapon
-  range (TrafficCombat's RANGE_FACTOR, the same band the orders' fire gate
-  and the traffic AI read).
+- AI.cpp:3849-3850, :4205-4206 — the reference's 1.5× weapon-range extension
+  ("Extend the weapon range slightly to account for velocity differences")
+  is a target-SELECTION convention (which enemies the AI considers, which
+  ships turrets track) — not the distance at which shots reach. The assist's
+  hold/close target is the raw weapon range, the owner's "fire range"; the
+  margin rule (90 steps) carries the temporal slack the extension carries
+  for the AI.
 - data/_ui/interfaces.txt:151-157 — the ship-target outline colours per
   relation (player/friendly/unfriendly/hostile/inactive/special): the
   reference draws the targeted ship's outline in its relation's colour; this
@@ -56,8 +63,8 @@ Decisions (owner, same session, three-choice form — recorded on issue #61):
    shooting asteroids and minables.
 2. The Approach action (Space on desktop, always-visible button on touch):
    **fly in, then hold station** — close to fire range, then match the
-   target's speed and hold the gap inside the band; any manual thrust/turn
-   cancels (the autopilot rule); pressing Approach again cancels.
+   target's speed and hold the gap inside the firing reach; any manual
+   thrust/turn cancels (the autopilot rule); pressing Approach again cancels.
 3. Fire-assist auto-chase bound: **up to 4000 units** — the reference's
    short-range engage distance; beyond it the assist does not close on its
    own, Approach is the way in.
@@ -74,21 +81,21 @@ Each requirement is one sentence, EARS-style, with its own ID.
 - REQ-0025.1 WHEN a ship or an asteroid is selected THE SYSTEM SHALL treat it
   as the target lock — a ship lock taking precedence when both are selected —
   and the lock SHALL end when its target is destroyed or leaves.
-- REQ-0025.2 THE SYSTEM SHALL compute the lock's reach band as 1.5× the
-  longest installed weapon range (the reference's reach band) and the lock's
-  range state as in range (inside the band), out of range (outside the band
-  but within the 4000-unit chase bound) or out of reach (beyond the bound).
+- REQ-0025.2 THE SYSTEM SHALL compute the lock's firing reach as the longest
+  installed weapon range and the lock's range state as in range (inside the
+  reach), out of range (outside the reach but within the 4000-unit chase
+  bound) or out of reach (beyond the bound).
 - REQ-0025.3 WHEN the fire command is held, a lock exists, the ship carries
   weapons and no manual maneuver input, ship order or autopilot is active
   THE SYSTEM SHALL command thrust and rotation each step that keep the lock
-  inside the reach band (the fire assist).
-- REQ-0025.4 WHEN the fire assist runs and the lock is outside the band but
+  inside its firing reach (the fire assist).
+- REQ-0025.4 WHEN the fire assist runs and the lock is outside the reach but
   within the 4000-unit chase bound THE SYSTEM SHALL close on the lock's lead
   point with the pursuit steering (turn toward the aim, thrust per
   MoveToAttack).
-- REQ-0025.5 WHEN the fire assist runs and the lock is inside the band
+- REQ-0025.5 WHEN the fire assist runs and the lock is inside the reach
   THE SYSTEM SHALL hold station — turning to keep the aim on the lead point,
-  thrusting when the gap is projected to leave the band within 1.5 seconds
+  thrusting when the gap is projected to leave the reach within 1.5 seconds
   (90 steps) at the current separation rate, reversing (when the hull has
   reverse thrusters) when the gap is projected to fall below the 150-unit
   hold floor within that margin, and coasting otherwise.
@@ -99,7 +106,7 @@ Each requirement is one sentence, EARS-style, with its own ID.
   the fire assist for that step (read from the raw inputs, the autopilot's
   rule), resuming it while fire stays held and the lock holds.
 - REQ-0025.8 WHEN the Approach action engages with a lock THE SYSTEM SHALL
-  fly the ship to the lock without the chase bound and, inside the band,
+  fly the ship to the lock without the chase bound and, inside the reach,
   hold station as in REQ-0025.5, until it is cancelled.
 - REQ-0025.9 WHEN Approach engages THE SYSTEM SHALL place it in the autopilot
   command slot — cancelling any active ship order and replacing a
@@ -118,10 +125,10 @@ Each requirement is one sentence, EARS-style, with its own ID.
   readout (the orders cluster), for ship and asteroid locks alike.
 - REQ-0025.14 THE SYSTEM SHALL show the lock state around the touch Fire
   button — no ring without a lock, a ring while the lock is outside the
-  band, a bright solid ring while inside it.
+  firing reach, a bright solid ring while inside it.
 - REQ-0025.15 THE SYSTEM SHALL colour the world-space target ring by the
   target's radar relation with the reference's ship-target-outline palette
-  (interfaces.txt:151-157) and mark the in-band state on it.
+  (interfaces.txt:151-157) and mark the in-range state on it.
 
 ## Scenarios
 
@@ -129,17 +136,18 @@ Each scenario cites a requirement ID and the test that executes it.
 
 - Scenario: the assist keeps a fleeing target in range (REQ-0025.3,
   REQ-0025.4, REQ-0025.5; tests `src/game/TargetLock.test.ts`)
-  GIVEN a ship holding fire with a lock outside the band and no manual input
+  GIVEN a ship holding fire with a lock outside its firing reach and no
+  manual input
   WHEN the step runs
-  THEN the command closes on the lock's lead point; once inside the band the
-  command holds station — thrusting while the gap is projected to leave the
-  band within 90 steps, coasting once the velocities match.
+  THEN the command closes on the lock's lead point; once inside the reach
+  the command holds station — thrusting while the gap is projected to leave
+  the reach within 90 steps, coasting once the velocities match.
 
 - Scenario: the hold margin and the floor (REQ-0025.5; test
   `src/game/TargetLock.test.ts`)
-  GIVEN a lock inside the band
-  WHEN the gap is projected to leave the band within 90 steps at the current
-  separation rate
+  GIVEN a lock inside the reach
+  WHEN the gap is projected to leave the reach within 90 steps at the
+  current separation rate
   THEN the ship thrusts (when facing the lock); given the gap projected to
   fall below 150 units within the margin, the ship reverses when the hull
   has reverse thrusters and coasts otherwise; given matched velocities, the
@@ -150,14 +158,14 @@ Each scenario cites a requirement ID and the test that executes it.
   GIVEN a lock beyond 4000 units while holding fire
   WHEN the assist runs
   THEN it commands nothing (the ship coasts) and the lock state reads
-  out of reach; within 4000 but outside the band it closes.
+  out of reach; within 4000 but outside the reach it closes.
 
 - Scenario: Approach flies in and holds (REQ-0025.8, REQ-0025.9, REQ-0025.10;
   tests `src/game/TargetLock.test.ts`, `e2e/target-lock.spec.ts`)
   GIVEN a lock at any distance
   WHEN the player engages Approach (Space or the touch button)
   THEN the ship closes on the lock without the chase bound and holds station
-  inside the band; any manual maneuver input cancels it, engaging it again
+  inside the reach; any manual maneuver input cancels it, engaging it again
   cancels it, and losing the lock ends it with a report.
 
 - Scenario: manual input wins (REQ-0025.7, REQ-0025.9; test
@@ -173,16 +181,16 @@ Each scenario cites a requirement ID and the test that executes it.
   WHEN the flight HUD renders
   THEN the target readout shows the name, the distance and the range state;
   the touch Fire button carries the lock ring per its state; the world ring
-  takes the relation's outline colour and marks the in-band state.
+  takes the relation's outline colour and marks the in-range state.
 
 ## Tasks
 
 - [x] specs/0025-target-lock-assist.md: this spec (REQ-0025.1-15).
-- [x] src/game/TargetLock.ts: the lock model as pure functions — the band and
-  the range states, the hold-station margin rule, the close steering (reusing
-  TrafficCombat's leadPoint/attackMoveInput/turnToward), the assist and
-  Approach entry points — with `src/game/TargetLock.test.ts` (REQ-0025.2-6,
-  REQ-0025.8).
+- [x] src/game/TargetLock.ts: the lock model as pure functions — the reach
+  and the range states, the hold-station margin rule, the close steering
+  (reusing TrafficCombat's leadPoint/attackMoveInput/turnToward), the assist
+  and Approach entry points — with `src/game/TargetLock.test.ts`
+  (REQ-0025.2-6, REQ-0025.8).
 - [x] src/game/KeyBindings.ts: the "approach" command, default Space, with
   the KeyBindings.test.ts command-table pin, the defaults pin and the e2e
   options-row pin updated (REQ-0025.12).
@@ -191,7 +199,7 @@ Each scenario cites a requirement ID and the test that executes it.
   autopilot returns; the Approach autopilot), toggleApproach, the Space
   handling (the inert-Space comment updated), the status readout's Approach
   branch, the target readout with distance and state, the ring's relation
-  colour and in-band mark, the help lines (REQ-0025.1, REQ-0025.3,
+  colour and in-range mark, the help lines (REQ-0025.1, REQ-0025.3,
   REQ-0025.8-11, REQ-0025.13, REQ-0025.15).
 - [x] src/ui/TouchControls.ts: the Approach button beside the Fire button and
   the Fire button's lock-ring state API, with `src/ui/TouchControls.test.ts`
@@ -207,7 +215,7 @@ Each scenario cites a requirement ID and the test that executes it.
 ## Tests
 
 - `src/game/TargetLock.test.ts` (REQ-0025.1-6, REQ-0025.8): the lock view's
-  kind, the band and the states at behavior level — the hold margin rule
+  kind, the reach and the states at behavior level — the hold margin rule
   both directions, the floor reverse, the matched-velocity coast, the chase
   bound, the close steering's aim at the lead point, the Approach's uncapped
   close.
@@ -226,6 +234,18 @@ Each scenario cites a requirement ID and the test that executes it.
 
 ## Deviations
 
+- The hold/close target is the raw weapon range — the owner's "fire range" —
+  not the reference's 1.5× engagement band. The band is the reference's
+  target-SELECTION extension ("Extend the weapon range slightly to account
+  for velocity differences", AI.cpp:3849-3850 and :4205-4206 — the same
+  RANGE_FACTOR this port's traffic AI and SPEC-0018's fire gate read); it is
+  not the distance at which shots reach. Holding at 1.5× the range would
+  park the ship outside its own guns' reach (a 300-range beam held at 450
+  cannot hit), and the owner's ask is "you still will be in fire range" —
+  the margin rule (90 steps) carries the temporal slack the extension
+  carries for the AI. Who confirmed: the producer's amendment of 2026-12-10
+  against the owner's recorded words; flagged for the owner at the lane-C
+  review. When: 2026-12-10.
 - The whole feature: the reference never auto-flies the player's ship in
   combat (issue #26's premise) — the fire assist and the Approach action are
   owner-directed deviations for mobile playability and new-player
@@ -253,4 +273,4 @@ Each scenario cites a requirement ID and the test that executes it.
 - The ring's relation colours are the reference's ship-target-outline palette
   (interfaces.txt:151-157) applied to this port's ring marker — the reference
   draws an outline around the targeted ship, the port draws a ring; the
-  in-band mark (solid vs dashed stroke) is the port's own.
+  in-range mark (solid vs dashed stroke) is the port's own.
