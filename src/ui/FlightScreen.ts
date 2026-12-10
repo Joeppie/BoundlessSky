@@ -182,7 +182,6 @@ import {
   initMineState,
   jobShouldCancel,
   mineRoll,
-  mineSuccessChance,
   pickMineableMineral,
   pickScavengeMineral,
   rollScavenge,
@@ -3888,6 +3887,11 @@ export class FlightScreen {
     const panel = this.asteroidPanel;
     if (!panel?.job) return;
     const kind = panel.job.kind;
+    // The mine yield reads the job's crew (REQ-0030.15, the owner's
+    // amendment: the yield multiplies by crew) — capture it before the
+    // assignment clears.
+    const crewCount = panel.assignment?.crewCount
+      ?? this.shipInfo?.requiredCrew ?? 1;
     panel.job = null;
     panel.assignment = null;
     if (kind === 'repair') {
@@ -3895,13 +3899,13 @@ export class FlightScreen {
       this.setStatusMessage(`Repair component fabricated — ${this.player.repairParts} carried.`);
       this.audio.play('soft');
     } else {
-      // The mine job (REQ-0030.8, the owner's 2026-12-10 redesign): a
-      // minable is worked by the mining economy — one chance roll per job
-      // (the harder the rock, the rarer the success), a chunk of its
-      // composition per success, the climb escalating the next job, and the
-      // rock's value capped while you are in-system. A regular asteroid
-      // keeps the flat scavenge roll. Anything mined past the hold's fit is
-      // jettisoned into space as drifting flotsam — never left in the rock.
+      // The mine job (REQ-0030.8, .15, the owner's 2026-12-10 redesign +
+      // live-test amendment): a minable is worked by the mining economy —
+      // every job succeeds, the yield is the random (uniform per crew
+      // member × the crew, capped by the rock's value), the climb
+      // escalating the next job. A regular asteroid keeps the flat
+      // scavenge roll. Anything mined past the hold's fit is jettisoned
+      // into space as drifting flotsam — never left in the rock.
       if (panel.instance.minable) {
         const def = this.minableDefs.get(panel.instance.name);
         const state = this.rockMineState(panel.instance);
@@ -3910,17 +3914,12 @@ export class FlightScreen {
           this.setStatusMessage('This rock carries no minable minerals — the job yielded nothing.');
         } else {
           const value = this.harvestOutfits.get(mineral)?.cost ?? 0;
-          const chance = mineSuccessChance(
-            def !== undefined ? def.hull : undefined,
-          );
-          const result = mineRoll(state, value, chance, Math.random);
+          const result = mineRoll(state, value, crewCount, Math.random);
           this.rockMineStates.set(panel.instance, result.state);
-          if (result.success) {
+          if (result.units > 0) {
             this.deliverMineYield(mineral, result.units, panel.instance);
-          } else if (result.depleted) {
-            this.setStatusMessage('The rock is worked out — its value is spent.');
           } else {
-            this.setStatusMessage('The drill found nothing — the rock holds more; try again.');
+            this.setStatusMessage('The rock is worked out — its value is spent.');
           }
         }
       } else {

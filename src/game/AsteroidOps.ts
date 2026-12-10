@@ -443,24 +443,25 @@ export function rollScavenge(rand: () => number): boolean {
 // --- the mining economy (REQ-0030.8, the owner's 2026-12-10 redesign) -------
 //
 // Mining an asteroid is the sustainable way to work it — the owner's design:
-// a per-rock, chance-based extraction with diminishing returns, so rocks
-// deplete naturally, the rare minerals stay rare, and blasting a rock up
-// front is the wasteful path ("simply destroying them is wasteful").
+// a per-rock extraction with diminishing returns, so rocks deplete
+// naturally, the rare minerals stay rare, and blasting a rock up front is
+// the wasteful path ("simply destroying them is wasteful").
 //
 //   - Value cap: the total yield value any one rock gives is capped at 2×
 //     yottrite (400,000 — "the value of mining 2 yottrite"), so a common
 //     rock (silicon, 400/unit) yields a large amount (1000 units) but never
 //     more value than the rarest rock.
-//   - Chance: each mining job is one roll; the harder the rock (the higher
-//     its hull), the lower the success — "for yottrite, which is 'harder' to
-//     mine, you have to roll more often." A failure yields nothing; you
-//     re-roll.
-//   - Chunk: a successful job yields a chunk of the deposit, not one unit,
-//     so a 3-crew vessel gets ~50 silicon "relatively easily" in a few jobs.
+//   - Yield: the owner's live-test amendment (2026-12-10: "the waiting and
+//     getting nothing is somewhat annoying ... the yield, not the chance of
+//     getting one, should be random, and that should be multiplied by
+//     crew"): every job succeeds — no roll decides whether the crew comes
+//     away empty — and the YIELD is the random: a uniform draw in
+//     [MINE_YIELD_MIN..MINE_YIELD_MAX] units per crew member, multiplied by
+//     the ship's crew count, capped by the rock's remaining value.
 //   - Climb: each chunk mined makes the next job dearer — the time ×1.2 and
 //     +1 s per chunk, applied AFTER crew scaling so a big crew cannot divide
-//     the climb away ("more and more expensive to keep mining an asteroid ...
-//     asteroids naturally deplete").
+//     the climb away ("successful yields will make it harder to then mine
+//     more from the rock ... asteroids naturally deplete").
 //   - State: the rock remembers its mined state while you are in-system;
 //     hyperspace or a planet landing (which advance time) reset it, re-boarding
 //     the same rock does not (that does not pause the game — "and thus is
@@ -476,23 +477,16 @@ export const MINE_VALUE_CAP = 400_000;
 // counts it down; the action buttons stay disabled meanwhile.
 export const BOARD_LOCKOUT_SECONDS = 5;
 
-// The chunk: the units a successful job yields, capped by the deposit left.
-// Tunable — at 12 a 3-crew vessel reaches ~50 silicon in ~4 jobs.
-export const MINE_CHUNK_SIZE = 12;
+// The yield draw: uniform integers in [MIN..MAX] units PER CREW MEMBER per
+// job (mean 12 — the old chunk), multiplied by the ship's crew count.
+// Tunable — at 8..16 a 3-crew vessel reaches ~50 silicon in two jobs.
+export const MINE_YIELD_MIN = 8;
+export const MINE_YIELD_MAX = 16;
 
 // The climb: each chunk mined makes the next job dearer by ×this factor and
 // +this many seconds (applied after crew scaling).
 export const MINE_CLIMB_FACTOR = 1.2;
 export const MINE_CLIMB_STEP_SECONDS = 1;
-
-// The odds: the success chance scales with the rock's softness. A rock of
-// MINE_ODDS_REFERENCE_HULL (silicon, 360) succeeds MINE_ODDS_BASE of the
-// time; harder rocks scale by √(reference/hull), clamped to the band. A rock
-// with no hull (a regular asteroid) reads the base odds.
-export const MINE_ODDS_BASE = 0.75;
-export const MINE_ODDS_REFERENCE_HULL = 360;
-export const MINE_ODDS_MIN = 0.05;
-export const MINE_ODDS_MAX = 0.95;
 
 // The deposit: measured in VALUE, not units — a rock's composition can mix
 // minerals of different worth, and the owner's cap reads "the value that can
@@ -521,14 +515,6 @@ export interface MineState {
   valueRemaining: number;
 }
 
-// The success chance for a rock of this hull (undefined/≤0 — a regular
-// asteroid — reads the base odds). Harder rock, rarer success.
-export function mineSuccessChance(hull: number | undefined): number {
-  if (hull === undefined || hull <= 0) return MINE_ODDS_BASE;
-  const chance = MINE_ODDS_BASE * Math.sqrt(MINE_ODDS_REFERENCE_HULL / hull);
-  return Math.min(MINE_ODDS_MAX, Math.max(MINE_ODDS_MIN, chance));
-}
-
 // The seconds the next mining job takes: the crew-scaled hardness base
 // (jobSeconds), climbed ×1.2 and +1 s per chunk already mined. The climb
 // lands after crew scaling, so a big crew makes the early jobs quick but
@@ -543,47 +529,46 @@ export function mineJobSeconds(
   return base * Math.pow(MINE_CLIMB_FACTOR, n) + n * MINE_CLIMB_STEP_SECONDS;
 }
 
-// The outcome of one mining roll. A success yields a chunk's units (capped
-// by the deposit left) and climbs; a failure yields nothing — re-roll.
-// depleted reads when the deposit is exhausted (the rock is worked out).
+// The outcome of one mining job. Every job yields — the owner's live-test
+// amendment killed the success roll ("the waiting and getting nothing is
+// somewhat annoying"): the yield is the random. units reads 0 only when the
+// rock is worked out (depleted).
 export interface MineRollResult {
-  success: boolean;
   units: number;
   state: MineState;
   depleted: boolean;
 }
 
-// One roll of the rock's chance, at this mineral's worth per unit. The
-// state is not mutated — a success reads a new state; the view keeps the
-// rock's state keyed to it. A success yields a chunk's units, capped by the
-// deposit's remaining value (a unit worth more than the value left yields
-// nothing — the rock reads worked out).
+// One mining job's yield, at this mineral's worth per unit: a uniform draw
+// in [MINE_YIELD_MIN..MINE_YIELD_MAX] per crew member, multiplied by the
+// crew (minimum one — the captain), capped by the deposit's remaining value.
+// The state is not mutated — the yield reads a new state; the view keeps the
+// rock's state keyed to it. A unit worth more than the value left yields
+// nothing — the rock reads worked out.
 export function mineRoll(
   state: MineState,
   mineralValue: number,
-  chance: number,
+  crewCount: number,
   rand: () => number,
 ): MineRollResult {
-  if (state.valueRemaining <= 0) {
-    return { success: false, units: 0, state, depleted: true };
-  }
-  if (rand() >= chance) {
-    return { success: false, units: 0, state, depleted: false };
-  }
   const affordable = mineralValue > 0
     ? Math.floor(state.valueRemaining / mineralValue)
     : 0;
-  const units = Math.min(MINE_CHUNK_SIZE, affordable);
+  const crew = Math.max(1, Math.floor(crewCount));
+  const draw = MINE_YIELD_MIN
+    + Math.floor(rand() * (MINE_YIELD_MAX - MINE_YIELD_MIN + 1));
+  const units = Math.min(affordable, draw * crew);
   if (units <= 0) {
-    // The value left is under one unit — nothing more to get.
-    return { success: false, units: 0, state, depleted: true };
+    // The value left is under one unit — a spent rock or a worthless
+    // mineral: nothing more to get, the rock reads worked out.
+    return { units: 0, state, depleted: true };
   }
   const next: MineState = {
     chunksMined: state.chunksMined + 1,
     unitsMined: state.unitsMined + units,
     valueRemaining: state.valueRemaining - units * mineralValue,
   };
-  return { success: true, units, state: next, depleted: next.valueRemaining <= 0 };
+  return { units, state: next, depleted: next.valueRemaining <= 0 };
 }
 
 // --- the repair application (REQ-0030.9) ------------------------------------
@@ -598,7 +583,8 @@ export interface RepairPartResult {
   consumed: boolean;
 }
 
-// One repair component: +25% of the maximum hull, capped at it. The
+// One repair component: +10% of the maximum hull, capped at it (the
+// owner's "+10% for each further repair made", one kit per attempt). The
 // disabled clear rides the existing read — the captain's self-repair
 // clears the disabled state when the hull reaches the repair-to-undisable
 // target (CaptainRepair.ts), and the component's hull passes through that

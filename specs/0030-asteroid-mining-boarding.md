@@ -167,18 +167,19 @@ note; it is never deleted.
   Mining a minable is the sustainable way to work it — blasting a rock up
   is the wasteful path (the owner, 2026-12-10: "simply destroying them is
   wasteful"). WHEN the job completes on a minable THE SYSTEM SHALL run the
-  mining economy (REQ-0030.15): one chance roll scaled to the rock's
-  hardness, a chunk of the rock's composition on success, the climb making
-  the next job dearer. WHEN the job completes on a regular asteroid THE
-  SYSTEM SHALL roll the scavenge chance (25%): on success it SHALL add one
-  unit, preferring the in-system minerals its family resembles, else any
-  in-system mineral at random. Either way the yield lands through the
-  harvested-outfit path, writes the harvested record and posts what came
-  up; anything mined beyond the hold's fit SHALL be jettisoned into space
-  as drifting flotsam at the rock — recoverable like any other drop, never
-  left in the rock (the owner, 2026-12-10: "anything mined beyond cargo
-  capacity gets thrown into space as jettison"); on a failed roll it SHALL
-  post that the rock yielded nothing workable.
+  mining economy (REQ-0030.15): a random yield × crew of the rock's
+  composition — every job succeeds, the waiting never comes away empty —
+  the climb making the next job dearer. WHEN the job completes on a
+  regular asteroid THE SYSTEM SHALL roll the scavenge chance (25%): on
+  success it SHALL add one unit, preferring the in-system minerals its
+  family resembles, else any in-system mineral at random. Either way the
+  yield lands through the harvested-outfit path, writes the harvested
+  record and posts what came up; anything mined beyond the hold's fit
+  SHALL be jettisoned into space as drifting flotsam at the rock —
+  recoverable like any other drop, never left in the rock (the owner,
+  2026-12-10: "anything mined beyond cargo capacity gets thrown into
+  space as jettison"); on a regular asteroid's failed scavenge roll it
+  SHALL post that the rock yielded nothing workable.
 
 - REQ-0030.9 WHEN the ship carries at least one repair component and its
   hull is below maximum THE SYSTEM SHALL offer a repair action on the
@@ -236,22 +237,26 @@ note; it is never deleted.
   rock, and touch had no Board button at all.
 
 - REQ-0030.15 Mining a minable is a per-rock economy (the owner's
-  2026-12-10 redesign): the total yield value any one rock gives is capped
-  at 2× yottrite — 400,000 credits, "the value of mining 2 yottrite" — so a
-  common rock yields a large amount (silicon, 400/unit: 1000 units) but
-  never more value than the rarest. Each mining job is one chance roll:
-  the harder the rock (the higher its hull), the lower the success —
-  MINE_ODDS_BASE × √(reference hull / hull), clamped to a band, silicon
-  succeeding three times in four and yottrite about once in nine ("for
-  yottrite, which is 'harder' to mine, you have to roll more often"); a
-  failed roll yields nothing and the crew re-rolls. A success yields a
-  chunk of the rock's composition (MINE_CHUNK_SIZE units, capped by the
-  value left), and each chunk mined makes the next job dearer — ×1.2 and
-  +1 s per chunk, applied after the crew scaling so a big crew cannot
-  divide the climb away ("more and more expensive to keep mining an
-  asteroid ... asteroids naturally deplete"). When the rock's value is
+  2026-12-10 redesign, amended the same day after his live test: "the
+  waiting and getting nothing is somewhat annoying though, I think the
+  yield, not the chance of getting one, should be random, and that should
+  be multiplied by crew"): every mining job succeeds — no roll decides
+  whether the crew comes away empty — and the YIELD is the random: a
+  uniform draw in [MINE_YIELD_MIN..MINE_YIELD_MAX] units per crew member
+  (8..16, mean 12), multiplied by the ship's crew count (minimum one),
+  capped by the rock's remaining value. The total yield value any one
+  rock gives is capped at 2× yottrite — 400,000 credits, "the value of
+  mining 2 yottrite" — so a common rock yields a large amount (silicon,
+  400/unit: 1000 units) but never more value than the rarest; the deposit
+  tracks value, so a mixed composition draws off the same cap. Each
+  yielded chunk makes the next job dearer — ×1.2 and +1 s per chunk,
+  applied after the crew scaling so a big crew cannot divide the climb
+  away ("successful yields will make it harder to then mine more from the
+  rock ... more and more expensive to keep mining an asteroid ...
+  asteroids naturally deplete"). Hardness still reads in the job's time
+  (the hull over the mine rate — REQ-0030.8). When the rock's value is
   spent it reads worked out: no further yield. The 3-crew target holds:
-  ~50 silicon "relatively easily" in a few quick jobs.
+  ~50 silicon "relatively easily" in a couple of quick jobs.
 
 - REQ-0030.16 Each rock carries its mined state — the chunks mined (the
   climb) and the value left — while the ship is in-system: re-boarding the
@@ -369,25 +374,25 @@ executes it. Human review time goes to this section, not the code.
   WHEN its mine job's duration is read
   THEN the base is the hull over the mine rate (silicon quick at 6 s,
   uranium proportionally longer at 48 s), crew dropping it toward the floor
-  as ever; WHEN it completes on a successful roll it yields a chunk of the
-  rock's own composition minerals (not the family pool); and the rock is
-  worked by value, not blasted — blasting it is what destroys it.
+  as ever; WHEN it completes it yields a random amount × crew of the
+  rock's own composition minerals (not the family pool), every job
+  succeeding; and the rock is worked by value, not blasted — blasting it
+  is what destroys it.
 
-- Scenario: the mining economy — chance, chunk, climb, cap
+- Scenario: the mining economy — random yield, crew multiplier, climb, cap
   (REQ-0030.15; test src/game/AsteroidOps.test.ts)
   GIVEN the value cap of 400,000 credits (2× yottrite)
   WHEN a rock's deposit is read THEN a silicon rock allows 1000 units, a
   uranium rock 80, a yottrite rock 2 — the common rock giving more units
-  but never more value; GIVEN rocks of increasing hull
-  WHEN the success chance is read
-  THEN it falls with hardness (silicon 3/4, uranium about 1/4, yottrite
-  about 1/9, clamped to a band); GIVEN chunks already mined
+  but never more value; GIVEN a seeded draw
+  WHEN the job's yield is read
+  THEN it is a uniform 8..16 units per crew member, multiplied by the
+  ship's crew (minimum one), capped by the value left — no roll decides
+  whether the crew comes away empty; GIVEN chunks already mined
   WHEN the next job's time is read THEN it has climbed ×1.2 and +1 s per
-  chunk after the crew scaling; GIVEN a seeded roll
-  WHEN it fails THEN nothing is yielded and the state stands (re-roll);
-  WHEN it succeeds THEN a chunk lands (capped by the value left), the climb
-  counts up, and the rock reads worked out once the value is spent. The
-  3-crew target holds: ~50 silicon in a few jobs under a minute.
+  chunk after the crew scaling; WHEN the value is spent the rock reads
+  worked out: no further yield. The 3-crew target holds: ~50 silicon in a
+  couple of jobs under a minute.
 
 - Scenario: the rock remembers, time resets, landing locks out
   (REQ-0030.16; test src/game/AsteroidOps.test.ts for the state and the
@@ -516,6 +521,13 @@ executes it. Human review time goes to this section, not the code.
       (carried across re-boarding, reset by landing/hyperspace/new scene),
       the 5-second boarding lockout, and the jettison of mined overflow
       into drifting flotsam (REQ-0030.8, .15, .16); the economy pins
+- [x] AsteroidOps — the owner's live-test amendment (2026-12-10): "the
+      waiting and getting nothing is somewhat annoying" — the chance roll
+      is gone; every mine job succeeds and the YIELD is the random: a
+      uniform 8..16 units per crew member × the ship's crew, capped by the
+      value left (REQ-0030.15); the cap, the climb and the per-rock state
+      stand; the yield pins replace the chance pins — pure logic, no e2e
+      (the owner: "this is entirely testable without e2e tests")
 
 ## Tests
 
@@ -526,7 +538,7 @@ executes it. Human review time goes to this section, not the code.
   lines, the job completion/cancel and the crew assignment, the scavenge
   pick and chance, the repair cap, the interruption rules, the tether delta
   across a wrap jump, the departs decision, the mining economy — cap,
-  chance, chunk, climb, depletion — and the lockout constant).
+  random yield × crew, climb, depletion — and the lockout constant).
 - src/game/KeyBindings.test.ts — REQ-0030.3 (the board row, the 'b'
   default, the reset) with the SPEC-0012 amendment.
 - src/game/SaveLoad.test.ts — REQ-0030.10 (the round-trip; the blob

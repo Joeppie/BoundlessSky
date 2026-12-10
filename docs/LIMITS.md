@@ -191,11 +191,12 @@ orbital positions, animated asteroids.
   60 s; a regular asteroid's mine 30 s, a minable's mine scaled to its hull
   (the damage to break it) over a rate, so soft rocks are quick and hard
   ones slow. A mine on a minable is the owner's per-rock economy (SPEC-0030
-  REQ-0030.15): one chance roll per job scaled to hardness (silicon ~3/4,
-  uranium ~1/4, yottrite ~1/9), a chunk of the rock's composition per
-  success, each chunk climbing the next job's time ×1.2 + 1 s (after the
-  crew scaling, so a big crew cannot divide it away), and the rock's total
-  yield value capped at 400,000 credits (2× yottrite) — the rock reads
+  REQ-0030.15): every job succeeds — the waiting never comes away empty —
+  and the yield is the random: a uniform 8..16 units per crew member,
+  multiplied by the ship's crew, capped by the rock's remaining value;
+  each chunk climbs the next job's time ×1.2 + 1 s (after the crew
+  scaling, so a big crew cannot divide it away), and the rock's total
+  yield value is capped at 400,000 credits (2× yottrite) — the rock reads
   worked out once the value is spent; a planet landing or hyperspace
   (time advancing) resets every rock's state, re-boarding the same rock
   does not (REQ-0030.16). A mine on a regular asteroid rolls the 25%
