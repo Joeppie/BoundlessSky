@@ -47,6 +47,12 @@ corner's actions (the superseded popup-menu idea) or the corner stays
 as PR #58 leaves it is the owner's decision at review — nothing in this
 spec commits a corner change beyond the fuel element (REQ-0025.4-.6).
 
+Decided at the PR #60 review (comment 2026-12-10T08:35:58Z, Joeppie,
+author_association OWNER): the corner stays as PR #58 leaves it — the
+regrouped bar absorbs none of the corner's actions. The decision point
+is closed; the implementation touches the corner only for the fuel
+element (REQ-0025.4-.6).
+
 ## Requirements
 
 Each requirement is one sentence, EARS-style (WHEN ... THE SYSTEM SHALL
@@ -86,8 +92,9 @@ honesty traces to the reference lines cited.
   e2e/stray-space.spec.ts, e2e/key-bindings.spec.ts, e2e/mobile.spec.ts).]
 - REQ-0025.3 WHEN the flight view renders on a desktop viewport (≥ 1200
   px wide) THE SYSTEM SHALL lay the bar out as a single unwrapped row
-  of at most 3.5 rem — the proposed figure, the owner's to adjust at
-  review — and on narrower viewports wrap it only at group boundaries,
+  of at most 3.5 rem — the proposed figure, confirmed as proposed at
+  the PR #60 review (2026-12-10) — and on narrower viewports wrap it
+  only at group boundaries,
   keeping the touch controls above the bar (e2e/mobile.spec.ts:55-66)
   and giving the map row (the grid's 1fr) every pixel the bar gives
   back. [trace: deviation 1 — port chrome; the issue #59 complaint:
@@ -98,12 +105,14 @@ view/menu — moves the orders cluster (today between status and meters)
 into the weapons group and splits today's commands cluster into
 navigation (Land, Jump — the primary movement pair, keeping its
 --land/--warp tints) and view/menu (zoom, Ships, ? — secondary
-controls). The order is the owner's to adjust at review. The status
-stack is the bar's tallest element today (three lines plus padding);
-the tightening compresses it — tighter line spacing and cluster/button
-padding — and may move the transient message line above the bar as an
-overlay so it adds no height; the message-overlay mechanism is the
-owner's call at review, the height figure in REQ-0025.3 is the gate.
+controls). The grouping proposal and its order were confirmed as
+specced at the PR #60 review (2026-12-10). The status stack is the
+bar's tallest element today (three lines plus padding); the
+tightening compresses it — tighter line spacing and cluster/button
+padding — and moves the transient message line above the bar as an
+overlay so it adds no height; the message-overlay mechanism was
+confirmed at the same review, the height figure in REQ-0025.3 is the
+gate.
 
 ### (b) Fuel capacity in the corner HUD
 
@@ -144,6 +153,10 @@ only), and SPEC-0024 lives on PR #58's branch change/cornerhud-css, not
 yet on main. Implementation waits for PR #58 to merge; the branch
 rebases onto main afterwards. This spec-only commit does not touch
 PR #58's branch.
+
+Done 2026-12-10: PR #58 merged (main f8f4f98, 08:41:27Z); this branch
+rebased onto it — SPEC-0024 is on main, and the implementation rides
+this PR.
 
 ## Scenarios
 
@@ -201,32 +214,35 @@ that executes it. Human review time goes to this section, not the code.
 
 ## Tasks
 
-- [ ] Rebase onto main after PR #58 (change/cornerhud-css) merges — the
+- [x] Rebase onto main after PR #58 (change/cornerhud-css) merges — the
   fuel element amends SPEC-0024's deferral, so SPEC-0024 must be on
-  main first (issue #59's dependency).
-- [ ] Bottom bar: regroup into the five groups (state / ship / weapons /
+  main first (issue #59's dependency). Done: PR #58 merged 2026-12-10
+  (main f8f4f98); this branch rebased onto it.
+- [x] Bottom bar: regroup into the five groups (state / ship / weapons /
   navigation / view-menu), the orders cluster merged into weapons, the
   commands cluster split (REQ-0025.1).
-- [ ] Bottom bar: tighter height — compress the status stack and the
+- [x] Bottom bar: tighter height — compress the status stack and the
   cluster/button padding; single unwrapped row at ≥ 1200 px within the
-  figure (REQ-0025.3). The message-overlay mechanism is the owner's
-  call at review.
-- [ ] Preserve every control and its contract; run the existing e2e
+  figure (REQ-0025.3). The message-overlay mechanism was confirmed at
+  the PR #60 review: the transient message overlays above the bar,
+  adding no height.
+- [x] Preserve every control and its contract; run the existing e2e
   journeys untouched (REQ-0025.2).
-- [ ] CornerHud: the fuel-capacity element — reference bar style, full
+- [x] CornerHud: the fuel-capacity element — reference bar style, full
   bar, capacity number, omitted at capacity 0 (REQ-0025.4-.5);
   energy/heat stay out (REQ-0025.6).
-- [ ] docs/LIMITS.md: amend the corner HUD's honesty note (the fuel
+- [x] docs/LIMITS.md: amend the corner HUD's honesty note (the fuel
   capacity readout — capacity only, no mechanics until Milestone 4);
   docs/DESIGN.md §10: the two deviation lines below.
 - [ ] docs/PARITY.md: the hud interface's register row rides the next
   register edit (SPEC-0024's deferral — the spec file carries the
   record until then).
-- [ ] Gates: npm run typecheck, npx vitest run, npm run conformance
+- [x] Gates: npm run typecheck, npx vitest run, npm run conformance
   (fast), the e2e journeys the diff touches.
-- [ ] Owner review: read the spec diff; confirm the grouping proposal
+- [x] Owner review: read the spec diff; confirm the grouping proposal
   and its order, the height figure, the message-overlay option, and the
-  corner-revisit decision point.
+  corner-revisit decision point. Done 2026-12-10 (PR #60 comment,
+  08:35:58Z, Joeppie, OWNER): all four points confirmed as specced.
 
 ## Tests
 
@@ -244,7 +260,7 @@ that executes it. Human review time goes to this section, not the code.
 
 ## Deviations
 
-- DESIGN.md §10 line (proposed): the flight bottom bar is port chrome —
+- DESIGN.md §10 line: the flight bottom bar is port chrome —
   the reference has no flight bottom bar; its layout, grouping and
   height are this port's own, and the reference constrains the content
   inside it (the status/nav lines, the shields/hull levels, the weapon
@@ -253,9 +269,10 @@ that executes it. Human review time goes to this section, not the code.
   2026-12-10: "the normal UI reserves/steals too much space in the
   bottom. That bar should be redesigned a bit, and various
   grouped/logically grouped buttons should exist that give the
-  information that is important"). Who confirmed: the owner — pending
-  at review.
-- DESIGN.md §10 line (proposed): the corner HUD's fuel element shows
+  information that is important"). Who confirmed: the owner — PR #60
+  review, 2026-12-10T08:35:58Z (Joeppie, OWNER); recorded in
+  DESIGN.md §10.
+- DESIGN.md §10 line: the corner HUD's fuel element shows
   capacity, not level — the reference draws the fuel bar as
   FuelFraction (`Engine.cpp:756-762`); this port models no consumption
   (docs/LIMITS.md:313-316 — one jump in the tank, landing refuels), so
@@ -264,4 +281,5 @@ that executes it. Human review time goes to this section, not the code.
   bars for fuel capacity only; energy and heat stay deferred. Why: the
   owner chose the capacity readout now (issue #59 decision 1,
   2026-12-10); honesty — no mechanics exist to feed a level. Who
-  confirmed: the owner — pending at review.
+  confirmed: the owner — PR #60 review, 2026-12-10T08:35:58Z (Joeppie,
+  OWNER); recorded in DESIGN.md §10.
