@@ -2956,6 +2956,18 @@ button { font-family: inherit; }
   filter: drop-shadow(0 0 5px rgba(207, 233, 255, 0.85));
 }
 
+/* The chromatic shift on every ship's sprite during its warp phase (issue
+   #73 / SPEC-0031 — every ship, not only the flagship): the SVG filter
+   #warp-chromatic (the view's defs) splits the sprite's colour channels and
+   offsets them along the heading — the Star-Trek fringing. It rides the same
+   warp class as the glow above: the flagship's group and the traffic ships'
+   groups both carry `flight-ship--warp` while in a hyperspace phase, so the
+   glow and the fringing toggle together at the phase boundaries and cost no
+   per-frame work (the filter is static). */
+.flight-ship--warp image {
+  filter: url(#warp-chromatic);
+}
+
 /* The thruster flames — the reference's engine flares at the hull's engine
    points (FlightScreen's buildFlames/refreshFlames record the reduction).
    The flames are children of the ship group, so they rotate and
@@ -4013,6 +4025,23 @@ button { font-family: inherit; }
 @keyframes flight-warp-flash {
   from { transform: scale(0.2); stroke-width: 8; opacity: 0.95; }
   to { transform: scale(1.4); stroke-width: 0.5; opacity: 0; }
+}
+
+/* The TNG-style one-shot arrival flash (issue #73 / SPEC-0031 REQ-0031.6): a
+   brief bright bloom at the ship as it drops out of warp — a flash, not an
+   expanding ring (no pop-ring — the owner). One-shot: it blooms and relaxes
+   within its lifetime, then removes itself (the view's animationend
+   listener). The radial-gradient fill is the view's #arrival-flash-gradient
+   def. */
+.flight-arrival-flash {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: flight-arrival-flash 0.6s ease-out forwards;
+}
+@keyframes flight-arrival-flash {
+  from { transform: scale(0.7); opacity: 0.95; }
+  to { transform: scale(1.25); opacity: 0; }
 }
 
 /* =========================================================================

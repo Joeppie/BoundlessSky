@@ -953,6 +953,46 @@ export function warpStretch(pct: number): WarpStretch {
   };
 }
 
+// The warp effect on EVERY ship (issue #73 / SPEC-0031 — the owner's answer
+// to SPEC-0010's open NPC-ship question: "ALL ships get the effect, not only
+// the flagship"). The stretch above (warpStretch) and the fade/glow now ride
+// the flagship's group AND every traffic ship's group while it is in a
+// hyperspace phase, and a chromatic shift (the Star-Trek colour fringing)
+// joins them — drawn as an SVG filter on the sprite (the view's defs,
+// #warp-chromatic), because the WebGL effects layer cannot transform an SVG
+// sprite (SPEC-0010's recorded constraint). The magnitudes stay the named
+// constants above; the owner's tuning question (how far it reads as warp)
+// stays open on the issue.
+
+// The chromatic shift's channel-split offset, in the ship group's local
+// units (world units before the camera zoom). The colour channels split and
+// offset along the direction of travel — the group's local y after the
+// heading rotate, so the group's rotate carries the offset to any heading —
+// read by the #warp-chromatic filter the CSS applies during the warp phase.
+// A named constant so the unit test pins it.
+export const WARP_CHROMA_OFFSET = 3;
+
+// A traffic ship's warp percentage (SPEC-0031): its hyperspace count over
+// the entry steps — counting UP through the jump-out ramp (hyperspaceCount
+// 1→100, Traffic.ts stepHyperspaceEntry) and DOWN through the exit
+// deceleration (100→0, stepHyperspaceExit), clamped to [0, 1]. The same
+// warpStretch magnitudes the flagship's read drive it, so a traffic ship's
+// stretch, fade and glow track its own warp exactly as the flagship's track
+// the hyperspace percentage.
+export function trafficWarpPct(hyperspaceCount: number): number {
+  return Math.max(0, Math.min(1, hyperspaceCount / HYPERSPACE_ENTRY_STEPS));
+}
+
+// The warp distortion's transform suffix — the shear along the heading and
+// the scale (squeeze across, stretch along) on the ship group's local axes
+// after the heading rotate. Shared by the flagship's refreshShipTransform
+// and the traffic ships' updateTrafficTransforms so the two cannot drift
+// (SPEC-0031).
+export function warpTransformSuffix(warp: WarpStretch): string {
+  return ` skewX(${warp.skewDeg.toFixed(2)})`
+    + ` scale(${warp.across.toFixed(3)}, ${warp.along.toFixed(3)})`;
+}
+
 // The warp interlude (issue #30 / SPEC-0026 — beyond the reference: the
 // reference's DoHyperspaceLogic runs entry → switch → exit straight
 // through). The owner's ask (2026-12-08): "in the game a day passes
@@ -1851,6 +1891,12 @@ export class FlightScreen {
         // a plan hop the jump autopilot simply continues to the next one. A
         // plan alone never triggers the autopilot (the JUMP command does).
         if (this.arrival && this.player.hasTravelPlan()) this.targetPlanHop(false);
+        // The TNG-style one-shot arrival flash (issue #73 / SPEC-0031
+        // REQ-0031.6): the flagship drops out of warp as this arrival view
+        // opens in the exit phase — the reference's system-entry flash timing
+        // (Engine.cpp:1838). One-shot, a flash and not an expanding ring (no
+        // pop-ring — the owner).
+        if (this.arrival) this.showArrivalFlash();
         this.startLoop();
       })
       .catch((err) => {
@@ -2139,6 +2185,9 @@ export class FlightScreen {
     const svg = this.mapSvg;
     const scene = this.scene;
     svg.innerHTML = '';
+    // The warp effect's defs (the chromatic-shift filter and the arrival
+    // flash's gradient — SPEC-0031), rebuilt with the view.
+    this.buildWarpDefs(svg);
     this.asteroidEls = [];
     // A system visit starts with a clean field (the reference's EnterSystem
     // clears the flotsam, Engine.cpp:1601).
@@ -2557,6 +2606,82 @@ export class FlightScreen {
     }
   }
 
+  // The warp effect's SVG defs (issue #73 / SPEC-0031): the chromatic-shift
+  // filter the ship sprites read during their warp phase, and the arrival
+  // flash's radial gradient. The filter splits the sprite's colour channels —
+  // red and cyan (G+B) — offsets them along the heading and screens them back
+  // together: where the two overlap the original colour recombines, and the
+  // offset edges fringe red and cyan, the Star-Trek warp fringing. The offset
+  // is in the ship group's local space (the sprite image's user space), so
+  // the group's heading rotate carries it to the direction of travel at any
+  // heading. The WebGL effects layer cannot transform an SVG sprite (SPEC-0010
+  // 's recorded constraint), so the sprite-bound chromatic shift stays on the
+  // SVG layer; a shader pass drawing the sprite per channel is the flagged
+  // alternative (SPEC-0031 Deviations).
+  private buildWarpDefs(svg: SVGSVGElement): void {
+    const defs = document.createElementNS(SVG_NS, 'defs');
+
+    const filter = document.createElementNS(SVG_NS, 'filter');
+    filter.setAttribute('id', 'warp-chromatic');
+    // A generous region so the offset channels never clip against the
+    // sprite's bounding box.
+    filter.setAttribute('x', '-50%');
+    filter.setAttribute('y', '-50%');
+    filter.setAttribute('width', '200%');
+    filter.setAttribute('height', '200%');
+    filter.setAttribute('color-interpolation-filters', 'sRGB');
+    const channel = (
+      id: string, matrix: string, dy: number,
+    ): [SVGFEColorMatrixElement, SVGFEOffsetElement] => {
+      const colorMatrix = document.createElementNS(SVG_NS, 'feColorMatrix');
+      colorMatrix.setAttribute('in', 'SourceGraphic');
+      colorMatrix.setAttribute('type', 'matrix');
+      colorMatrix.setAttribute('values', matrix);
+      colorMatrix.setAttribute('result', id);
+      const offset = document.createElementNS(SVG_NS, 'feOffset');
+      offset.setAttribute('in', id);
+      offset.setAttribute('dx', '0');
+      offset.setAttribute('dy', String(dy));
+      offset.setAttribute('result', `${id}-shift`);
+      return [colorMatrix, offset];
+    };
+    // The red channel, offset one way along the heading; the cyan (G+B)
+    // channel, offset the other.
+    const [redMatrix, redShift] = channel(
+      'warp-red', '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0', WARP_CHROMA_OFFSET,
+    );
+    const [cyanMatrix, cyanShift] = channel(
+      'warp-cyan', '0 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0', -WARP_CHROMA_OFFSET,
+    );
+    const blend = document.createElementNS(SVG_NS, 'feBlend');
+    blend.setAttribute('in', 'warp-red-shift');
+    blend.setAttribute('in2', 'warp-cyan-shift');
+    blend.setAttribute('mode', 'screen');
+    filter.append(redMatrix, redShift, cyanMatrix, cyanShift, blend);
+    defs.appendChild(filter);
+
+    // The arrival flash's radial gradient (SPEC-0031 REQ-0031.6): a bright
+    // white core falling off to transparent — the flash blooms at the ship
+    // and relaxes, not an expanding ring (no pop-ring).
+    const gradient = document.createElementNS(SVG_NS, 'radialGradient');
+    gradient.setAttribute('id', 'arrival-flash-gradient');
+    const stop = (offset: string, color: string, opacity: string): SVGStopElement => {
+      const s = document.createElementNS(SVG_NS, 'stop');
+      s.setAttribute('offset', offset);
+      s.setAttribute('stop-color', color);
+      s.setAttribute('stop-opacity', opacity);
+      return s;
+    };
+    gradient.append(
+      stop('0%', '#ffffff', '0.95'),
+      stop('40%', '#cfe9ff', '0.5'),
+      stop('100%', '#cfe9ff', '0'),
+    );
+    defs.appendChild(gradient);
+
+    svg.appendChild(defs);
+  }
+
   // The hyperspace streak layer: screen-space lines over the map, stretched
   // along the direction of travel while the ship is in hyperspace (the
   // reference's motion-blur starfield, shader/StarField.cpp:215-230).
@@ -2927,7 +3052,16 @@ export class FlightScreen {
   // landing or when they leave the boundary (the reference removes a landed
   // ship and stops drawing ships that leave the system).
   private traffic: TrafficShip[] = [];
-  private trafficEls: { el: SVGGElement; ship: TrafficShip; last: string }[] = [];
+  // The warp state (the fade's opacity string and the glow/chromatic class)
+  // is change-detected per ship like the flagship's, so the entries carry it
+  // beside the transform cache (SPEC-0031).
+  private trafficEls: {
+    el: SVGGElement;
+    ship: TrafficShip;
+    last: string;
+    lastOpacity: string;
+    lastWarp: boolean;
+  }[] = [];
   // The ship targeted with T / by clicking it, and its ring marker.
   private targetShip: TrafficShip | null = null;
   private shipTargetMarker: SVGCircleElement | null = null;
@@ -5252,11 +5386,40 @@ export class FlightScreen {
     window.setTimeout(remove, 1500);
   }
 
+  // The TNG-style one-shot arrival flash (issue #73 / SPEC-0031 REQ-0031.6):
+  // a brief bright bloom at the ship the moment the flagship drops out of
+  // warp. A flash — a radial-gradient bloom that relaxes within its lifetime —
+  // and not an expanding ring (the owner: "no pop-ring"; the ring above is
+  // the traffic ships' separate warp-in/out cue, left as it was). The
+  // reference's own arrival flash is a full-screen fill behind a default-off
+  // preference (Engine.cpp:1250-1251, :1838); this change draws a
+  // ship-localised flash per the owner's TNG-style ask — the full-screen
+  // alternative and the preference gate are flagged for the owner (SPEC-0031
+  // Deviations). One-shot: the CSS animation relaxes it and the animationend
+  // listener removes it (the timeout is the belt-and-braces fallback).
+  private showArrivalFlash(): void {
+    if (!this.worldGroup) return;
+    const flash = document.createElementNS(SVG_NS, 'circle');
+    flash.setAttribute('class', 'flight-arrival-flash');
+    flash.setAttribute('cx', String(this.state.x));
+    flash.setAttribute('cy', String(this.state.y));
+    // The bloom radius around the ship; the CSS animation scales it up as it
+    // fades, so this is the resting size the keyframes start from.
+    flash.setAttribute('r', '90');
+    flash.setAttribute('fill', 'url(#arrival-flash-gradient)');
+    this.worldGroup.appendChild(flash);
+    const remove = () => flash.remove();
+    flash.addEventListener('animationend', remove, { once: true });
+    window.setTimeout(remove, 1500);
+  }
+
   private updateTrafficTransforms(): void {
     // Ships that arrived since the last frame get their sprite now.
     for (const ship of this.traffic) {
       if (!this.trafficEls.some((entry) => entry.ship === ship)) {
-        this.trafficEls.push({ el: this.createTrafficEl(ship), ship, last: '' });
+        this.trafficEls.push({
+          el: this.createTrafficEl(ship), ship, last: '', lastOpacity: '', lastWarp: false,
+        });
       }
     }
     for (let i = this.trafficEls.length - 1; i >= 0; --i) {
@@ -5277,9 +5440,39 @@ export class FlightScreen {
         const p = Math.min(1, entry.ship.phaseCount / Math.max(entry.ship.phaseTotal, 0.001));
         transform += ` scale(${(1 - p).toFixed(3)})`;
       }
-      if (transform === entry.last) continue;
-      entry.el.setAttribute('transform', transform);
-      entry.last = transform;
+      // The warp distortion (issue #73 / SPEC-0031 — every ship, not only the
+      // flagship): while the ship is in a hyperspace phase — the jump-out
+      // ramp or the exit deceleration — the sprite stretches along its
+      // heading with the same warpStretch magnitudes and shared suffix the
+      // flagship's read, plus the fade, the glow and the chromatic shift. The
+      // warp terms never combine with the takeoff or landing scale: a ship in
+      // hyperspace runs neither (stepTraffic's hyperspace arm runs first).
+      const warpPct = entry.ship.hyperspaceCount > 0
+        ? trafficWarpPct(entry.ship.hyperspaceCount)
+        : 0;
+      const warp = warpPct > 0 ? warpStretch(warpPct) : null;
+      if (warp) transform += warpTransformSuffix(warp);
+      // Each piece is change-detected on its own — the early-out on the
+      // transform alone would skip the class release at the phase end.
+      if (transform !== entry.last) {
+        entry.el.setAttribute('transform', transform);
+        entry.last = transform;
+      }
+      const opacity = warp ? warp.opacity.toFixed(3) : '';
+      if (opacity !== entry.lastOpacity) {
+        if (opacity) entry.el.setAttribute('opacity', opacity);
+        else entry.el.removeAttribute('opacity');
+        entry.lastOpacity = opacity;
+      }
+      // The glow and the chromatic shift ride the one warp class (the CSS
+      // applies the drop-shadow to the group and the #warp-chromatic filter
+      // to its sprite image), toggled once at the phase boundary — no
+      // per-frame filter work.
+      const glowing = warp !== null;
+      if (glowing !== entry.lastWarp) {
+        entry.el.classList.toggle('flight-ship--warp', glowing);
+        entry.lastWarp = glowing;
+      }
     }
     this.traffic = this.traffic.filter((s) => !s.dead);
     if (this.targetShip?.dead) this.targetShip = null;
@@ -7494,10 +7687,11 @@ export class FlightScreen {
     // mutually exclusive, so the two scale terms never combine.
     const pct = this.hyperspacePct();
     const warp = pct > 0 ? warpStretch(pct) : null;
-    if (warp) {
-      transform += ` skewX(${warp.skewDeg.toFixed(2)})`
-        + ` scale(${warp.across.toFixed(3)}, ${warp.along.toFixed(3)})`;
-    }
+    // The shear + scale terms ride the shared suffix (SPEC-0031), so the
+    // flagship's stretch and the traffic ships' cannot drift. The chromatic
+    // shift rides the same warp class via the CSS (the #warp-chromatic
+    // filter on the group's sprite image) — no extra per-frame write here.
+    if (warp) transform += warpTransformSuffix(warp);
     if (transform !== this.lastShipTransform) {
       this.shipsGroup.setAttribute('transform', transform);
       this.lastShipTransform = transform;

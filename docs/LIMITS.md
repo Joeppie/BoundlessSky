@@ -263,11 +263,19 @@ orbital positions, animated asteroids.
   hyperspace percentage (`Engine.cpp:1165-1176` + `shader/StarField.cpp:186-231`),
   and the departure sound (`sounds/hyperdrive.wav`) plays the moment the ship
   begins entering hyperspace (`Engine.cpp:1801-1820`; the flagship plays no
-  arrival sound). The reference's one-shot white arrival flash is behind a
-  preference that defaults off, so it is not modeled. The flagship's own
-  sprite distortion during the phases (the skew/stretch along the heading,
-  fade and glow — SPEC-0010) is beyond the reference: a deliberate
-  deviation the owner asked for (issue #5, DESIGN.md §10).
+  arrival sound). The reference's one-shot white arrival flash sits behind a
+  preference that defaults off (`Engine.cpp:1838`) and is drawn as a
+  full-screen fill (`:1250-1251`); this port models a TNG-style one-shot
+  arrival flash instead — a brief bright ship-localised bloom at the
+  flagship's arrival, not an expanding ring (issue #73 / SPEC-0031). The
+  flagship's own sprite distortion during the phases (the skew/stretch along
+  the heading, fade and glow — SPEC-0010) is beyond the reference: a
+  deliberate deviation the owner asked for (issue #5, DESIGN.md §10).
+  SPEC-0031 extends that distortion to every ship — the traffic ships'
+  warp-out ramp and warp-in deceleration carry the same stretch, fade and
+  glow — and adds a chromatic shift (the colour channels split and offset
+  along the heading, drawn as an SVG filter on the sprite), also beyond the
+  reference by the owner's ask (issue #73).
 - **The warp interlude** (issue #30 / SPEC-0026 — beyond the reference: the
   reference's jump runs entry → switch → exit straight through) — when the
   100 entry frames complete, the system switch waits while the owner's
