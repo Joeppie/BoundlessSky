@@ -47,6 +47,13 @@ describe('the looping ("~") sound classification (Sound.cpp:43)', () => {
       expect(isLoopSound(key), key).toBe(true);
   });
 
+  it('the mining drill is a loop too (SPEC-0034 REQ-0034.3)', () => {
+    // The reference's drill sound — the MCS Extractor's `sound "drill"`
+    // (coalition weapons.txt:466) — the loop the mine job plays at its rock.
+    expect(isLoopSound('drill')).toBe(true);
+    expect(existsSync(`${SOUNDS_DIR}/drill~.wav`)).toBe(true);
+  });
+
   it('the loop files exist in the pinned tree, and are long enough that playing them whole is the bug', () => {
     // laser~.wav 2.84 s / heavy laser~.wav 3.92 s at 44100 Hz — the whole
     // file dwarfs the reference's ~0.5 s fast fade.

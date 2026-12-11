@@ -75,6 +75,11 @@ export type UiSound =
   // line (effects.txt:246-252); the laser/blaster impact effects are
   // sprite-only (weapons.txt:131, :308).
   | 'missileHit'
+  // The mining drill loop (SPEC-0034 REQ-0034.3): the reference's drill
+  // sound — the MCS Extractor carries `sound "drill"` (coalition
+  // weapons.txt:466, a Gegno outfit too, gegno outfits.txt:915) — the loop
+  // the mine job plays at its rock while it works.
+  | 'drill'
   // Explosion tiers (effects.txt "explosion" effects) and the final-explosion
   // sounds a destroyed ship's last hit plays.
   | 'explosionSmall'
@@ -119,6 +124,7 @@ const SOUND_FILES: Record<UiSound, string> = {
   tractorBeam: 'sounds/tractor beam~.wav',
   nuke: 'sounds/nuke.wav',
   missileHit: 'sounds/missile hit.wav',
+  drill: 'sounds/drill~.wav',
   explosionSmall: 'sounds/explosion small.wav',
   explosionMedium: 'sounds/explosion medium.wav',
   explosionLarge: 'sounds/explosion large.wav',

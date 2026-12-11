@@ -475,12 +475,6 @@ export function rollScavenge(rand: () => number): boolean {
 // The value cap: the most total yield value any one rock gives — 2× yottrite.
 export const MINE_VALUE_CAP = 400_000;
 
-// The boarding lockout: after landing on an asteroid, nothing can be done
-// for five seconds (the owner, 2026-12-10: "a 5-second lockout after
-// landing on an asteroid before we can even do anything at all"). The panel
-// counts it down; the action buttons stay disabled meanwhile.
-export const BOARD_LOCKOUT_SECONDS = 5;
-
 // The dice: each crew member rolls one die — a uniform integer in
 // [MINE_ROLL_MIN..MINE_ROLL_MAX] (the owner's DND shape: "if with 100
 // crews, you get 100 rolls, with a chance of the amount of rocks per crew
@@ -596,6 +590,43 @@ export function mineRoll(
     valueRemaining: state.valueRemaining - units * mineralValue,
   };
   return { units, state: next, depleted: next.valueRemaining <= 0 };
+}
+
+// --- the unmaintained shields (SPEC-0034 REQ-0034.2) --------------------------
+//
+// The owner's 2026-12-11 playtest rule: "when mining my ship should have its
+// shields drop to about 50% slowly, as they are not maintained." While a mine
+// job runs the ship's shields are not maintained: regeneration stops and the
+// shields decay toward a floor of half the maximum at a constant rate. The
+// rate is flagged tuning (the owner's "slowly"): MINE_SHIELD_DECAY_SECONDS is
+// the full-to-floor time at that constant rate. The repair job does not decay
+// (the owner's "when mining"). The reference regenerates regardless of what
+// the ship does (Ship.cpp:5004-5067) — the decay is the owner's mechanic.
+
+// The floor: the fraction of the maximum the decay stops at.
+export const MINE_SHIELD_FLOOR_FRACTION = 0.5;
+
+// The full-to-floor time in seconds (flagged tuning).
+export const MINE_SHIELD_DECAY_SECONDS = 30;
+
+// The decay per engine step: the full-to-floor span (half the maximum) over
+// this many seconds at the engine's step rate. A ship with no shield maximum
+// decays nothing.
+export function mineShieldDecayPerStep(maxShields: number): number {
+  if (maxShields <= 0) return 0;
+  return (maxShields * MINE_SHIELD_FLOOR_FRACTION)
+    / (MINE_SHIELD_DECAY_SECONDS * STEPS_PER_SECOND);
+}
+
+// One engine step of the decay: the shields fall toward the floor and stop
+// there; a ship at or below the floor does not decay further — and the decay
+// never raises them (combat damage below the floor stands; the owner's
+// "drop to about 50%" reads the floor as where the sag stops, not a floor
+// the decay lifts back to).
+export function stepMineShieldDecay(shields: number, maxShields: number): number {
+  const floor = maxShields * MINE_SHIELD_FLOOR_FRACTION;
+  if (shields <= floor) return shields;
+  return Math.max(floor, shields - mineShieldDecayPerStep(maxShields));
 }
 
 // --- the repair application (REQ-0030.9) ------------------------------------

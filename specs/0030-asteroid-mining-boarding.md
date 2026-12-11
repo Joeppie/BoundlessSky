@@ -281,6 +281,10 @@ note; it is never deleted.
   buttons disabled and the countdown posted, the landing systems settling.
   The close and cancel stay reachable — trapping the ship aboard for five
   seconds is not the reading, flagged for the owner.
+  (Withdrawn — SPEC-0034 REQ-0034.1: the owner's 2026-12-11 reversal,
+  "Landing on asteroids should be instantaneous, not a 5 second timer".
+  The lockout sentence is withdrawn; the mined-state sentence above
+  stands. The ID is kept per the template, never deleted.)
 
 ## Scenarios
 
@@ -408,17 +412,15 @@ executes it. Human review time goes to this section, not the code.
   worked out: no further yield. The 3-crew target holds: ~50 silicon in a
   couple of jobs under a minute.
 
-- Scenario: the rock remembers, time resets, landing locks out
-  (REQ-0030.16; test src/game/AsteroidOps.test.ts for the state and the
-  lockout constant, e2e/key-bindings.spec.ts's boarding leg for the
-  lockout's DOM state; the view's resets ride the verify-web-work pass)
+- Scenario: the rock remembers, time resets (REQ-0030.16; test
+  src/game/AsteroidOps.test.ts for the state; the view's resets ride the
+  verify-web-work pass. The lockout leg is withdrawn — SPEC-0034
+  REQ-0034.1: landing is instantaneous and the actions enable at once;
+  e2e/key-bindings.spec.ts's boarding leg carries the new assertion.)
   GIVEN a rock mined while in-system
   WHEN the ship re-boards it THEN the climb and the value left read on;
   WHEN the ship lands on a planet or jumps THEN every rock's state resets
-  (time advanced); GIVEN the ship has just landed on a rock
-  WHEN the panel opens THEN the craft and mine actions stay disabled for
-  five seconds with the countdown posted, while close and cancel stay
-  reachable.
+  (time advanced).
 
 - Scenario: a component repairs the hull (REQ-0030.9; test
   src/game/AsteroidOps.test.ts, src/game/SaveLoad.test.ts)
@@ -566,8 +568,10 @@ executes it. Human review time goes to this section, not the code.
 - src/game/SaveLoad.test.ts — REQ-0030.10 (the round-trip; the blob
   without the field reads 0).
 - e2e/key-bindings.spec.ts — REQ-0030.3 (the fast-tier leg above; the
-  tier-law comment rides the test per SPEC-0028) and REQ-0030.16's
-  lockout DOM state (the boarding leg's countdown-and-disable assertions).
+  tier-law comment rides the test per SPEC-0028). The boarding leg's
+  countdown-and-disable assertions are withdrawn with the lockout
+  (SPEC-0034 REQ-0034.1) — the leg now asserts the instant actions and
+  the working ring there.
 - The panel's DOM drawing needs the owner's eyes (the FlightScreen.test.ts
   philosophy): the verify-web-work pass covers it before review.
 

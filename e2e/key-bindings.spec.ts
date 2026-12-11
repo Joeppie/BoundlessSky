@@ -351,7 +351,7 @@ test('the defaults fire their commands; the freed and unmodeled keys do nothing 
   await page.keyboard.press('j');
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the', { timeout: 15_000 });
 });
-// e2e-tier because: real key input and the real autopilot flight over the live view — the board command closing on a locked rock until the panel opens (SPEC-0030).
+// e2e-tier because: real key input and the real autopilot flight over the live view — the board command closing on a locked rock until the panel opens, the panel's instant actions and the mine job's working ring over the live scene (SPEC-0030, SPEC-0034).
 test('the board command flies the ship to a locked rock and opens its panel (SPEC-0030)', async ({ page }) => {
   await startPilotAndBuyShip(page);
   await page.locator('.planet-menu-depart').click();
@@ -394,12 +394,13 @@ test('the board command flies the ship to a locked rock and opens its panel (SPE
   // The approach closes and holds inside the board band; the panel opens
   // on arrival (REQ-0030.4) — poll the DOM, no fixed wait.
   await expect(page.locator('.flight-asteroid-panel')).toBeVisible({ timeout: 60_000 });
-  // The boarding lockout (REQ-0030.16): the countdown posts and the
-  // actions stay disabled while the landing systems settle — the panel's
-  // DOM state, which only the browser shows.
-  await expect(page.locator('.flight-asteroid-crew')).toContainText('Landing clamps settling');
-  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeDisabled();
-  // The five seconds run out and the actions enable (the poll is the wait).
-  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeEnabled({ timeout: 15_000 });
+  // Landing is instantaneous (SPEC-0034 REQ-0034.1 — the boarding lockout
+  // is withdrawn): the actions are enabled at once, no settling countdown.
+  await expect(page.locator('.flight-asteroid-action', { hasText: 'Mine' })).toBeEnabled();
   await expect(page.locator('.flight-asteroid-crew')).toBeHidden();
+  // The working mark rides the mine job (SPEC-0034 REQ-0034.4): the pulsing
+  // ring over the rock while it works.
+  await page.locator('.flight-asteroid-action', { hasText: 'Mine' }).click();
+  await expect(page.locator('.flight-mining-ring')).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator('.flight-asteroid-job-label')).toContainText('Mining');
 });

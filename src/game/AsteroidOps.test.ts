@@ -11,13 +11,14 @@ import {
   BOARD_MAX_CLOSING,
   BOARD_MIN_CLOSING,
   DEBRIS_COUNT,
-  BOARD_LOCKOUT_SECONDS,
   MINE_CLIMB_FACTOR,
   MINE_CLIMB_STEP_SECONDS,
   MINE_CREW_HALF_LIFE,
   MINE_HULL_RATE,
   MINE_ROLL_MAX,
   MINE_ROLL_MIN,
+  MINE_SHIELD_DECAY_SECONDS,
+  MINE_SHIELD_FLOOR_FRACTION,
   MINE_VALUE_CAP,
   REPAIR_COMPONENT_SECONDS,
   REPAIR_MIN_SECONDS,
@@ -52,8 +53,10 @@ import {
   startAsteroidJob,
   stepAsteroidJob,
   stepDebrisFragments,
+  stepMineShieldDecay,
   stepTethered,
   tetherDelta,
+  mineShieldDecayPerStep,
 } from './AsteroidOps';
 import { createFlightState, makeShipPhysics, stepFlight, NO_INPUT } from './FlightSim';
 import type { PhysicsInputs } from './FlightSim';
@@ -742,10 +745,42 @@ describe('the mining economy (REQ-0030.8, .15 — the owner 2026-12-10 redesign 
     expect(totalSeconds).toBeLessThan(60);                 // "relatively easily"
   });
 
-  it('the boarding lockout is five seconds', () => {
-    // The owner's rule: "a 5-second lockout after landing on an asteroid
-    // before we can even do anything at all" (REQ-0030.16).
-    expect(BOARD_LOCKOUT_SECONDS).toBe(5);
+  // The boarding lockout is withdrawn (SPEC-0034 REQ-0034.1): landing on a
+  // rock is instantaneous — the panel's actions work the moment it opens.
+  // The board gate itself stands (canBoardAsteroid, pinned above); the old
+  // five-seconds pin is gone with the constant.
+});
+
+describe('the unmaintained shields while mining (SPEC-0034 REQ-0034.2)', () => {
+  // The owner's 2026-12-11 rule: "when mining my ship should have its
+  // shields drop to about 50% slowly, as they are not maintained."
+  it('the floor is half the maximum and the full-to-floor time is flagged', () => {
+    expect(MINE_SHIELD_FLOOR_FRACTION).toBe(0.5);
+    expect(MINE_SHIELD_DECAY_SECONDS).toBe(30);
+  });
+
+  it('the per-step rate spans the full-to-floor drop over the seconds', () => {
+    // Half the maximum over 30 s at 60 steps/s.
+    expect(mineShieldDecayPerStep(1000)).toBeCloseTo(500 / (30 * 60), 9);
+    // A ship with no shield maximum decays nothing.
+    expect(mineShieldDecayPerStep(0)).toBe(0);
+  });
+
+  it('full shields decay to the floor over the seconds and stop there', () => {
+    let shields = 1000;
+    for (let i = 0; i < 30 * 60; i += 1) shields = stepMineShieldDecay(shields, 1000);
+    expect(shields).toBeCloseTo(500, 6);
+    // One more step does not push below the floor.
+    expect(stepMineShieldDecay(shields, 1000)).toBeCloseTo(500, 6);
+  });
+
+  it('a ship at or below the floor does not decay further', () => {
+    expect(stepMineShieldDecay(400, 1000)).toBe(400);
+    expect(stepMineShieldDecay(500, 1000)).toBe(500);
+  });
+
+  it('a ship with no shield maximum does not decay', () => {
+    expect(stepMineShieldDecay(0, 0)).toBe(0);
   });
 });
 
