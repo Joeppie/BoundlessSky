@@ -918,15 +918,19 @@ export function spritePlaceholderRadius(kind: SpritePlaceholderKind): number {
 // Star-Trek-style warp look on the ship itself. While the hyperspace
 // phases run the sprite stretches along the direction of travel — the
 // group's local −y after the heading rotate (facingUnit(0) = (0, −1)) —
-// with a slight squeeze across, a slight shear and a slight fade, plus a
-// glow; driven by the same hyperspace percentage that drives the streaks
-// (hyperspacePct). The magnitudes are the issue's own conservative
-// defaults — the owner's tuning question (how far it reads as "warp", not
-// as a sprite bug) stays open on the issue.
-export const WARP_STRETCH_ALONG = 0.6;
-export const WARP_SQUEEZE_ACROSS = 0.18;
-export const WARP_SKEW_DEG = 5;
-export const WARP_FADE = 0.22;
+// with a squeeze across, a shear and a fade, plus a glow; driven by the
+// same hyperspace percentage that drives the streaks (hyperspacePct). The
+// magnitudes are the owner's tuning (2026-12-11, SPEC-0033): after
+// reviewing the shipped effect the owner asked that warping ships "elongate
+// *FAR* more" — the peak along-travel scale rises from SPEC-0031's 1.6 to
+// 2.6, with the squeeze, the shear and the fade scaled to match. Every
+// magnitude is a named constant so the owner's by-eye retune is a one-liner
+// and the unit pin follows it; the tuning question SPEC-0031 left open is
+// answered by that feedback.
+export const WARP_STRETCH_ALONG = 1.6;
+export const WARP_SQUEEZE_ACROSS = 0.38;
+export const WARP_SKEW_DEG = 10;
+export const WARP_FADE = 0.32;
 
 export interface WarpStretch {
   // Scale along the direction of travel (the group's local y after the
@@ -942,7 +946,11 @@ export interface WarpStretch {
 
 // The distortion at one hyperspace percentage: identity at 0, the peak
 // constants at 1, clamped outside [0, 1]. The entry ramps 0→1 over the 100
-// frames and the exit relaxes 1→0 — the same function drives both.
+// frames and the exit relaxes 1→0 — the same function drives both. The
+// percentage is the envelope: the departure ramp and the arrival
+// deceleration read the full peak (SPEC-0033's target shape — most
+// pronounced at the two normal-space transitions); the interlude reads its
+// own eased envelope instead (warpInterludeStretch below).
 export function warpStretch(pct: number): WarpStretch {
   const p = Math.max(0, Math.min(1, pct));
   return {
@@ -953,6 +961,25 @@ export function warpStretch(pct: number): WarpStretch {
   };
 }
 
+// The interlude's elongation (SPEC-0033 — the owner's target shape: the
+// elongation is "less so when in warp"). The interlude holds the warp
+// percentage at 1; the elongation instead eases from the entry ramp's full
+// peak down to WARP_INTERLUDE_LEVEL of it over WARP_INTERLUDE_EASE_STEPS,
+// then holds — the ship settling into its warp cruise. At elapsed 0 the
+// read equals warpStretch(1), continuous with the ramp's end; the ease is
+// linear. Traffic ships run no interlude (the ramp's end ends the ship), so
+// they read the full peak at both transitions. The ease's length and level
+// are named constants: the owner tunes them by eye.
+export const WARP_INTERLUDE_LEVEL = 0.35;
+export const WARP_INTERLUDE_EASE_STEPS = 60; // one second at the 1/60 s step
+
+export function warpInterludeStretch(elapsedSteps: number): WarpStretch {
+  const t = Math.max(0, Math.min(1, elapsedSteps / WARP_INTERLUDE_EASE_STEPS));
+  // The eased envelope: 1 at the ramp's end, WARP_INTERLUDE_LEVEL after the
+  // ease — warpStretch reads it as the distortion's envelope.
+  return warpStretch(1 - (1 - WARP_INTERLUDE_LEVEL) * t);
+}
+
 // The warp effect on EVERY ship (issue #73 / SPEC-0031 — the owner's answer
 // to SPEC-0010's open NPC-ship question: "ALL ships get the effect, not only
 // the flagship"). The stretch above (warpStretch) and the fade/glow now ride
@@ -961,8 +988,8 @@ export function warpStretch(pct: number): WarpStretch {
 // joins them — drawn as an SVG filter on the sprite (the view's defs,
 // #warp-chromatic), because the WebGL effects layer cannot transform an SVG
 // sprite (SPEC-0010's recorded constraint). The magnitudes stay the named
-// constants above; the owner's tuning question (how far it reads as warp)
-// stays open on the issue.
+// constants above — retuned by the owner 2026-12-11 (SPEC-0033: "elongate
+// *FAR* more"); the tuning question SPEC-0031 left open is answered.
 
 // The chromatic shift's channel-split offset, in the ship group's local
 // units (world units before the camera zoom). The colour channels split and
@@ -982,7 +1009,8 @@ export const WARP_CHROMA_OFFSET = 2;
 // deceleration (100→0, stepHyperspaceExit), clamped to [0, 1]. The same
 // warpStretch magnitudes the flagship's read drive it, so a traffic ship's
 // stretch, fade and glow track its own warp exactly as the flagship's track
-// the hyperspace percentage.
+// the hyperspace percentage. Traffic ships run no interlude, so both of
+// their transitions read the full-peak envelope (SPEC-0033 REQ-0033.3).
 export function trafficWarpPct(hyperspaceCount: number): number {
   return Math.max(0, Math.min(1, hyperspaceCount / HYPERSPACE_ENTRY_STEPS));
 }
@@ -995,6 +1023,22 @@ export function trafficWarpPct(hyperspaceCount: number): number {
 export function warpTransformSuffix(warp: WarpStretch): string {
   return ` skewX(${warp.skewDeg.toFixed(2)})`
     + ` scale(${warp.across.toFixed(3)}, ${warp.along.toFixed(3)})`;
+}
+
+// Where the flagship's departure charge sounds for this step, or null for
+// silence (SPEC-0033 REQ-0033.5): the owner wants the charge "a bit
+// earlier, like loading the warp" (2026-12-11) — not at the ramp's start,
+// the reference's moment, but where the loading begins. The first step of
+// the engagement sounds it: 'maneuver' when the ship is not ready and must
+// run the prepare-for-hyperspace maneuvers, 'jump' when it was ready on
+// engagement and no maneuver ran (the fallback keeps every jump audible).
+// An engagement that already charged sounds nowhere — once per engagement.
+// Pure so the timing is pinned headless; the autopilot's jump branch reads
+// it at its one cue site.
+export type JumpChargeSite = 'maneuver' | 'jump';
+export function jumpChargeCue(ready: boolean, charged: boolean): JumpChargeSite | null {
+  if (charged) return null;
+  return ready ? 'jump' : 'maneuver';
 }
 
 // The warp interlude (issue #30 / SPEC-0026 — beyond the reference: the
@@ -1162,15 +1206,25 @@ export class FlightScreen {
   private landing: { target: LandableTarget; x: number; y: number; count: number; total: number } | null = null;
   // The hyperspace sequence (DoHyperspaceLogic). The interlude (issue #30 /
   // SPEC-0026) rides the 'interlude' phase: `interludeSteps` counts the break
-  // down (WARP_INTERLUDE_STEPS → 0) and `interludeElapsed` counts up for the
-  // streak pulse's wave position. Both read 0 outside the interlude.
+  // down (WARP_INTERLUDE_STEPS → 0), `interludeElapsed` counts up for the
+  // streak pulse's wave position, and `interludeEaseElapsed` counts up for
+  // the elongation ease (SPEC-0033). Both read 0 outside the interlude; the
+  // ease's clock is the one Linger does not reset (lingerWarp): the pulse
+  // wave restarts with the countdown, the elongation stays where its ease
+  // left it — no snap on a Linger.
   private hyperspace: {
     phase: HyperspacePhase;
     count: number;
     exitV: number;
     interludeSteps: number;
     interludeElapsed: number;
+    interludeEaseElapsed: number;
   } | null = null;
+  // The departure charge's per-engagement latch (SPEC-0033 REQ-0033.5): the
+  // charge ('hyperdrive') sounds once per jump engagement, at the first
+  // step of it — the maneuver step or, a ship ready on engagement, the jump
+  // step. setWarpTarget re-arms it with each engagement.
+  private jumpChargePlayed = false;
   // The warp interlude overlay (issue #30 / SPEC-0026): the countdown, its
   // copy and the looping ring layer — built once with the view, shown while
   // the interlude runs. `lastInterludeText` caches the countdown copy so the
@@ -1949,6 +2003,7 @@ export class FlightScreen {
         exitV: hyperspaceExitVelocity(this.physics),
         interludeSteps: 0,
         interludeElapsed: 0,
+        interludeEaseElapsed: 0,
       };
       // The warp carries across the onWarp handover (issue #30 / SPEC-0026
       // REQ-0026.7): the arrival screen spawns mid-warp (the exit phase), so
@@ -2790,6 +2845,9 @@ export class FlightScreen {
     if (!this.hyperspace || this.hyperspace.phase !== 'interlude') return;
     this.hyperspace.interludeSteps = WARP_INTERLUDE_STEPS;
     this.hyperspace.interludeElapsed = 0;
+    // The elongation ease's clock (SPEC-0033) is deliberately NOT reset:
+    // the pulse wave restarts with the countdown, the ship's elongation
+    // stays where its ease left it — no snap on a Linger.
     this.showWarpInterlude();
   }
 
@@ -4389,27 +4447,39 @@ export class FlightScreen {
     return group;
   }
 
-  // The flashes the traffic step produced: a hyperspace entry or exit, a
-  // takeoff, or a landing. The jump sounds are the reference's per-event
-  // ones (Engine.cpp:1962-1996): "hyperdrive out" where a ship begins
-  // entering hyperspace, "hyperdrive in" where one arrives — each played at
-  // the ship's position (positional gain + pan, Audio.ts playAt). The
-  // flagship's own departure cue is "hyperdrive" at the listener (beginJump).
+  // The flashes the traffic step produced: a hyperspace charge, entry or
+  // exit, a takeoff, or a landing. The jump sounds are the reference's
+  // per-event ones (Engine.cpp:1962-1996), each played at the ship's
+  // position (positional gain + pan, Audio.ts playAt) — with the departure
+  // charge moved earlier by owner request (SPEC-0033 REQ-0033.4): 'hyperdrive
+  // out' sounds where the ship begins LOADING for the jump (the 'warp-charge'
+  // visual, the first prepare-for-hyperspace maneuver step), not at the
+  // ramp's start (the reference's moment); the ramp-start 'warp-out' keeps
+  // its flash and plays no sound. The flagship's own departure cue is
+  // 'hyperdrive' at the listener (the autopilot's jump branch).
   private drainTrafficVisuals(): void {
     for (const v of this.trafficVisuals) {
-      this.addWarpFlash(v.x, v.y);
       const dx = v.x - this.state.x;
       const dy = v.y - this.state.y;
-      if (v.kind === 'warp-in') {
-        this.audio.playAt('hyperdriveIn', dx, dy);
-        // The radar ping artifact + blip for the warping-in contact
-        // (owner design 2026-12-07): the ship is appearing at (x, y) right
-        // now — the blip rides the radar from the arrival bearing.
-        this.spawnRadarPing(v.x, v.y);
-        this.audio.ping();
-      } else if (v.kind === 'warp-out') this.audio.playAt('hyperdriveOut', dx, dy);
-      else if (v.kind === 'takeoff') this.audio.playAt('takeoff', dx, dy);
-      else if (v.kind === 'land') this.audio.playAt('landing', dx, dy);
+      if (v.kind === 'warp-charge') {
+        // The loading charge: sound only — the flash marks the warp itself,
+        // and the ramp's warp-out posts it where the entry begins.
+        this.audio.playAt('hyperdriveOut', dx, dy);
+      } else {
+        this.addWarpFlash(v.x, v.y);
+        if (v.kind === 'warp-in') {
+          this.audio.playAt('hyperdriveIn', dx, dy);
+          // The radar ping artifact + blip for the warping-in contact
+          // (owner design 2026-12-07): the ship is appearing at (x, y) right
+          // now — the blip rides the radar from the arrival bearing.
+          this.spawnRadarPing(v.x, v.y);
+          this.audio.ping();
+        }
+        // warp-out plays no sound: the charge already sounded with the
+        // loading (SPEC-0033). takeoff and land as before.
+        else if (v.kind === 'takeoff') this.audio.playAt('takeoff', dx, dy);
+        else if (v.kind === 'land') this.audio.playAt('landing', dx, dy);
+      }
     }
     this.trafficVisuals = [];
   }
@@ -5448,9 +5518,11 @@ export class FlightScreen {
       // flagship): while the ship is in a hyperspace phase — the jump-out
       // ramp or the exit deceleration — the sprite stretches along its
       // heading with the same warpStretch magnitudes and shared suffix the
-      // flagship's read, plus the fade, the glow and the chromatic shift. The
-      // warp terms never combine with the takeoff or landing scale: a ship in
-      // hyperspace runs neither (stepTraffic's hyperspace arm runs first).
+      // flagship's read, plus the fade, the glow and the chromatic shift.
+      // Traffic ships run no interlude, so both of their transitions read
+      // the full-peak envelope (SPEC-0033 REQ-0033.3). The warp terms never
+      // combine with the takeoff or landing scale: a ship in hyperspace runs
+      // neither (stepTraffic's hyperspace arm runs first).
       const warpPct = entry.ship.hyperspaceCount > 0
         ? trafficWarpPct(entry.ship.hyperspaceCount)
         : 0;
@@ -6661,6 +6733,7 @@ export class FlightScreen {
       exitV: hyperspaceExitVelocity(this.physics),
       interludeSteps: 0,
       interludeElapsed: 0,
+      interludeEaseElapsed: 0,
     };
     this.autopilot = null;
     // The handover ends any active ship order (REQ-0018.8's target-lost arm
@@ -6671,11 +6744,11 @@ export class FlightScreen {
     // The warp-state report (issue #30 / SPEC-0026 REQ-0026.7): the app's save
     // gate reads it — a save attempted in warp is refused with a clear message.
     this.onWarpStateChange?.(true);
-    // The reference's departure sound the moment the flagship begins entering
-    // hyperspace (Engine.cpp:1801-1820): "hyperdrive" for a hyperdrive ship.
-    // The flagship plays no arrival sound — the reference's "hyperdrive in" is
-    // for other ships entering the player's system.
-    this.audio.play('hyperdrive');
+    // The departure charge does NOT sound here (SPEC-0033 REQ-0033.5 — the
+    // owner: "a bit earlier, like loading the warp"): it sounded at the
+    // first step of the engagement, in the autopilot's jump branch.
+    // The flagship plays no arrival sound — the reference's "hyperdrive in"
+    // is for other ships entering the player's system.
   }
 
   private stepHyperspace(): void {
@@ -6717,6 +6790,10 @@ export class FlightScreen {
       // expiry runs the system switch as before (REQ-0026.3).
       this.hyperspace.interludeSteps -= 1;
       this.hyperspace.interludeElapsed += 1;
+      // The elongation ease's clock (SPEC-0033): counts up with the break;
+      // Linger does not reset it (lingerWarp), so the ease runs once per
+      // interlude and the ship's elongation holds through a Linger.
+      this.hyperspace.interludeEaseElapsed += 1;
       this.state.x += this.state.vx;
       this.state.y += this.state.vy;
       if (this.hyperspace.interludeSteps <= 0) {
@@ -6945,6 +7022,17 @@ export class FlightScreen {
     if (this.autopilot === 'jump' && this.warpTarget) {
       const ctx = this.jumpContext(this.warpTarget.system.pos);
       const readiness = isReadyToJump(ctx);
+      // The departure charge (SPEC-0033 REQ-0033.5 — the owner: "a bit
+      // earlier, like loading the warp"): it sounds at the first step of the
+      // engagement — the maneuver step when the ship must maneuver, the jump
+      // step when it was ready on engagement — once per engagement (the
+      // latch; setWarpTarget re-arms it). The reference sounds it at the
+      // ramp's start (Engine.cpp:1801-1820); this moves it earlier by
+      // request.
+      if (jumpChargeCue(readiness.ready, this.jumpChargePlayed)) {
+        this.jumpChargePlayed = true;
+        this.audio.play('hyperdrive');
+      }
       if (readiness.ready) {
         this.beginJump();
         return { ...NO_INPUT };
@@ -7689,8 +7777,16 @@ export class FlightScreen {
     // rotate — with a slight fade and a glow class, on the same
     // hyperspace percentage as the streaks. Landing and hyperspace are
     // mutually exclusive, so the two scale terms never combine.
+    // The journey profile (SPEC-0033 — the owner's target shape): the two
+    // transitions read the full-peak envelope (warpStretch over the
+    // percentage), and the interlude reads its own eased envelope —
+    // "less so when in warp".
+    const hyper = this.hyperspace;
     const pct = this.hyperspacePct();
-    const warp = pct > 0 ? warpStretch(pct) : null;
+    const warp = pct <= 0 || !hyper ? null
+      : hyper.phase === 'interlude'
+        ? warpInterludeStretch(hyper.interludeEaseElapsed)
+        : warpStretch(pct);
     // The shear + scale terms ride the shared suffix (SPEC-0031), so the
     // flagship's stretch and the traffic ships' cannot drift. The chromatic
     // shift rides the same warp class via the CSS (the #warp-chromatic
@@ -8305,6 +8401,9 @@ export class FlightScreen {
     // (SPEC-0030 REQ-0030.11).
     this.closeAsteroidPanel();
     this.autopilot = 'jump';
+    // The departure charge re-arms with each engagement (SPEC-0033
+    // REQ-0033.5): once per engagement, at its first step.
+    this.jumpChargePlayed = false;
     if (announce) this.setStatusMessage(`Engaging autopilot to jump to the ${system.name} system.`);
   }
 

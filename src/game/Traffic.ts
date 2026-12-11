@@ -182,6 +182,10 @@ export interface TrafficShip {
   // through hyperspace and is running the exit deceleration (REQ-0011.1,
   // Ship.cpp:5356-5385) instead of the jump-out ramp.
   exitingHyperspace: boolean;
+  // The departure charge's per-target latch (SPEC-0033 REQ-0033.4): the
+  // target system the loading charge already posted, so a ship sounds it
+  // once per jump target, where the loading begins. Null = none yet.
+  jumpChargeTarget: string | null;
   // The takeoff ramp (the reference's DoLandingLogic takeoff arm,
   // Ship.cpp:5466-5472): the ship rises from a planet at the landing speed
   // (zoom 0→1) while its position advances at velocity × zoom; 1 = in
@@ -239,9 +243,10 @@ export interface TrafficShip {
 }
 
 // A visual the flight view should draw at a ship's position: the flash of a
-// hyperspace entry or exit, a takeoff, or a landing.
+// hyperspace entry or exit, the loading charge before a jump-out (SPEC-0033
+// REQ-0033.4 — sound only, no flash), a takeoff, or a landing.
 export interface TrafficVisual {
-  kind: 'warp-in' | 'warp-out' | 'takeoff' | 'land';
+  kind: 'warp-in' | 'warp-out' | 'warp-charge' | 'takeoff' | 'land';
   x: number;
   y: number;
 }
@@ -787,6 +792,7 @@ export function assembleTrafficShip(
     phaseTotal: 0,
     hyperspaceCount: 0,
     exitingHyperspace: false,
+    jumpChargeTarget: null,
     takeoffZoom: 1,
     landingSpeed: aggregated.get('landing speed') ?? 0.02,
     mineId: -1,
@@ -1066,6 +1072,9 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
         // The link vanished (the views' links are fixed per system —
         // unreachable in play): drop the target; the next step re-chooses.
         ship.targetSystem = null;
+        // The charge latch drops with the target: a re-chosen target posts
+        // its own charge (SPEC-0033 REQ-0033.4).
+        ship.jumpChargeTarget = null;
         continue;
       }
       const jumpCtx: JumpContext = {
@@ -1082,13 +1091,24 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
         targetPosition: { x: ctx.center.x + link.dx, y: ctx.center.y + link.dy },
         departureDistance: ctx.departureDistance ?? 0,
       };
+      // The departure charge (SPEC-0033 REQ-0033.4 — the owner: "a bit
+      // earlier, like loading the warp"): it posts where the loading begins
+      // — the first maneuver step for the target — not at the ramp's start,
+      // the reference's moment (Engine.cpp:1962-1978). Once per target: the
+      // latch reads the target name, so a vanished link's re-choice posts
+      // again. A ship ready at its target choice (no maneuver step ran)
+      // posts the charge together with the warp-out below, at the jump
+      // moment — no jump is silent.
+      if (ship.jumpChargeTarget !== ship.targetSystem) {
+        ctx.visuals.push({ kind: 'warp-charge', x: ship.state.x, y: ship.state.y });
+        ship.jumpChargeTarget = ship.targetSystem;
+      }
       if (isReadyToJump(jumpCtx).ready) {
-        // The jump-out cue at the moment the ship begins entering
-        // (Engine.cpp:1962-1978 — "hyperdrive out" at the ship's position;
-        // the view turns the visual into the flash + sound there). The
-        // reference marks the jump here (DoInitializeMovement) and runs the
-        // first entry step on the next Update — the entry branch above
-        // takes over from the next step.
+        // The jump-out cue at the moment the ship begins entering: the
+        // flash only — the charge sounded with the loading, or posted just
+        // above when no maneuver step ran. The reference marks the jump here
+        // (DoInitializeMovement) and runs the first entry step on the next
+        // Update — the entry branch above takes over from the next step.
         ctx.visuals.push({ kind: 'warp-out', x: ship.state.x, y: ship.state.y });
         ship.hyperspaceCount = 1;
         continue;
