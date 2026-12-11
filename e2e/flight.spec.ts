@@ -270,6 +270,7 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   let sawWarpScale = false;
   let sawWarpFade = false;
   let sawWarpGlow = false;
+  let sawWarpChroma = false;
   await expect(async () => {
     const kicker = await page.locator('.flight-kicker').allTextContents();
     const ship = page.locator('.flight-ship');
@@ -281,12 +282,29 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
     const opacity = await ship.getAttribute('opacity');
     if (opacity !== null && parseFloat(opacity) < 1) sawWarpFade = true;
     if (await ship.evaluate((el) => el.classList.contains('flight-ship--warp'))) sawWarpGlow = true;
+    // The chromatic shift (issue #73 / SPEC-0031): the warp class puts the
+    // #warp-chromatic filter on the sprite image — the image's only warp
+    // filter (the glow drop-shadow rides the group, not the image).
+    const imgFilter = await ship.locator('image').first()
+      .evaluate((el) => getComputedStyle(el).filter || 'none');
+    if (imgFilter !== 'none') sawWarpChroma = true;
     if (kicker[0] !== 'Menkent — flight') throw new Error('not Menkent yet');
   }).toPass({ timeout: 60_000, intervals: [250] });
   expect(sawWarpDistortion, 'the warp distortion ran during the jump').toBe(true);
   expect(sawWarpScale, 'the warp stretch scaled the hull').toBe(true);
   expect(sawWarpFade, 'the flagship faded while the distortion ran').toBe(true);
   expect(sawWarpGlow, 'the glow class rode the distortion').toBe(true);
+  expect(sawWarpChroma, 'the chromatic shift rode the distortion').toBe(true);
+
+  // The TNG-style one-shot arrival flash (issue #73 / SPEC-0031
+  // REQ-0031.6): the flash blooms at the ship as the Menkent arrival view
+  // opens (the handover the loop just completed). It is brief — its CSS
+  // animation relaxes it within ~0.6 s and removes it — so the auto-waiting
+  // locator catches it in that window; its absence a moment later confirms
+  // the one-shot release (it is a flash, not a persistent element, and not
+  // an expanding ring — no pop-ring).
+  await expect(page.locator('.flight-arrival-flash')).toHaveCount(1, { timeout: 5_000 });
+  await expect(page.locator('.flight-arrival-flash')).toHaveCount(0, { timeout: 5_000 });
 
   // The arrival: the ship exits hyperspace at the exit velocity — coasting.
   await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 20_000 });

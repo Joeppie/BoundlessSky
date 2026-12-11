@@ -126,3 +126,15 @@ change takes the issue's own conservative defaults: the magnitudes are
 named constants, the effect rides the SVG layer because the effects layer
 cannot transform an SVG sprite, and the flagship is the only ship that
 gets it). When: at review.
+
+Resolved 2026-12-10 (issue #73, the owner's card answer in the timer's run
+notebook): the open questions are answered — ALL ships get the effect (not
+only the flagship, settling the NPC-ship question), the starfield streaking
+is part of the effect and already exists (integrate, do not duplicate), the
+TNG-style one-shot arrival flash is modeled, there is no pop-ring, and a
+shader-based implementation is permissive. SPEC-0031
+(specs/0031-warp-chromatic-shift.md) carries the extension: the stretch and
+the fade/glow of this spec reach every ship, a chromatic shift joins them,
+and the arrival flash is modeled. This spec's flagship change (the stretch,
+the fade, the glow, the SVG-layer choice) stands as built; SPEC-0031 extends
+it.

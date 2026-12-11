@@ -53,6 +53,9 @@ import {
   warpInterludeCountdown,
   warpInterludePulse,
   warpStretch,
+  warpTransformSuffix,
+  trafficWarpPct,
+  WARP_CHROMA_OFFSET,
   type MiniMapPointerSlot,
   type SpritePlaceholderKind,
 } from './FlightScreen';
@@ -645,6 +648,64 @@ describe('the flagship\'s warp distortion (issue #5, SPEC-0010)', () => {
     expect(WARP_SQUEEZE_ACROSS).toBe(0.18);
     expect(WARP_SKEW_DEG).toBe(5);
     expect(WARP_FADE).toBe(0.22);
+  });
+});
+
+// The warp effect on EVERY ship (issue #73 / SPEC-0031 — the owner's answer
+// to SPEC-0010's open NPC-ship question). The stretch, fade and glow reach
+// the traffic ships beside the flagship, a chromatic shift joins them, and a
+// one-shot arrival flash punctuates the flagship's arrival. The drawing
+// (the transform on the groups, the #warp-chromatic filter, the flash) needs
+// the owner's eyes — this pins the math and the copy they read.
+describe('warp on every ship (issue #73 / SPEC-0031)', () => {
+  it('reads a traffic ship\'s warp percentage as its hyperspace count over the entry steps', () => {
+    // REQ-0031.4: the jump-out ramp counts up (1→100), the exit
+    // deceleration counts down (100→0); both read count/100.
+    expect(trafficWarpPct(0)).toBe(0);
+    expect(trafficWarpPct(100)).toBe(1);
+    expect(trafficWarpPct(50)).toBe(0.5);
+    // The ramp climbs and the deceleration falls with the count.
+    expect(trafficWarpPct(20)).toBeLessThan(trafficWarpPct(80));
+  });
+
+  it('clamps the traffic warp percentage outside 0..100', () => {
+    expect(trafficWarpPct(-10)).toBe(0);
+    expect(trafficWarpPct(150)).toBe(1);
+  });
+
+  it('drives a traffic ship\'s stretch with the same magnitudes the flagship\'s read', () => {
+    // REQ-0031.1: the traffic ship's distortion is warpStretch at its warp
+    // percentage — the shared constants, not a second set.
+    const peak = warpStretch(trafficWarpPct(100));
+    expect(peak.along).toBe(1 + WARP_STRETCH_ALONG);
+    expect(peak.across).toBe(1 - WARP_SQUEEZE_ACROSS);
+    expect(peak.skewDeg).toBe(WARP_SKEW_DEG);
+    const rest = warpStretch(trafficWarpPct(0));
+    expect(rest.along).toBe(1);
+    expect(rest.across).toBe(1);
+    expect(rest.opacity).toBe(1);
+  });
+
+  it('shares one transform suffix between the flagship and the traffic ships', () => {
+    // REQ-0031.1: the shear + scale terms the two write cannot drift — both
+    // read warpTransformSuffix. The format is the shear then the two-argument
+    // scale (the e2e's stretch assertion reads it).
+    const suffix = warpTransformSuffix(warpStretch(1));
+    expect(suffix).toBe(
+      ` skewX(${WARP_SKEW_DEG.toFixed(2)})`
+      + ` scale(${(1 - WARP_SQUEEZE_ACROSS).toFixed(3)}, ${(1 + WARP_STRETCH_ALONG).toFixed(3)})`,
+    );
+    expect(/scale\([\d.]+, [\d.]+\)/.test(suffix)).toBe(true);
+    // At zero percentage the suffix is the identity shear/scale.
+    expect(warpTransformSuffix(warpStretch(0))).toBe(' skewX(0.00) scale(1.000, 1.000)');
+  });
+
+  it('pins the chromatic shift\'s channel-split offset', () => {
+    // REQ-0031.2: the offset the #warp-chromatic filter reads (the ship
+    // group's local units). Tuned by eye against a frozen-pose render (the
+    // owner's artistic-freedom green light): 3 read as an anaglyph, 2 fringes
+    // the hull while the ship stays a ship. A retune updates this pin.
+    expect(WARP_CHROMA_OFFSET).toBe(2);
   });
 });
 
