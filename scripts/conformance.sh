@@ -209,17 +209,14 @@ else
 fi
 if [ -z "$r9_issues" ]; then pass "R9 gate integrity"; else fail "R9 gate integrity" "$r9_issues"; fi
 
-# --- R10 review artifact (warning while tuning) --------------------------------
-# A branch change set carries the reviewer's summary (gating.md). On main
-# (dirty-tree mode) there is no branch to name an artifact after, so the
-# rule does not fire. The existence check is the point; consistency
-# checks tune in the ramp.
-r10=""
-if [ -n "$base" ] && [ -n "$changed" ]; then
-  slug=$(printf '%s' "$branch" | tr '/' '-')
-  [ ! -f "reviews/$slug.md" ] && r10="no reviews/$slug.md on branch $branch (the reviewer's summary artifact)"
-fi
-if [ -z "$r10" ]; then pass "R10 review artifact"; else warn "R10 review artifact" "$r10"; fi
+# --- R10 retired (2026-12-09, owner ruling via BoundlessSky#38) -----------------
+# The review-artifact check (reviews/<branch-slug>.md on every branch) is
+# retired: review records are PR comments (review.md, templates/review-
+# summary.md), not repo files — reviews are production artifacts, and as
+# repo files they scale with every change and pollute it with process
+# records. A branch without an artifact file draws no warning; the
+# comment's presence is read at merge, not gated. The rule number stays
+# retired so existing citations keep their meaning (R11 keeps its number).
 
 # --- R11 single-track (warning while tuning) ----------------------------------
 # One person, one active change branch at a time (review.md): parallel
