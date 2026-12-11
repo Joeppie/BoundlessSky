@@ -239,6 +239,14 @@ test.describe('mobile flight controls', () => {
         return (await page.locator('.flight-nav').textContent()) ?? '';
       }, { timeout: 20_000, message: 'the landing autopilot engages' })
       .toContain('Landing on');
+
+    // The held Thrust cancels the landing autopilot on the reference's
+    // manual-cancel rule (REQ-0032.1): the nav line leaves "Landing on:"
+    // while the pill is held — the cancel clause pinned, not just read
+    // (review finding 4).
+    await thrust.dispatchEvent('pointerdown');
+    await expect(page.locator('.flight-nav')).not.toContainText('Landing on', { timeout: 10_000 });
+    await thrust.dispatchEvent('pointerup');
   });
 
   // e2e-tier because: multi-touch pinch pointer gestures on the map — real pointer input.
@@ -259,35 +267,64 @@ test.describe('mobile flight controls', () => {
       [[0.55, 0.8], [0.75, 0.8]],
       [[0.3, 0.35], [0.5, 0.35]],
     ];
-    let zoomed = false;
-    for (const [a, b] of spots) {
+    const read = async (): Promise<string> => (await readout.textContent()) ?? '';
+    const down = (pointerId: number, isPrimary: boolean, x: number, y: number) =>
+      view.dispatchEvent('pointerdown', {
+        pointerId, isPrimary, pointerType: 'touch', clientX: x, clientY: y,
+      });
+    const move = (pointerId: number, x: number, y: number) =>
+      view.dispatchEvent('pointermove', { pointerId, pointerType: 'touch', clientX: x, clientY: y });
+    const up = (pointerId: number) =>
+      view.dispatchEvent('pointerup', { pointerId, pointerType: 'touch' });
+    // Spread leg, per spot: first a zero-distance pair (two fingers on one
+    // pixel) spread once — the guard re-anchors instead of dividing by zero
+    // and snapping to the top step (review finding 2); then the pair spreads
+    // past the threshold and the ladder steps UP to 200% (a 180px pair from
+    // a 100px anchor: ratio 1.8, the nearest step). A spot that lands on a
+    // click surface never tracks, reads 100% throughout, and is skipped.
+    let spreadSpot: [[number, number], [number, number]] | null = null;
+    for (const spot of spots) {
+      const [a, b] = spot;
       const ax = box.x + box.width * a[0];
       const ay = box.y + box.height * a[1];
       const bx = box.x + box.width * b[0];
-      const by = box.y + box.height * b[1];
-      const down = (pointerId: number, isPrimary: boolean, x: number, y: number) =>
-        view.dispatchEvent('pointerdown', {
-          pointerId, isPrimary, pointerType: 'touch', clientX: x, clientY: y,
-        });
-      const move = (pointerId: number, x: number, y: number) =>
-        view.dispatchEvent('pointermove', { pointerId, pointerType: 'touch', clientX: x, clientY: y });
-      const up = (pointerId: number) =>
-        view.dispatchEvent('pointerup', { pointerId, pointerType: 'touch' });
-      // The pair spreads past the pinch threshold (PINCH_MOVE_PX): the
-      // ladder follows the distance ratio — a 168px pair spread to 328px
-      // asks for the 2.0 step.
       await down(1, true, ax, ay);
-      await down(2, false, bx, by);
-      await move(1, ax - 80, ay);
-      await move(2, bx + 80, by);
+      await down(2, false, ax, ay);
+      await move(2, ax + 100, ay);
+      if ((await read()) !== '100%') {
+        await up(1);
+        await up(2);
+        continue;
+      }
+      await move(2, ax + 180, ay);
+      const spread = await read();
       await up(1);
       await up(2);
-      if (((await readout.textContent()) ?? '') !== '100%') {
-        zoomed = true;
+      if (spread === '200%') {
+        spreadSpot = spot;
         break;
       }
     }
-    expect(zoomed).toBe(true);
+    expect(spreadSpot, 'the spread steps the ladder to 200%').not.toBeNull();
+    // Converge leg: a pair 200px apart closes to 150px (the anchor the
+    // first move sets) and then to 75px — ratio 0.5 against the 200%
+    // anchor, the ladder steps back DOWN to 100%. Direction pinned both
+    // ways (review finding 1). Candidate x positions clear of the click
+    // surfaces; a pair that lands on one never tracks and is skipped.
+    let converged = '';
+    for (const fx of [0.25, 0.5, 0.12]) {
+      const px = box.x + box.width * fx;
+      const py = box.y + box.height * 0.7;
+      await down(1, true, px, py);
+      await down(2, false, px + 200, py);
+      await move(2, px + 150, py);
+      await move(2, px + 75, py);
+      converged = await read();
+      await up(1);
+      await up(2);
+      if (converged === '100%') break;
+    }
+    expect(converged, 'the converge steps the ladder back down').toBe('100%');
   });
 
   // e2e-tier because: phone-landscape layout — the bar's row figure and the controls' clearance from the corner HUD are real geometry.

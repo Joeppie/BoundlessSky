@@ -6636,9 +6636,11 @@ export class FlightScreen {
     if (steer && turn === 0) turn = this.touchTurnValue();
     // The thrust hold (SPEC-0032 REQ-0032.1): the Thrust button rides the
     // thrust key's semantics everywhere the key is read below — the axes,
-    // the smart-stop gate and the manual-cancel read.
-    const thrustHeld = this.input.thrust || this.touchButtonThrust;
-    let thrust = thrustHeld || this.touchThrust;
+    // the smart-stop gate and the manual-cancel read. Named apart from the
+    // thrustHeld held-frame field (:1349) the flames read — no overlap, but
+    // the shadow read as one (review finding 1).
+    const thrustKeyHeld = this.input.thrust || this.touchButtonThrust;
+    let thrust = thrustKeyHeld || this.touchThrust;
     let reverse = this.input.reverse;
     let stop = this.input.stop;
     // The held reverse key's smart deceleration (defect 2 — FlightSim.
@@ -6648,8 +6650,8 @@ export class FlightScreen {
     // quicker. Once stopped the key latches into pure reverse thrust (backing
     // up) until it is released or a thrust key joins. Shift+S (the STOP
     // order) keeps its own behavior below.
-    if (!reverse || thrustHeld) this.reverseSmartStopped = false;
-    if (reverse && !thrustHeld) {
+    if (!reverse || thrustKeyHeld) this.reverseSmartStopped = false;
+    if (reverse && !thrustKeyHeld) {
       const result = reverseKeyCommand(this.state, this.physics!, this.reverseSmartStopped);
       this.reverseSmartStopped = result.smartStopped;
       if (result.smartStopped) {
@@ -6669,7 +6671,7 @@ export class FlightScreen {
     // the autopilot disengages. Read from the RAW inputs, not the substituted
     // command: an AI::Stop step mid-turn can command nothing on some axes
     // while the reverse key is still held.
-    const manual = thrustHeld || this.input.reverse || this.input.turn !== 0
+    const manual = thrustKeyHeld || this.input.reverse || this.input.turn !== 0
       || steer !== null || this.touchThrust;
     if (manual) {
       this.autopilot = null;
@@ -7843,48 +7845,57 @@ export class FlightScreen {
       }
     }
 
-    if (this.landButton) {
-      let ready = false;
-      let hint = '';
-      if (this.targetPlanet) {
-        const pos = this.planetSystemPosition(this.targetPlanet.planet);
-        const radius = this.planetRadius(this.targetPlanet.planet);
-        ready = canLand(this.state, this.physics, pos.x, pos.y, radius);
-        const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
-        if (!ready) {
-          if (dist > radius) hint = 'Not over the planet';
-          else hint = 'Too fast — slow to land';
-        }
-        // The takeoff grace (defect 1): over the departure planet before
-        // clearing its radius, the landing does not engage.
-        if (this.takeoffGraceActive(this.targetPlanet)) {
-          hint = 'Fly clear of the departure planet first';
-        }
-      } else {
-        hint = 'Click a planet to target it';
+    // The landing readiness and hint — computed for both Land controls, the
+    // bar button and the touch pill (SPEC-0032 REQ-0032.2): the touch sync
+    // used to ride inside the bar button's guard, coupling the two
+    // (review finding 3).
+    let ready = false;
+    let hint = '';
+    if (this.targetPlanet) {
+      const pos = this.planetSystemPosition(this.targetPlanet.planet);
+      const radius = this.planetRadius(this.targetPlanet.planet);
+      ready = canLand(this.state, this.physics, pos.x, pos.y, radius);
+      const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
+      if (!ready) {
+        if (dist > radius) hint = 'Not over the planet';
+        else hint = 'Too fast — slow to land';
       }
-      // The button commands the LAND autopilot, which flies to the planet and
-      // lands when it can — so it is enabled whenever a planet is targeted,
-      // not only when already close and slow. Gating it on canLand made it
-      // dead from any distance (and on touch there is no L key at all).
-      const engageable = !!this.targetPlanet && !this.landing && !this.hyperspace;
-      const title = this.targetPlanet
-        ? (ready ? 'Land' : hint || 'Land')
-        : 'Pick a planet to land on';
+      // The takeoff grace (defect 1): over the departure planet before
+      // clearing its radius, the landing does not engage.
+      if (this.takeoffGraceActive(this.targetPlanet)) {
+        hint = 'Fly clear of the departure planet first';
+      }
+    } else {
+      hint = 'Click a planet to target it';
+    }
+    // The button commands the LAND autopilot, which flies to the planet and
+    // lands when it can — so it is enabled whenever a planet is targeted,
+    // not only when already close and slow. Gating it on canLand made it
+    // dead from any distance (and on touch there is no L key at all).
+    const engageable = !!this.targetPlanet && !this.landing && !this.hyperspace;
+    const title = this.targetPlanet
+      ? (ready ? 'Land' : hint || 'Land')
+      : 'Pick a planet to land on';
+    if (this.landButton) {
       if (engageable !== this.lastLandDisabled || title !== this.lastLandTitle) {
         this.landButton.disabled = !engageable;
         this.landButton.title = title;
         this.lastLandDisabled = engageable;
         this.lastLandTitle = title;
       }
-      // The touch Land button (SPEC-0032 REQ-0032.2): actionable with
-      // nothing targeted — engageLand's bare-L rule, the nearest landable
-      // planet — disabled only while a landing or a jump already runs.
-      this.touchControls?.setLandEnabled(
-        !this.landing && !this.hyperspace,
-        this.targetPlanet ? title : 'Land on the nearest planet',
-      );
     }
+    // The touch Land button (SPEC-0032 REQ-0032.2): actionable with
+    // nothing targeted — engageLand's bare-L rule, the nearest landable
+    // planet — disabled only while a landing or a jump already runs. Its
+    // title never carries the bar's readiness hints: the pill stays enabled
+    // through them (the autopilot slows and lands), and a hint on an enabled
+    // button would misread as a refusal (review finding 5).
+    this.touchControls?.setLandEnabled(
+      !this.landing && !this.hyperspace,
+      this.targetPlanet
+        ? 'Land — the autopilot slows and lands when it can'
+        : 'Land on the nearest planet',
+    );
   }
 
   // The ship-orders cluster's refresh (issue #26 / SPEC-0018, REQ-0018.1):
@@ -8285,6 +8296,14 @@ export class FlightScreen {
     }
     if (!this.pinchActive) {
       if (Math.abs(dist - this.pinchRefDist) <= PINCH_MOVE_PX) return;
+      // A zero-distance anchor — two fingers down on one pixel — would
+      // divide by zero in the ratio and snap the ladder to its top step on
+      // any spread; re-anchor on the current separation instead (review
+      // finding 2).
+      if (this.pinchRefDist <= 0) {
+        this.pinchRefDist = dist;
+        return;
+      }
       this.pinchActive = true;
       this.pinchAnchor = { dist: this.pinchRefDist, zoom: this.zoom() };
     }
