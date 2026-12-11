@@ -698,6 +698,25 @@ export const RADAR_POINTER_RADIUS = 130;
 // The hud point's centre, from the map's top-left corner (the reference's
 // sprite "ui/radar" aligns top-left at 0 0; the point centres at 128 128).
 export const RADAR_CENTER = 128;
+// The target status cluster's centre (SPEC-0035 REQ-0035.2): the reference's
+// "target" point centres at 75,315 — below and left of the radar, the same
+// hud space (interfaces.txt:1307-1308).
+export const TARGET_STATUS_X = 75;
+export const TARGET_STATUS_Y = 315;
+// The two rings' radii, the reference's proportions (shields 120 across, hull
+// 110 — interfaces.txt:1321-1330), in the cluster's local units.
+export const TARGET_STATUS_SHIELDS_R = 60;
+export const TARGET_STATUS_HULL_R = 53;
+
+// One target-status ring's stroke-dasharray: the filled arc covers the
+// fraction of the circumference, the gap the rest, so the ring reads as a
+// proportional gauge. Clamped to [0, 1]; a non-finite fraction reads empty.
+// Pure, so the gauge math is testable headless (SPEC-0035 REQ-0035.2).
+export function targetStatusRingDash(radius: number, fraction: number): string {
+  const circ = 2 * Math.PI * radius;
+  const f = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+  return `${(f * circ).toFixed(2)} ${circ.toFixed(2)}`;
+}
 
 // The radar's scale on small viewports. The reference draws the radar at
 // fixed pixels (interfaces.txt:1284-1288: the 256 px sprite centred at
@@ -1517,6 +1536,17 @@ export class FlightScreen {
   // (radarDotSize); the default stands until the sprite loads.
   private flagshipSpriteSize = { w: 25, h: 35 };
   private radarPlayerDot: RadarDotGroup | null = null;
+  // The target status cluster (SPEC-0035 REQ-0035.2): the reference's target
+  // readout below the radar — the locked ship's name, model and government,
+  // with its shields and hull as proportional rings. Built once, shown only
+  // while a ship is locked (refreshTargetStatus).
+  private targetStatusGroup: SVGGElement | null = null;
+  private targetStatusShieldsRing: SVGCircleElement | null = null;
+  private targetStatusHullRing: SVGCircleElement | null = null;
+  private targetStatusName: SVGTextElement | null = null;
+  private targetStatusModel: SVGTextElement | null = null;
+  private targetStatusGov: SVGTextElement | null = null;
+  private lastTargetStatusKey = '';
   // The warp-in ping artifacts (owner design 2026-12-07): a blip tweening
   // from the rim bearing the contact arrives from to its plot, fuzzed while
   // it travels, faded once landed.
@@ -2514,6 +2544,7 @@ export class FlightScreen {
     this.buildWarpStreaks();
     this.buildMiniMapGroup();
     this.buildRadarGroup();
+    this.buildTargetStatusGroup();
     window.addEventListener('resize', this.resizeHandler);
     this.updateCamera();
     this.refreshShipTransform();
@@ -5471,6 +5502,48 @@ export class FlightScreen {
     }
   }
 
+  // The target status cluster's refresh (SPEC-0035 REQ-0035.2): shown while a
+  // ship is locked, carrying that ship's name, model and government and its
+  // live shields and hull as proportional rings; hidden for any other lock or
+  // none. The text and arcs are rewritten only when the readout changes (the
+  // key), so the per-frame call is cheap.
+  private refreshTargetStatus(): void {
+    if (!this.targetStatusGroup) return;
+    const lock = this.lockView();
+    const ship = lock && lock.kind === 'ship' && this.targetShip && !this.targetShip.dead
+      ? this.targetShip
+      : null;
+    const entry = ship ? this.trafficCombatant(ship) : null;
+    if (!ship || !entry) {
+      if (this.targetStatusGroup.style.display !== 'none')
+        this.targetStatusGroup.style.display = 'none';
+      this.lastTargetStatusKey = '';
+      return;
+    }
+    const c = entry.combat;
+    const name = ship.givenName || ship.name;
+    const key = [
+      name, ship.name, ship.government,
+      Math.ceil(Math.max(0, c.shields)), c.maxShields,
+      Math.ceil(Math.max(0, c.hull)), c.maxHull,
+    ].join('\u0000');
+    if (this.targetStatusGroup.style.display === 'none')
+      this.targetStatusGroup.style.display = '';
+    if (key === this.lastTargetStatusKey) return;
+    this.lastTargetStatusKey = key;
+    if (this.targetStatusName) this.targetStatusName.textContent = name;
+    if (this.targetStatusModel) this.targetStatusModel.textContent = ship.name;
+    if (this.targetStatusGov) this.targetStatusGov.textContent = ship.government;
+    this.setRingFraction(
+      this.targetStatusShieldsRing as SVGCircleElement, TARGET_STATUS_SHIELDS_R,
+      c.maxShields > 0 ? c.shields / c.maxShields : 0,
+    );
+    this.setRingFraction(
+      this.targetStatusHullRing as SVGCircleElement, TARGET_STATUS_HULL_R,
+      c.maxHull > 0 ? c.hull / c.maxHull : 0,
+    );
+  }
+
   // A brief expanding ring at a world position — the flash of a ship arriving
   // or leaving through hyperspace.
   private addWarpFlash(x: number, y: number): void {
@@ -6097,6 +6170,70 @@ export class FlightScreen {
     this.mapSvg.appendChild(group);
   }
 
+  // The target status cluster (SPEC-0035 REQ-0035.2) — the reference's target
+  // readout below the radar (interfaces.txt:1304-1350): the locked ship's
+  // name, model and government, with its shields and hull as proportional
+  // rings. The reference draws those rings around the target's ship image;
+  // this build omits the image (the traffic sprite is not re-drawn in the
+  // HUD — a recorded deviation), so the rings stand alone. It rides the
+  // radar's corner space and scales with the same factor.
+  private buildTargetStatusGroup(): void {
+    if (!this.mapSvg) return;
+    const group = document.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'flight-target-status');
+    group.style.display = 'none';
+    this.applyTargetStatusTransform(group);
+    const mkRing = (cls: string, r: number): SVGCircleElement => {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('class', cls);
+      c.setAttribute('cx', '0');
+      c.setAttribute('cy', '0');
+      c.setAttribute('r', String(r));
+      return c;
+    };
+    // A faint full track under each proportional fill; the fill's dash length
+    // is set in refreshTargetStatus, rotated -90 so the arc starts at 12.
+    group.append(
+      mkRing('flight-target-status-track', TARGET_STATUS_SHIELDS_R),
+      mkRing('flight-target-status-track', TARGET_STATUS_HULL_R),
+    );
+    this.targetStatusShieldsRing = mkRing('flight-target-status-ring flight-target-status-ring--shields', TARGET_STATUS_SHIELDS_R);
+    this.targetStatusHullRing = mkRing('flight-target-status-ring flight-target-status-ring--hull', TARGET_STATUS_HULL_R);
+    this.targetStatusShieldsRing.setAttribute('transform', 'rotate(-90)');
+    this.targetStatusHullRing.setAttribute('transform', 'rotate(-90)');
+    group.append(this.targetStatusShieldsRing, this.targetStatusHullRing);
+    const mkText = (cls: string, y: number): SVGTextElement => {
+      const t = document.createElementNS(SVG_NS, 'text');
+      t.setAttribute('class', cls);
+      t.setAttribute('x', '0');
+      t.setAttribute('y', String(y));
+      t.setAttribute('text-anchor', 'middle');
+      return t;
+    };
+    this.targetStatusName = mkText('flight-target-status-name', 82);
+    this.targetStatusModel = mkText('flight-target-status-model', 102);
+    this.targetStatusGov = mkText('flight-target-status-gov', 122);
+    group.append(this.targetStatusName, this.targetStatusModel, this.targetStatusGov);
+    this.targetStatusGroup = group;
+    this.mapSvg.appendChild(group);
+  }
+
+  // The cluster's transform: centred where the reference's "target" point
+  // sits (HUD 75,315 — below the radar's 128,128), scaled by the radar's
+  // small-viewport factor so the two shrink together.
+  private applyTargetStatusTransform(group: SVGGElement): void {
+    const s = radarScaleFactor(this.mapRect.width, this.mapRect.height);
+    group.setAttribute(
+      'transform',
+      `translate(${(TARGET_STATUS_X * s).toFixed(2)}, ${(TARGET_STATUS_Y * s).toFixed(2)}) scale(${s.toFixed(4)})`,
+    );
+  }
+
+  // One ring's proportional fill (targetStatusRingDash).
+  private setRingFraction(ring: SVGCircleElement, r: number, fraction: number): void {
+    ring.setAttribute('stroke-dasharray', targetStatusRingDash(r, fraction));
+  }
+
   // One radar contact: a group carrying the type's fill (inherited by both
   // circles), the opaque core at the reference's core radius and the feather
   // halo at its outer edge (radarDotDisc). The group's transform carries the
@@ -6370,6 +6507,8 @@ export class FlightScreen {
     this.lastCameraTransform = '';
     // The radar's small-viewport scale follows the rect (radarScaleFactor).
     if (this.radarGroup) this.applyRadarTransform(this.radarGroup);
+    // The target status cluster rides the same corner space and scale.
+    if (this.targetStatusGroup) this.applyTargetStatusTransform(this.targetStatusGroup);
   }
 
   // The radar group's transform: anchored at the corner the reference's
@@ -8026,6 +8165,7 @@ export class FlightScreen {
     this.refreshNav();
     this.refreshControls();
     this.refreshOrdersHud();
+    this.refreshTargetStatus();
     // The touch Fire button's lock ring (SPEC-0027 REQ-0027.14): the ring
     // tracks the lock's range state — none / out of the reach / in it.
     if (this.touchControls) {

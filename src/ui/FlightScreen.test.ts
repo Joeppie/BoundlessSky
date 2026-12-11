@@ -59,6 +59,7 @@ import {
   warpStretch,
   warpTransformSuffix,
   trafficWarpPct,
+  targetStatusRingDash,
   WARP_CHROMA_OFFSET,
   type JumpChargeSite,
   type MiniMapPointerSlot,
@@ -105,6 +106,28 @@ function marker(
     ...over,
   };
 }
+
+describe('the target status ring gauge (SPEC-0035 REQ-0035.2)', () => {
+  it('fills the fraction of the circumference and gaps the rest', () => {
+    // A full ring: the dash is the whole circumference, the gap too (only one
+    // dash shows). Half: half the circumference filled.
+    const full = targetStatusRingDash(60, 1);
+    const [fullDash, fullGap] = full.split(' ').map(Number);
+    expect(fullDash).toBeCloseTo(2 * Math.PI * 60, 2);
+    expect(fullGap).toBeCloseTo(2 * Math.PI * 60, 2);
+    const half = targetStatusRingDash(60, 0.5).split(' ').map(Number);
+    expect(half[0]).toBeCloseTo(Math.PI * 60, 2);
+  });
+
+  it('clamps out-of-range and non-finite fractions to the ends', () => {
+    // Above 1 reads full, below 0 reads empty, NaN/Infinity read empty (the
+    // gauge never shows a nonsense arc).
+    expect(targetStatusRingDash(53, 1.5)).toBe(targetStatusRingDash(53, 1));
+    expect(targetStatusRingDash(53, -0.5)).toBe(targetStatusRingDash(53, 0));
+    expect(targetStatusRingDash(53, Number.NaN)).toBe(targetStatusRingDash(53, 0));
+    expect(targetStatusRingDash(53, Number.POSITIVE_INFINITY)).toBe(targetStatusRingDash(53, 0));
+  });
+});
 
 describe('the mini-map display gate (MiniMap.cpp:154-164)', () => {
   it('this build defaults to always-on — the reference ships "when jumping"', () => {

@@ -2877,6 +2877,51 @@ button { font-family: inherit; }
 
 .flight-minimap-link { stroke: var(--accent-dim); }
 
+/* The target status cluster (SPEC-0035 REQ-0035.2) — the reference's target
+   readout below the radar (interfaces.txt:1304-1350): the locked ship's name,
+   model and government, with its shields and hull as proportional rings. The
+   rings' stroke colours match the player's integrity meters; the text matches
+   the planet-label name/sublabel convention. */
+.flight-target-status { pointer-events: none; }
+
+.flight-target-status-track {
+  fill: none;
+  stroke: rgba(127, 212, 255, 0.12);
+  stroke-width: 5;
+}
+
+.flight-target-status-ring {
+  fill: none;
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.flight-target-status-ring--shields { stroke: var(--accent); }
+.flight-target-status-ring--hull { stroke: rgba(143, 217, 143, 0.9); }
+
+.flight-target-status text { font-family: var(--font-ui); }
+
+.flight-target-status-name {
+  fill: var(--accent-bright);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 0 5px #000, 0 1px 2px #000;
+}
+
+.flight-target-status-model {
+  fill: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-shadow: 0 0 4px #000;
+}
+
+.flight-target-status-gov {
+  fill: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-shadow: 0 0 4px #000;
+}
+
 .flight-minimap-arrow-line,
 .flight-minimap-arrow-head {
   stroke: var(--accent-bright);
