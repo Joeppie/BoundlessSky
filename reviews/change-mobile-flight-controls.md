@@ -1,282 +1,310 @@
-# Review summary — SPEC-0032, mobile flight controls (change/mobile-flight-controls)
+# Review summary — SPEC-0032, the mobile flight controls (change/mobile-flight-controls)
 
 Date: 2026-12-11
-Reviewer: OpenChamber session — independent of producer: did not write the
-diff (the producer session wrote it; this review re-verified every claim
-against the tree). Model independence: degraded — the producer's and this
-review's sessions run the same model pack, fresh context; the session
-separation (did not write the diff, re-verified every claim) is the recorded
-independence (the target-lock review's precedent). Lane: the diff touches
-FlightScreen's commandInput — conformance R8's critical path (movement/
-physics) routes it to lane C per the target-lock review's precedent: no
-auto-merge; the owner reads the spec diff. The spec status stays `proposed`
-— this review does not flip it.
-Read: the repo's AGENTS.md; the spec (specs/0032-mobile-flight-controls.md,
-whole file); the full diff (`git diff 00d9671..8dbb252`, all 10 files); both
-commit messages and their `Spec:` trailers (spec commit cf23427 cites
-SPEC-0032; implementation commit 8dbb252 cites REQ-0032.1-.6 — R7 PASS);
-the changed regions of src/ui/FlightScreen.ts (PINCH_MOVE_PX :513-516,
-flightHelpGroups :863, blurHandler :1328-1332, the speed-box `--max`
-modifier :1610-1613, the TouchControls wiring :1772-1775, commandInput
-:6634-6675, the touch Land sync in refreshControls :7880-7884, the pinch
-state and handleSteerDown/updatePinch/pinchZoomTo/endSteerPointer/
-cancelGesturePointers/steerPoint/updateGestureThrust :8185-8364,
-engageLand :6795-6807, zoom/ZOOM_LEVELS :447, :1970-1972);
-src/ui/TouchControls.ts (whole diff); src/style.css (the short-viewport
-block :3674-3696, the touch-controls section :4218-4409); e2e/mobile.spec.ts
-(the three new tests, whole); src/ui/TouchControls.test.ts,
-src/ui/FlightScreen.test.ts (the new pins); docs/E2E-INVENTORY.md (the
-mobile row and totals); docs/DESIGN.md (the new deviation row);
-docs/feedback-log.md (the R11 entry); specs/0025*.md (REQ-0025.1/.2/.3
-texts); src/e2e-hygiene.test.ts (what the fixed-wait ratchet counts:
-`waitForTimeout(` + `setTimeout(resolve`); the existing review shape
-(reviews/change-target-lock-assist.md); the stack's WAY-OF-WORKING.md
-roles/pipeline and gates/ (conformance.sh, mutation.md — no review.md or
-gating.md exists at the pin; the review protocol stays in the stack repo per
-docs/STACK.md).
-I did not read the producer's session output; the PR body's claims were
-treated as claims to verify.
+Reviewer: OpenChamber session — independent of producer: yes (did not write the
+diff; every claim below re-verified against the tree). Model independence:
+**degraded** — the reviewer session runs the same model pack (basalt) as the
+producer, fresh context (review.md "Who reviews"). The owner's reading
+burden with a degraded review: the full spec diff.
+Read: the repo's AGENTS.md; the stack's review protocol
+(agentic-stack/review.md, internal-pr-review.md, templates/review-summary.md,
+constitution.md); the spec (specs/0032-mobile-flight-controls.md, whole);
+the full diff (`git diff 00d9671..8dbb252`, 10 files, +620/−46) and both
+commits' messages and `Spec:` trailers; src/ui/TouchControls.ts (whole) +
+TouchControls.test.ts (the new test); src/ui/FlightScreen.ts changed regions
+(the help line :863, the blur handler :1330-1333, the max-speed modifier
+:1610-1613, the touch wiring :1769-1776, commandInput :6628-6684,
+engageLand :6795-6841, the refreshControls land sync :7846-7887, the
+pointer-gesture section :8177-8363); src/style.css (the compression block
+:3682-3696, the touch block :4215-4406); e2e/mobile.spec.ts (whole);
+src/ui/FlightScreen.test.ts (the new pin); docs/DESIGN.md §10 (the new row);
+docs/E2E-INVENTORY.md; docs/feedback-log.md (the R11 record); specs/0025
+(the amended clauses, :74-106). The reference (endless-sky/, read-only):
+no touch scheme exists to compare against (the chrome is port chrome, the
+spec's Deviations row); the zoom ladder's source (Preferences zoomIndex,
+ZOOM_LEVELS) and the cancel rule (ShouldCancelAutopilot, AI.cpp:64-77) were
+checked through the port's own citations (FlightScreen.ts:446-447,
+:6625-6627, :6667-6671).
 
-Merge base: `00d9671` (main). Branch commits: `cf23427` (the spec),
-`8dbb252` (the implementation). Working tree clean at review start (HEAD
-8dbb252). PR #75 (draft) carries the same commits.
+Merge base: `00d9671` (main). Branch commits reviewed: `cf23427` (the spec),
+`8dbb252` (the implementation). Working tree clean at review start.
 
-Changed files (10): docs/DESIGN.md, docs/E2E-INVENTORY.md,
-docs/feedback-log.md, e2e/mobile.spec.ts, specs/0032-mobile-flight-controls.md
-(new), src/style.css, src/ui/FlightScreen.test.ts, src/ui/FlightScreen.ts,
-src/ui/TouchControls.test.ts, src/ui/TouchControls.ts. The submodule is
-untouched (read-only rule holds). No credential-shaped content in the diff.
+**Base moved mid-review — recorded.** While this review ran, the branch
+moved three times under it: `73bab98` (07:12:58) — a review summary written
+by the producer session after two dispatched reviewer sessions appeared to
+have delivered nothing; `baf2cbe` (07:13:30) — the feedback-log entry for
+those silent dispatches; `50bcdaa` (07:13:38) — a second independent review
+artifact, its citations matching the tree, same verdict (APPROVE-WITH-
+NOTES, seven minor findings); and this artifact (committed seconds later), which
+replaces 50bcdaa's text in the tree per the dispatch this review was
+launched under. History keeps all four; the tree keeps this one. Two notes
+for the record: (a) per the constitution (§4, "the producer is not the
+reviewer") 73bab98 is not an independent review — its own message says so —
+and baf2cbe's "neither delivered a result message nor a commit" clause is
+now stale: one dispatch landed 50bcdaa eight seconds after the entry was
+written. (b) Two independent reviews (50bcdaa and this one) reached the same
+verdict from the same diff; this artifact's findings are the ones carried
+forward, and 50bcdaa's remain readable at
+`git show 50bcdaa:reviews/change-mobile-flight-controls.md`. The producer
+artifact's (73bab98) line citations do not match the tree (thrustHeld cited
+:6621-6624, actual :6640; the land sync :7860-7866, actual :7883-7886;
+engageLand's guard :6776-6780, actual :6796) — its findings' substance was
+checked here, its citations not used; 50bcdaa's citations were checked and
+match. The dispatch race itself is the spawning session's process record.
 
 ## What changed
 
-The touch flight view gains a Thrust hold button and a Land button in a new
-action row (Thrust, Land, Approach, Board) above the targeting row on the
-left — Approach and Board moved out of the right column that sat on the
-corner HUD in landscape; the Fire button stays alone bottom-right. The
-thrust hold rides the Fire button's pointer idiom (pointerdown starts,
-pointerup/pointercancel ends, capture keeps the release arriving) and folds
-into commandInput's `thrustHeld` — the axes, the reverse smart-stop gate and
-the manual autopilot-cancel read — with the blur path dropping the hold
-beside the fire hold. The Land button routes through the same engageLand
-the L key commands (the bare-L rule: nearest landable planet with nothing
-targeted), synced enabled/title per change from refreshControls. On the
-map, a two-finger pair that moves past PINCH_MOVE_PX (24 px) becomes a
-pinch: the zoom ladder follows the anchor distance ratio snapped to the
-nearest ZOOM_LEVELS step, turn (steerPoint) and the two-finger thrust
-(updateGestureThrust) are suppressed while it holds, and a pair held still
-thrusts unchanged. On a short viewport (max-height ≤ 480 px) the bottom bar
-compresses — tighter group padding and type, keycaps and the max-speed box
-omitted — so the landscape bar stays one unwrapped row (the commit's figure:
-83 px to 38 px at 844×390) and the map's 1fr row takes the remainder. The
-help panel's touch line names the new controls.
+The flight view's touch controls gain a held Thrust button (the touch path
+to the FORWARD command, riding the Fire button's hold idiom, folding into
+commandInput's axes, the smart-stop gate and the manual-cancel read) and a
+Land button (engageLand's path, actionable with nothing targeted via the
+bare-L rule, disabled only mid-landing or mid-jump), in one action row
+(Thrust, Land, Approach, Board) moved to the left above the targeting row —
+the right column above Fire now stays clear of the corner HUD in landscape.
+The map gains pinch zoom: a two-finger pair moving past 24 px zooms the
+ladder by the distance ratio while turn and the two-finger thrust are
+suppressed; a pair held still keeps the thrust gesture (its e2e test runs
+unchanged). On viewports ≤ 480 px tall the bottom bar compresses (tighter
+padding/type, keycaps and the max-speed readout omitted) toward one
+unwrapped row; the desktop figures stand. The help line names the new
+controls.
 
-## Per-REQ trace
+## What it affects
 
-- REQ-0032.1 (thrust hold) — HOLDS. TouchControls.ts: the thrust button's
-  pointerdown (preventDefault, capture in try/catch for synthetic events,
-  is-held class, onThrustStart) and the shared thrustRelease on
-  pointerup/pointercancel, plus contextmenu suppression — the Fire button's
-  idiom verbatim. FlightScreen.ts:1772-1775 wires onThrustStart/End to
-  `touchButtonThrust`; commandInput :6640 folds it into `thrustHeld`, used
-  at :6641 (the axis), :6651-6652 (the reverse smart-stop gate) and :6672
-  (the manual-cancel read — the hold cancels the autopilot on the
-  reference's rule). I grepped every read of `this.input.thrust`: the only
-  consumer is :6640 (the key handler sets it at :8429), so no read was
-  missed and the touch hold rides every semantics the key does. The blur
-  handler (:1328-1332) drops the hold with the fire. Release coasts: the
-  hold only ORs into the FORWARD read.
-- REQ-0032.2 (land button) — HOLDS. onLand → `engageLand()` (FlightScreen
-  :1774), the same command the L key and the bar's Land button run;
-  engageLand's bare-L rule is intact (:6804-6807 — nearestLandable with
-  nothing targeted). The sync (:7880-7884) enables on
-  `!this.landing && !this.hyperspace` — exactly "disabled only while a
-  landing or a jump already runs" — and engageLand's own early return
-  (:6796) mirrors that gate, so the button state and the command agree.
-  The title with nothing targeted reads 'Land on the nearest planet'.
-- REQ-0032.3 (pinch zoom) — HOLDS, code sound. See the pinch walk below.
-- REQ-0032.4 (layout, corner HUD clear) — HOLDS. The action row is one
-  flex row appended between the targeting row and the Fire button
-  (TouchControls root order: targets, actions, fire), anchored bottom-left
-  (style.css `.flight-touch-actions`), the right column now holds the Fire
-  button alone. The e2e geometry test measures every control box against
-  the corner HUD's box (no intersection) and the bar's top edge.
-- REQ-0032.5 (short-viewport compression) — HOLDS, scoped correctly. The
-  compression is a single `@media (max-height: 480px)` block (style.css
-  :3674-3696): group padding/gap, status/nav type and max-width, button
-  padding, `.flight-hud .menu-key { display: none; }` (the keycaps) and
-  `.flight-speed-box--max { display: none; }` (the max-speed box, tagged
-  with the new modifier at FlightScreen :1613). The groups stay
-  unbreakable (the existing rule), so where width runs out the wrap is at
-  group boundaries. Nothing outside the ≤480 px class changes the bar's
-  desktop or narrow-viewport figures — the only base-rule edit is the
-  additive `flight-speed-box--max` class name, which carries no style
-  outside the media query. The touch-action-row compression rides the
-  pre-existing ≤480 px touch block (:4395-4409).
-- REQ-0032.6 (help line) — HOLDS. flightHelpGroups' touch line (FlightScreen
-  :863) names the held Thrust button, the Land button, pinch zoom and the
-  two-finger thrust; pinned by FlightScreen.test.ts :506-518.
+The flight view's touch UI and the bottom bar on short viewports. No save
+compatibility (no persisted state touched), no game-content change, no
+reference-file change (submodule untouched — the diff lists no endless-sky
+path). Desktop (fine pointer, tall viewport) sees no change: the compression
+rides `@media (max-height: 480px)` only, and the touch controls show on
+coarse pointers or the test flag.
 
-## SPEC-0025 survival (REQ-0025.1/.2/.3)
+## Spec agreement
 
-Outside the max-height ≤ 480 px class the bar's contracts stand: REQ-0025.1
-(the group arrangement) — the group CSS is untouched outside the media
-query; REQ-0025.2 (every control keeps its function and click target) —
-the compression omits only display elements (keycaps, the max-speed
-readout), no control loses its handler, and the desktop click targets are
-unchanged; REQ-0025.3 (the desktop ≥1200 px figures) — untouched. The
-amendment is exactly the class-scoped one the spec's Deviations record.
+agree — every REQ traces to hunks and tests:
 
-## The pinch walk (FlightScreen :8185-8364)
+- REQ-0032.1 ✓ Thrust hold. TouchControls.ts:23-24 (the option pair),
+  :68-95 (the button: pointerdown starts + capture, pointerup/pointercancel
+  end, is-held, contextmenu suppressed — the Fire button's idiom at
+  :151-169 verbatim in shape); FlightScreen.ts:1773-1774 (wiring),
+  :8188 (the hold state), :1330-1333 (blur drops it with the held fire),
+  :6637-6641 (folded into the axes beside the key and the gesture),
+  :6651-6652 (the smart-stop gate reads it as the key does), :6672-6673 (the
+  manual-cancel read — the reference's ShouldCancelAutopilot rule, the same
+  read the key and the two-finger gesture already ride). Tests:
+  TouchControls.test.ts:42-58 (the options vocabulary),
+  e2e/mobile.spec.ts:206-227 (hold climbs the speed past the coast figure,
+  release clears). The manual-cancel clause has no test pin — finding 4.
+- REQ-0032.2 ✓ Land button. TouchControls.ts:27 (the callback), :97-115 (the
+  button, click → onLand), :183-188 (setLandEnabled, change-detected);
+  FlightScreen.ts:1775 (onLand → engageLand — the same command the L key
+  (:2011 region) and the bar's Land button run), :7880-7886 (enabled =
+  !landing && !hyperspace; the nothing-targeted title "Land on the nearest
+  planet"); engageLand's bare-L rule :6804-6815 (nearest landable planet,
+  the hint when none). The touch button's enabled rule is deliberately
+  looser than the bar's (:7870, which requires a target) — the spec's
+  Deviations and the REQ's wording both say so. Test:
+  e2e/mobile.spec.ts:228-242 (re-tap through the takeoff grace until the nav
+  reads "Landing on:"). The sync sits inside `if (this.landButton)` —
+  finding 3.
+- REQ-0032.3 ✓ Pinch zoom. FlightScreen.ts:516 (PINCH_MOVE_PX = 24),
+  :8226-8232 (a pair down re-anchors), :8264 (the move hook), :8273-8292
+  (updatePinch: anchor on the first pair-separation, activate past the
+  threshold, zoom from there), :8296-8313 (pinchZoomTo: anchor zoom × the
+  distance ratio, snapped to the nearest ZOOM_LEVELS step), :8342 (steerPoint
+  null while pinching — turn suppressed), :8362 (the pair thrust withheld
+  while pinching), :8320/:8332-8334 (the state cleared on pointer end and
+  on cancelGesturePointers). The held-pair gesture stands: a pair that never
+  moves past the threshold never activates the pinch, and the existing
+  e2e test (e2e/mobile.spec.ts:127-203) is byte-unchanged (the diff is
+  +131/−0). The zero-distance anchor edge — finding 2; the e2e's missing
+  direction assertion — finding 1.
+- REQ-0032.4 ✓ Layout. TouchControls.ts:61-66, :142, :172 (the action row,
+  left, above the targeting row; Fire alone bottom-right); style.css:4297-4310
+  (the row's placement: left 0.7rem, bottom above the targeting row's
+  2.6rem), :4323-4331 (the shared pill idiom), :4394-4406 (the short-viewport
+  row). Geometry verified against the existing contract: the targeting row
+  tops out near 3.3rem, the action row's bottom is 3.8rem (2.95rem vs
+  3.45rem in the short class) — no overlap in either. Test:
+  e2e/mobile.spec.ts:294-334 (every control's box clear of the corner HUD's
+  box and above the bar's top edge at 844×390).
+- REQ-0032.5 ✓ Short-viewport compression. style.css:3682-3696 — the block
+  is `@media (max-height: 480px)` only: group padding/type, `.flight-hud
+  .menu-key` hidden (the keycap clause of REQ-0025.2 amended for this class
+  only), `.flight-speed-box--max` hidden (the ship-group content list of
+  REQ-0025.1 amended for this class only — the modifier added at
+  FlightScreen.ts:1613, on the max box alone; the speed/shields/hull boxes
+  keep the base class). Groups stay unbreakable units, so the wrap still
+  happens only at group boundaries (REQ-0025.1 stands). Test:
+  e2e/mobile.spec.ts:301-322 (the bar settles at ≤ 48 px — the commit's
+  83→38 px figure — and the map row takes the remainder). The base rules
+  outside the class are untouched; the desktop figures stand.
+- REQ-0032.6 ✓ Help line. FlightScreen.ts:863 (the touch line names the held
+  Thrust button, the Land button, pinch zoom and the two-finger gesture,
+  beside the Fire button, the targeting row and the header Map button);
+  pinned at FlightScreen.test.ts:506-517.
 
-- handleSteerDown (:8226-8230): a pair down resets pinchRefDist/pinchActive/
-  pinchAnchor — the separation re-anchors on the moves, where both points
-  live. Correct: a pair that never moves never pinches.
-- updatePinch (:8271-8291), called from the pointermove handler after
-  entry.x/y are updated (:8256-8264 — verified the call sits below the
-  coordinate write) and from endSteerPointer (:8320): below two pointers
-  it clears all three fields; the first move anchors the reference
-  distance; past PINCH_MOVE_PX it activates and anchors {dist, zoom}; then
-  pinchZoomTo runs every move. Lifting one finger re-runs it through
-  endSteerPointer — the pinch deactivates and updateGestureThrust
-  recomputes beside it. cancelGesturePointers clears the three fields
-  (:8332-8334).
-- pinchZoomTo (:8294-8311): target = anchor.zoom × (dist/anchor.dist),
-  snapped to the nearest ZOOM_LEVELS entry (the ladder clamps at both
-  ends by construction); applyZoom only on a step change. With the anchor
-  at 1.0 and a 168 px pair spread to 328 px the target ≈1.95 snaps to the
-  2.0 step — the e2e comment's figure checks out against ZOOM_LEVELS
-  (:447).
-- Suppression: steerPoint returns null while pinchActive (:8340), so turn
-  dies; updateGestureThrust ORs `!this.pinchActive` into touchThrust
-  (:8361). A held pair (both activated, no move past the threshold) keeps
-  the two-finger thrust unchanged — the existing gesture test stands.
-- Sound, with two observations recorded as findings 2 and 3 (the third
-  finger's re-anchor, and the manual-cancel read staying false through a
-  pinch — the spec is silent on both; neither is a defect against it).
+## SPEC-0025 survival (the contracts outside the short-viewport class)
 
-## Do the e2e tests measure what the REQs claim
+- REQ-0025.1 (five unbreakable groups, wrap at boundaries only): intact —
+  the compression changes sizes within groups, not grouping; no group was
+  split or merged.
+- REQ-0025.2 (every control keeps its function, click target, keycap and
+  disabled state): intact outside the class. Inside it, the amendment is
+  exactly what REQ-0032.5 names — keycaps and the max-speed readout
+  omitted; every control keeps its click target and disabled states (the
+  hidden elements are the keycap spans and one readout box, no button loses
+  a handler).
+- REQ-0025.3 (desktop ≥ 1200 px: one unwrapped row ≤ 3.5 rem, the map keeps
+  the remainder): untouched — the new rules are height-keyed and the desktop
+  e2e geometry legs run unchanged. A desktop window ≤ 480 px tall gets the
+  compressed bar: that is the spec's wording ("short viewport"), and the
+  compression only helps the single-row figure, so no conflict.
 
-- The thrust/land test (e2e/mobile.spec.ts :205-249): the climb is polled
-  (speed past +30 within 10 s), never a fixed wait; the release clears
-  is-held; the land poll re-taps while the takeoff grace holds until the
-  nav reads 'Landing on'. It measures REQ-0032.1's climb/coast and
-  REQ-0032.2's autopilot engagement. Tier comment present; the claim
-  (real thumb pointer input on the controls and the autopilot they
-  command) matches the law.
-- The pinch test (:251-306): three spot pairs clear of the click surfaces,
-  a real two-pointer down/move/up sequence spreading past the threshold,
-  asserted on the zoom readout stepping off 100%. It measures REQ-0032.3's
-  zoom side; the held-pair thrust side is the unchanged gesture test
-  beside it, as the scenario promises.
-- The landscape test (:308-357): polls the bar to ≤48 px (one unwrapped
-  row at the compressed figure), then one instant's box set — the map row
-  reaching the bar, every control box clear of the corner HUD and above
-  the bar. It measures REQ-0032.4/.5's geometry.
-- Fixed-wait ratchet: the new tests add zero `waitForTimeout(` /
-  `setTimeout(resolve` — the two forms src/e2e-hygiene.test.ts:73 counts —
-  so mobile.spec.ts's baseline of 5 stands and the inventory row (3→6
-  tests, 49→52 total) is honest. The hygiene and specs-numbering tests run
-  inside `npx vitest run` and passed (below).
+## Parity verdict
 
-## Is setLandEnabled's change-detection honest against its comment
+deviation (logged) — the touch control scheme, the bar and the pinch have no
+reference counterpart (the reference is a desktop game; the spec's Deviations
+row and docs/DESIGN.md §10's new row carry the deviation, the owner's
+2026-12-11 report quoted). What was checked against the reference: the zoom
+ladder is the reference's (Preferences zoomIndex = 4 default; ZOOM_LEVELS at
+FlightScreen.ts:446-447 — the pinch snaps onto that same ladder, it does not
+invent levels); the autopilot-cancel rule is the reference's
+ShouldCancelAutopilot (AI.cpp:64-77, as commandInput's own comments cite at
+:6625-6627/:6667-6671 — the thrust button rides the same read); the bare-L
+nearest-planet rule is the port's existing engageLand behavior (:6804-6815),
+which the button routes through unchanged. No drift: nothing in the diff
+makes the port differ from the reference in a game-behavior way without a
+logged row.
 
-Yes. TouchControls.ts `setLandEnabled`: the early return compares the
-incoming enabled against the cached `lastLandEnabled` (null on the first
-call, so the initial state always lands) and the incoming title against
-the live `landButton.title`. When either changes, both fields are written;
-when only the title changes, the disabled write re-lands the same value —
-a no-op DOM write. "These writes land once per change" holds for both
-fields. The asymmetry with the bar buttons (which cache both fields) is
-harmless; recorded as finding 4, not a defect.
+## Constitution conformance
+
+conforms — §1 (every REQ traces to the owner's report or a logged deviation
+row; DESIGN.md §10's row added in this diff); §2 (the spec commit cf23427
+precedes the implementation 8dbb252; both carry `Spec:` trailers — R7);
+§3 (extends the existing TouchControls/FlightScreen architecture, no
+parallel copy); §4 (this artifact is the reviewer's — the producer's
+fallback at 73bab98 does not satisfy §4 and is superseded in the tree,
+history preserved; the dispatch failure is escalated below); §5 (the touch
+chrome has no reference tests to mirror; the new tests cite the port's
+contracts and the spec's scenarios).
 
 ## Gate numbers
 
-Re-run by me on the review tree (2026-12-11, HEAD 8dbb252, tree clean):
+- typecheck: PASS (reviewer run, `tsc --noEmit` clean).
+- unit: PASS (reviewer run — `npx vitest run`, 81 files, 1586/1586, incl.
+  specs-numbering (0032 unique), the e2e-hygiene ratchets, the new
+  help-line pin).
+- e2e: not run by the reviewer (per instruction; slow). Author's report:
+  fast tier 35/35, the six mobile tests incl. the three new ones.
+- conformance: not run by the reviewer (per instruction scope). Author's
+  report: fast, fails=0, R11 warning (two unmerged change/* branches — PR
+  #74 and this one) recorded in docs/feedback-log.md 2026-12-11; the
+  producer's artifact also cites R10 pending on this file — this push
+  resolves it.
+- mutation score: n/a for the reviewer (no module-scope mutation run; the
+  stack's precedent excludes FlightScreen.ts — the producer's feedback-log
+  waves 4/5 for PR #72 set the pattern).
+- coverage: n/a (not measured here).
+- Credential sweep (repo hard rule): clean — the full diff grepped for keys,
+  tokens, passwords, pem/env material; nothing. Submodule: untouched.
 
-- typecheck: pass — `npm run typecheck` (tsc --noEmit), clean.
-- unit: pass — `npx vitest run`: 81 files, 1586/1586 (1.23 s), including
-  the new TouchControls options pin, the FlightScreen help-line pin, the
-  e2e-hygiene ratchet against the updated inventory, and the spec-numbering
-  test.
-- e2e: NOT RUN by me (per the review brief). The producer reports the fast
-  tier 35/35; taken as a producer claim, not a re-verification.
-- conformance: NOT RUN by me (per the review brief). The producer reports
-  fast fails=0 with the R11 single-track warning recorded in
-  docs/feedback-log.md (the two unmerged change/* branches, disjoint
-  areas). R8's lane-C routing for a commandInput touch is taken from the
-  target-lock precedent, not re-derived here.
-- mutation: not run on this tree. Per gates/mutation.md the FlightScreen
-  exclusion precedent applies; the changed TouchControls surface is a thin
-  DOM layer pinned by the options vocabulary test.
+## Escalations
+
+1. The review-dispatch process failure — partly recorded already: the
+   feedback-log entry (baf2cbe) covers the two dispatched reviewer sessions
+   that went silent and the producer's fallback artifact (73bab98) written
+   in their place, which is not independence per the constitution's §4. The
+   entry predates 50bcdaa's late landing and this artifact's replacement of
+   it, so its "neither delivered" clause is stale; the spawning session
+   should amend or append the entry with the race's full shape (73bab98 →
+   baf2cbe → 50bcdaa → this artifact) when it next touches the log. The
+   substantive independence for the owner is this artifact plus 50bcdaa —
+   two sessions, same verdict, neither the producer.
+2. A verdict that is not a clean approve reaches the owner (review.md "What
+   reaches the owner") — with the degraded-model note, the owner's read is
+   the full spec diff.
+
+## Findings (numbered; all non-blocking)
+
+1. **e2e/mobile.spec.ts:285-290 — the pinch test asserts change, not
+   direction or step.** The spread leg's assertion is `readout !== '100%'`;
+   the test's own comment computes the 2.0 step (168 px → 328 px, ratio
+   ≈ 1.95 → nearest ladder step 2.0). A ratio-inversion mutant
+   (`anchor.dist / dist` instead of `dist / anchor.dist`,
+   FlightScreen.ts:8299) would land the readout at 0.5 ('50%') and still
+   pass. The scenario's claim is "steps off 100% **in the
+   finger-distance direction**" — direction is part of it, and no converge
+   (pinch-in, downward-step) case exists at all. Direction: assert the
+   computed readout ('200%') for the spread and add a converge leg; the
+   private methods have no unit pin, so the e2e is the only tier that can
+   state this.
+2. **src/ui/FlightScreen.ts:8282-8284 + :8296-8299 — a zero-distance anchor
+   divides by zero.** Two fingers landing on the same pixel anchor
+   `pinchRefDist = 0`; any spread past the threshold then computes
+   `target = anchor.zoom * (dist / 0) = Infinity`, snapping the ladder to
+   the top step (2.0, 200%) regardless of the starting zoom. Rare input,
+   bounded impact (view-only zoom, one gesture), but it is a named boundary
+   the adversarial pass asks for. Direction: skip or re-anchor when
+   `anchor.dist` is 0 (or floor the anchor separation at a pixel or two).
+3. **src/ui/FlightScreen.ts:7846 + :7883-7886 — the touch Land sync is
+   nested inside `if (this.landButton)`.** If the bar's Land button were
+   absent while touch controls exist, `setLandEnabled` would never run (the
+   button stays enabled, titleless). The bar is always built with the
+   flight view and engageLand's own guard (:6796: `!this.physics ||
+   this.landing || this.hyperspace`) covers the behavior, so this is
+   defensive only. Direction: lift the sync out of the guard or note the
+   coupling where it sits.
+4. **src/ui/FlightScreen.ts:6672 — REQ-0032.1's autopilot-cancel clause has
+   no test pin.** The manual read includes `thrustHeld`, so a held Thrust
+   button does cancel the autopilot (verified by code-reading: the same
+   expression the pinned key and gesture paths ride), but neither the e2e
+   scenario (climb/coast) nor any unit test states the cancel. Direction:
+   if the harness allows a unit pin on the cancel read, add one; otherwise
+   record the gap so the next round does not mistake absence for
+   verification.
+
+## Observations (not findings)
+
+- src/ui/TouchControls.test.ts:42-58 — the options-vocabulary test invokes
+  the callbacks directly and asserts the pushed labels; near-tautological
+  (the TypeScript shape pins the interface, the DOM wiring's behavior rides
+  the e2e). It mirrors the file's existing precedent and the spec's Tests
+  row; left as is.
+- style.css:3686-3687 — the compression clamps `.flight-status`/`.flight-nav`
+  with max-width, a means the REQ's sentence does not name; it serves the
+  one-row figure and the e2e's ≤ 48 px pin. Harmless.
+- e2e/mobile.spec.ts:294-334 — the scenario's second clause ("at a width
+  where the groups do not fit the wrap happens only at group boundaries")
+  is not exercised: at 844×390 the groups fit one row, which is the case
+  that matters for the owner's complaint.
+- The producer's artifact (73bab98) finding 2 — a pinch does not cancel the
+  autopilot — agrees with this review's reading: zoom is not a maneuver,
+  REQ-0032.3 claims no cancel, and the suppression terms (turn, pair thrust)
+  are exactly what the REQ names. Recorded as by-design.
 
 ## Findings for the review log
 
-1. (minor, naming) commandInput's local `thrustHeld` (FlightScreen.ts:6640)
-   shadows the field `this.thrustHeld` (:1349 — the keyboard held-frame
-   math state). No behavioral overlap — the field is read only in the
-   held-frame methods (:7530, :7548, :7571) — but the two names mean
-   different things in one file; a future reader could confuse them.
-   Suggest `touchThrustKey` or similar at the next touch of the file.
-2. (observation) updatePinch reads the first two steerPointers in Map
-   insertion order; a third finger down re-anchors the pinch (the pair
-   reset in handleSteerDown fires on every down at size ≥ 2). Safe — the
-   pinch re-anchors on the next move — but a three-finger gesture's zoom
-   reference is whatever two pointers happen to be first. The spec does
-   not state a three-finger law; recorded, not blocking.
-3. (observation) During a pinch, steerPoint is null and touchThrust false,
-   so commandInput's manual read (:6672) is false and a pinch does not
-   cancel an active autopilot. The spec suppresses turn and thrust but is
-   silent on the autopilot; the chosen semantics (zooming is not a manual
-   maneuver) is defensible and matches the suppression's letter. Recorded
-   so the owner sees the read.
-4. (minor, style) setLandEnabled change-detects enabled against a cached
-   field but the title against the live DOM property — honest (see above)
-   but asymmetric with the bar buttons' two-cache pattern in the caller.
-   Either cache the title too or drop the comment's "like the bar's
-   buttons" comparison. No behavior at stake.
-5. (observation) The touch Land button reuses the bar's title variable
-   when a planet is targeted — which can read like a gate ('Too fast —
-   slow to land', 'Not over the planet') while the button stays enabled
-   (it commands the autopilot that flies there and lands when it can).
-   The tooltip is informational, not a disabled state, but the wording
-   could mislead a thumb player mid-approach. Suggest a distinct touch
-   title at the next pass.
-6. (observation) The pinch e2e test's spot fractions carry pixel figures
-   in the comment ("168px pair spread to 328px") that hold at the
-   844×390 project viewport; if the map width changes the comment drifts
-   while the test still passes (the assertion is readout ≠ 100%, not the
-   step value). The step claim is deliberately not asserted — noted so
-   the comment's numbers are not trusted as invariants.
-7. (observation) At ≤480 px the action-row buttons compress to min-height
-   2rem (32 px) — below the 44 px thumb guideline — continuing the
-   pre-existing short-landscape block's figure (the old Approach button
-   had the same min-height there). The spec's REQ-0032.5 owns the
-   compression; recorded for the owner's visual read, not a deviation.
-
-None of the findings blocks the verdict.
-
-## Degraded review — what was skipped
-
-- e2e and conformance were not re-run by me (review brief); the producer's
-  35/35 fast tier and conformance fast fails=0 stand as claims.
-- No visual read at 844×390 / 390×844 with touch controls forced — the
-  spec's Tasks list it as a gate; it rides the owner's live pass or a
-  browser-panel check before merge (lane C wants the owner's eyes anyway).
-- The stack's review protocol lives in the stack repo (docs/STACK.md:
-  "Stays in the stack repo: ... gating, review protocol"); gates/ holds
-  only conformance.sh and mutation.md at the pin, so this review follows
-  the in-repo precedent (reviews/change-target-lock-assist.md) plus
-  WAY-OF-WORKING.md's role split rather than a fetched review.md.
-- Model independence: same pack as the producer, fresh context (the
-  recorded degradation).
+- 2026-12-11 | change/mobile-flight-controls | pinch e2e asserts change not
+  direction; no converge case (mobile.spec.ts:285-290) | — | e2e-assertion-
+  strength
+- 2026-12-11 | change/mobile-flight-controls | zero-distance pinch anchor
+  divides by zero → top-step snap (FlightScreen.ts:8282/:8299) | — |
+  boundary-value
+- 2026-12-11 | change/mobile-flight-controls | touch Land sync nested in the
+  bar-button guard (FlightScreen.ts:7846/:7883) | — | defensive-coupling
+- 2026-12-11 | change/mobile-flight-controls |
+  REQ-0032.1 autopilot-cancel clause unpinned (FlightScreen.ts:6672) | — |
+  test-coverage-gap
 
 ## Verdict
 
-APPROVE-WITH-NOTES — every REQ-0032.1-.6 holds in the code as traced
-above; the pinch is sound against its spec text; the SPEC-0025 amendment
-is class-scoped exactly as recorded; the e2e additions measure what the
-scenarios claim and add no fixed waits; typecheck and the full unit suite
-are green on my re-run. The seven findings are minor, observations or
-naming — none blocks merge. Lane C stands: no auto-merge; the owner reads
-the spec diff (specs/0032-mobile-flight-controls.md) and the visual read
-before merging, and the spec status flips at the owner's review.
+**APPROVE-WITH-NOTES** — the implementation satisfies every REQ-0032.x as
+traced above, the SPEC-0025 contracts stand outside the short-viewport
+class, the gesture scheme's regression surface was walked (the held-pair
+test byte-unchanged and passing, the pinch suppression exactly the two
+terms the REQ names, the blur and cancel paths clearing the new state), and
+the compression rides the height class only. The four findings are
+non-blocking test-strength and boundary notes for the producer's next round
+or the owner's lane-C read; the escalations above (the authorship process
+failure, the degraded-model record) reach the owner per review.md. The spec
+status stays `proposed` — this review does not flip it; the owner's does.
