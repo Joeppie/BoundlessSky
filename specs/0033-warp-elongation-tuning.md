@@ -137,23 +137,23 @@ executes it.
 
 ## Tasks
 
-- [ ] The spec (this file). (REQ-0033.1–.6)
-- [ ] The retuned magnitudes: the four constants, the comment blocks that
+- [x] The spec (this file). (REQ-0033.1–.6)
+- [x] The retuned magnitudes: the four constants, the comment blocks that
   record SPEC-0031's open tuning question as answered, the unit pins.
   (REQ-0033.1)
-- [ ] The journey profile: WARP_INTERLUDE_LEVEL, WARP_INTERLUDE_EASE_STEPS,
+- [x] The journey profile: WARP_INTERLUDE_LEVEL, WARP_INTERLUDE_EASE_STEPS,
   warpInterludeStretch; the flagship's transform reads it through the
   interlude phase; the traffic ships keep the full-peak read.
   (REQ-0033.2, REQ-0033.3)
-- [ ] The traffic charge: the 'warp-charge' visual kind, the per-target latch
+- [x] The traffic charge: the 'warp-charge' visual kind, the per-target latch
   in the jump branch, the view's cue routing (the charge sounds, the
   warp-out flash-only). (REQ-0033.4)
-- [ ] The flagship charge: the per-engagement latch, the cue at the first
+- [x] The flagship charge: the per-engagement latch, the cue at the first
   step of the engagement, the ready-on-engagement fallback, beginJump's
   sound removed. (REQ-0033.5)
-- [ ] Unit tests: the retuned pins, the interlude ease, the charge timing
+- [x] Unit tests: the retuned pins, the interlude ease, the charge timing
   (Traffic.test.ts + jumpChargeCue). (REQ-0033.1–.5)
-- [ ] Docs: docs/PARITY.md "Warp visuals + sound" row, docs/DESIGN.md §10's
+- [x] Docs: docs/PARITY.md "Warp visuals + sound" row, docs/DESIGN.md §10's
   warp rows.
 
 ## Tests
