@@ -29,6 +29,7 @@ import {
   PING_FADE_FRAMES,
   PING_TWEEN_FRAMES,
   alarmLatch,
+  jumpChargeCue,
   miniMapDisplayTick,
   miniMapNextTarget,
   miniMapPointerHidden,
@@ -47,15 +48,19 @@ import {
   WARP_SKEW_DEG,
   WARP_SQUEEZE_ACROSS,
   WARP_STRETCH_ALONG,
+  WARP_INTERLUDE_EASE_STEPS,
+  WARP_INTERLUDE_LEVEL,
   WARP_INTERLUDE_SECONDS,
   WARP_INTERLUDE_STEPS,
   WARP_INTERLUDE_PULSE_PERIOD,
   warpInterludeCountdown,
   warpInterludePulse,
+  warpInterludeStretch,
   warpStretch,
   warpTransformSuffix,
   trafficWarpPct,
   WARP_CHROMA_OFFSET,
+  type JumpChargeSite,
   type MiniMapPointerSlot,
   type SpritePlaceholderKind,
 } from './FlightScreen';
@@ -639,15 +644,105 @@ describe('the flagship\'s warp distortion (issue #5, SPEC-0010)', () => {
     }
   });
 
-  it('ships the issue\'s conservative defaults', () => {
-    // The magnitudes this change ships — issue #5's own proposal ("stretch
-    // along the direction of travel... slight skew/fade + glow"). Tuning
-    // them is the owner's open question on the issue; a tuned value updates
-    // this test.
-    expect(WARP_STRETCH_ALONG).toBe(0.6);
-    expect(WARP_SQUEEZE_ACROSS).toBe(0.18);
-    expect(WARP_SKEW_DEG).toBe(5);
-    expect(WARP_FADE).toBe(0.22);
+  it('ships the owner\'s tuned magnitudes (SPEC-0033)', () => {
+    // The magnitudes the owner tuned by eye after reviewing the shipped
+    // effect (2026-12-11, SPEC-0033): "other ships that warp, should
+    // elongate *FAR* more" — the peak along-travel scale rises from
+    // SPEC-0031's 1.6 to 2.6, with the squeeze, the shear and the fade
+    // scaled to match. The constants are named so the next by-eye retune
+    // is a one-liner and this pin follows it.
+    expect(WARP_STRETCH_ALONG).toBe(1.6);
+    expect(WARP_SQUEEZE_ACROSS).toBe(0.38);
+    expect(WARP_SKEW_DEG).toBe(10);
+    expect(WARP_FADE).toBe(0.32);
+    // The peak reads: along 2.6, across 0.62, opacity 0.68.
+    const peak = warpStretch(1);
+    expect(peak.along).toBeCloseTo(2.6, 10);
+    expect(peak.across).toBeCloseTo(0.62, 10);
+    expect(peak.opacity).toBeCloseTo(0.68, 10);
+  });
+});
+
+// The journey profile (SPEC-0033 — the owner's target shape, confirmed
+// 2026-12-11): the elongation is most pronounced when the ship exits and
+// enters normal space (the departure ramp and the arrival deceleration read
+// the full-peak envelope, warpStretch over the percentage), and less so
+// while it is fully in warp (the interlude eases down and holds). The
+// drawing needs the owner's eyes — this pins the profile's math.
+describe('the warp journey profile (SPEC-0033)', () => {
+  it('eases the interlude down from the ramp\'s peak and holds', () => {
+    // Continuous with the ramp's end: elapsed 0 equals the full peak.
+    expect(warpInterludeStretch(0)).toEqual(warpStretch(1));
+    // The hold after the ease: WARP_INTERLUDE_LEVEL of the peak's terms.
+    const held = warpInterludeStretch(WARP_INTERLUDE_EASE_STEPS);
+    expect(held).toEqual(warpStretch(WARP_INTERLUDE_LEVEL));
+    // "Less so when in warp": the hold is below the peak and above
+    // identity — toned down, not gone.
+    expect(held.along).toBeLessThan(warpStretch(1).along);
+    expect(held.along).toBeGreaterThan(1);
+    expect(held.skewDeg).toBeLessThan(warpStretch(1).skewDeg);
+    expect(held.opacity).toBeGreaterThan(warpStretch(1).opacity);
+  });
+
+  it('eases monotonically and holds past the ease window', () => {
+    let prev = warpInterludeStretch(0);
+    for (let i = 1; i <= WARP_INTERLUDE_EASE_STEPS; i += 1) {
+      const cur = warpInterludeStretch(i);
+      expect(cur.along).toBeLessThanOrEqual(prev.along);
+      expect(cur.across).toBeGreaterThanOrEqual(prev.across);
+      expect(cur.skewDeg).toBeLessThanOrEqual(prev.skewDeg);
+      expect(cur.opacity).toBeGreaterThanOrEqual(prev.opacity);
+      prev = cur;
+    }
+    // Past the ease the read holds at the level.
+    expect(warpInterludeStretch(WARP_INTERLUDE_EASE_STEPS + 100))
+      .toEqual(warpInterludeStretch(WARP_INTERLUDE_EASE_STEPS));
+    // A negative elapsed (impossible in play) clamps to the peak.
+    expect(warpInterludeStretch(-5)).toEqual(warpStretch(1));
+  });
+
+  it('pins the interlude ease\'s named constants', () => {
+    // The level and the ease length are the owner's by-eye knobs.
+    expect(WARP_INTERLUDE_LEVEL).toBe(0.35);
+    expect(WARP_INTERLUDE_EASE_STEPS).toBe(60); // one second at the 1/60 s step
+  });
+
+  it('reads the full peak at the traffic ships\' two transitions', () => {
+    // REQ-0033.3: traffic ships run no interlude — the jump-out ramp and
+    // the exit deceleration both read warpStretch at their percentage: the
+    // full peak at the ramp's end and at the deceleration's start.
+    expect(warpStretch(trafficWarpPct(100))).toEqual(warpStretch(1));
+    expect(warpStretch(trafficWarpPct(0)).along).toBe(1);
+  });
+});
+
+// The flagship's departure charge placement (SPEC-0033 REQ-0033.5 — the
+// owner: "a bit earlier, like loading the warp"). The sound itself is not
+// observable headless; this pins the decision the autopilot's jump branch
+// reads at its one cue site.
+describe('the flagship departure charge (SPEC-0033)', () => {
+  it('names the two sites the cue can sound at', () => {
+    // JumpChargeSite: the maneuver step and the jump step — the two places
+    // the autopilot's engagement can sound the charge.
+    const sites: JumpChargeSite[] = ['maneuver', 'jump'];
+    expect(sites).toEqual(['maneuver', 'jump']);
+  });
+
+  it('sounds at the first step of an uncharged engagement', () => {
+    // The maneuver step: the ship is not ready, the engagement has not
+    // charged — the charge sounds where the loading begins.
+    expect(jumpChargeCue(false, false)).toBe('maneuver');
+  });
+
+  it('sounds at the jump step when the ship was ready on engagement', () => {
+    // No maneuver ran — the fallback keeps the jump audible.
+    expect(jumpChargeCue(true, false)).toBe('jump');
+  });
+
+  it('sounds nowhere once the engagement has charged', () => {
+    // Once per engagement: the latch reads charged at either site.
+    expect(jumpChargeCue(false, true)).toBeNull();
+    expect(jumpChargeCue(true, true)).toBeNull();
   });
 });
 

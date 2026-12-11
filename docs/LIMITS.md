@@ -275,7 +275,14 @@ orbital positions, animated asteroids.
   warp-out ramp and warp-in deceleration carry the same stretch, fade and
   glow — and adds a chromatic shift (the colour channels split and offset
   along the heading, drawn as an SVG filter on the sprite), also beyond the
-  reference by the owner's ask (issue #73).
+  reference by the owner's ask (issue #73). SPEC-0033 tunes that distortion
+  by the owner's eye (the 2026-12-11 review of the shipped effect): far more
+  elongation, most pronounced at the two normal-space transitions and eased
+  down through the interlude — and it moves the departure charge earlier by
+  owner request: the port sounds it where the ship begins loading for the
+  jump (the first prepare-for-hyperspace maneuver step, traffic ships and
+  the flagship alike, once per jump) instead of the reference's ramp-start
+  moment (Engine.cpp:1801-1820, :1959-1994).
 - **The warp interlude** (issue #30 / SPEC-0026 — beyond the reference: the
   reference's jump runs entry → switch → exit straight through) — when the
   100 entry frames complete, the system switch waits while the owner's

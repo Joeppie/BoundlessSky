@@ -717,12 +717,17 @@ describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)
     let facingDelta = Math.abs(stepsToDegrees(entryFacing) - linkDeg) % 360;
     if (facingDelta > 180) facingDelta = 360 - facingDelta;
     expect(facingDelta).toBeLessThan(15);
-    // The cue posts where the entry begins (Engine.cpp:1962-1978 — the
-    // jump-out sound plays as the ship begins entering), not at the
-    // disappearance point far outside.
-    expect(visuals.length).toBe(1);
-    expect(visuals[0].kind).toBe('warp-out');
-    expect(Math.hypot(visuals[0].x, visuals[0].y)).toBeCloseTo(entryStartRadius, 0);
+    // The charge posts where the loading begins (SPEC-0033 REQ-0033.4 —
+    // the owner: "a bit earlier, like loading the warp"): the first step,
+    // at the ship's start inside the ring — not at the ramp's start (the
+    // reference's moment, Engine.cpp:1962-1978).
+    expect(visuals.length).toBe(2);
+    expect(visuals[0].kind).toBe('warp-charge');
+    expect(Math.hypot(visuals[0].x, visuals[0].y)).toBeCloseTo(600, 0);
+    // The jump-out cue posts where the entry begins, flash only — the
+    // charge already sounded with the loading.
+    expect(visuals[1].kind).toBe('warp-out');
+    expect(Math.hypot(visuals[1].x, visuals[1].y)).toBeCloseTo(entryStartRadius, 0);
     // The entry is the reference's acceleration away: HYPER_A per step for
     // HYPERSPACE_ENTRY_STEPS steps — the ship leaves at ~200 u/step after
     // a ~10,000-unit departure run.
@@ -736,6 +741,47 @@ describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)
     ctx.tick!.links = [];
     stepTraffic([ship], ctx);
     expect(ship.targetSystem).toBeNull();
+    // The charge latch drops with the target (SPEC-0033 REQ-0033.4): a
+    // re-chosen target posts its own charge.
+    expect(ship.jumpChargeTarget).toBeNull();
+  });
+
+  it('posts the charge once per target, where the loading begins', () => {
+    // SPEC-0033 REQ-0033.4: the whole departure run posts exactly one
+    // charge — at the first maneuver step, at the ship's start — however
+    // long the loading runs.
+    const visuals: TrafficVisual[] = [];
+    const ship = departShip(600, 0, 0, -6);
+    const ctx = ctxOf(visuals);
+    let steps = 0;
+    while (!ship.dead && steps < 60 * 60) {
+      stepTraffic([ship], ctx);
+      steps += 1;
+    }
+    expect(ship.dead).toBe(true);
+    const charges = visuals.filter((v) => v.kind === 'warp-charge');
+    expect(charges.length).toBe(1);
+    expect(Math.hypot(charges[0].x, charges[0].y)).toBeCloseTo(600, 0);
+  });
+
+  it('a ship ready at its target choice posts the charge with the jump', () => {
+    // SPEC-0033 REQ-0033.4: outside the ring, at rest, facing the link —
+    // the first step is ready, no maneuver ran; the charge posts together
+    // with the warp-out at the jump moment, so no jump is silent.
+    const visuals: TrafficVisual[] = [];
+    const ctx = ctxOf(visuals);
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find((s) => s.name === 'Shuttle')!;
+    const ship = assembleTrafficShip(
+      shuttle, realShuttleInstalled(), 'Republic', [],
+      1200, 0, 0, 0, angleOf({ x: link.dx, y: link.dy }), 0, null,
+    );
+    expect(ship.jumps).toBe(1);
+    ship.targetSystem = link.name;
+    stepTraffic([ship], ctx);
+    // The jump began on the first step.
+    expect(ship.hyperspaceCount).toBe(1);
+    expect(visuals.map((v) => v.kind)).toEqual(['warp-charge', 'warp-out']);
   });
 });
 
