@@ -661,6 +661,12 @@ function segmentHitT(ax: number, ay: number, bx: number, by: number, px: number,
 export class WeaponSystem {
   mounts: WeaponMount[];
   projectiles: Projectile[] = [];
+  // The beam fire events awaiting a collision clip (REQ-0035.1): a beam's
+  // fire event is emitted at the weapon's full range in fire(); if the beam
+  // hits in that same step, collide() shortens the event to the impact.
+  // Keyed by the projectile, cleared at the start of every step (fire and
+  // collide both run inside one step, so an entry never outlives its step).
+  private beamFireEvents = new Map<Projectile, WeaponEvent>();
 
   constructor(mounts: WeaponMount[]) {
     this.mounts = mounts;
@@ -680,6 +686,7 @@ export class WeaponSystem {
   //      (DoCollisions) — including this step's fresh shots.
   step(world: WeaponWorld): WeaponStepResult {
     const events: WeaponEvent[] = [];
+    this.beamFireEvents.clear();
     this.move(world, events);
     this.aimTurrets(world);
     this.fire(world, events);
@@ -805,7 +812,7 @@ export class WeaponSystem {
         // hardpoint — ship position + facing.Rotate(gun offset) — and offsets
         // the draw position by half the ship velocity, Hardpoint.cpp:296-308;
         // the per-gun offsets are not parsed here — see the header note.)
-        this.projectiles.push({
+        const projectile: Projectile = {
           x: shooter.x,
           y: shooter.y,
           vx: shooter.vx + dvX,
@@ -818,8 +825,9 @@ export class WeaponSystem {
           spec: mount.spec,
           lifetime,
           dead: false,
-        });
-        events.push({
+        };
+        this.projectiles.push(projectile);
+        const fireEvent: WeaponEvent = {
           kind: 'fire',
           x: shooter.x,
           y: shooter.y,
@@ -827,7 +835,11 @@ export class WeaponSystem {
           aimY,
           spec: mount.spec,
           beamLength: mount.spec.isBeam ? mount.spec.range : 0,
-        });
+        };
+        events.push(fireEvent);
+        // The beam clip (REQ-0035.1): remember the fire event so collide()
+        // can shorten it to the impact if this beam hits in this step.
+        if (mount.spec.isBeam) this.beamFireEvents.set(projectile, fireEvent);
         // Hardpoint.cpp:505-509: the weapon's sound plays at the muzzle.
         // (Ammo expenditure — Hardpoint.cpp:515-517 — is absent: no cargo model.)
       }
@@ -908,6 +920,21 @@ export class WeaponSystem {
       const hx = ax + (bx - ax) * bestT;
       const hy = ay + (by - ay) * bestT;
       p.dead = true;
+      // The beam clip (REQ-0035.1): a beam that hits in the step it was fired
+      // stops at the impact — its drawn length becomes the distance from the
+      // ship to the impact point and its direction points at that point,
+      // instead of running to the weapon's full range. The fire event is the
+      // one fire() recorded for this projectile; the hit effect below lands
+      // at the same (hx, hy), so beam and impact meet.
+      const fireEvent = this.beamFireEvents.get(p);
+      if (fireEvent && fireEvent.kind === 'fire') {
+        const segLen = Math.hypot(p.vx, p.vy);
+        if (segLen > 0) {
+          fireEvent.beamLength = bestT * segLen;
+          fireEvent.aimX = p.vx / segLen;
+          fireEvent.aimY = p.vy / segLen;
+        }
+      }
       events.push({
         kind: 'hit',
         x: hx,

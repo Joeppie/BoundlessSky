@@ -28,6 +28,7 @@ import {
   regenerateShields,
   rendezvousTime,
   type Combatant,
+  type WeaponEvent,
   type WeaponMount,
   type WeaponSpec,
 } from './Weapons.ts';
@@ -421,19 +422,47 @@ describe('the pinned reference\'s "beam" weapons', () => {
   // swept segment resolved on the firing step.
   const beamSpec = () => spec({ velocity: 300, lifetime: 1, isBeam: true, shieldDamage: 0, hullDamage: 10, range: 300 });
 
-  it('resolves its hit on the firing step, within the range', () => {
+  it('resolves its hit on the firing step and clips the beam to the impact', () => {
     const inRange = combatant({ x: 0, y: -200, hull: 100, shields: 0 });
     const system = new WeaponSystem([
       { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
     ]);
     const result = system.step(world({ targets: [inRange] }));
     const fire = result.events.find(e => e.kind === 'fire');
-    expect(fire).toBeDefined();
-    // The fire event carries the beam geometry for the effects layer.
-    expect(fire!.kind === 'fire' && fire!.beamLength).toBe(300);
     const hit = result.events.find(e => e.kind === 'hit');
+    expect(fire).toBeDefined();
     expect(hit).toBeDefined();
     expect(inRange.hull).toBe(90);
+    // REQ-0035.1: the beam stops where it impacts. Its drawn length is the
+    // ship-to-impact distance (not the weapon's full 300 range), and its
+    // direction points at the impact point the hit effect lands on.
+    const f = fire as Extract<WeaponEvent, { kind: 'fire' }>;
+    const dist = Math.hypot(hit!.x - f.x, hit!.y - f.y);
+    expect(dist).toBeGreaterThan(0);
+    expect(f.beamLength).toBeCloseTo(dist, 6);
+    expect(f.beamLength).toBeLessThan(300);
+    expect(f.aimX).toBeCloseTo((hit!.x - f.x) / dist, 6);
+    expect(f.aimY).toBeCloseTo((hit!.y - f.y) / dist, 6);
+  });
+
+  it('aims the clipped beam along the projectile path when the ship moves', () => {
+    // A ship moving +x while firing -y: the projectile travels along
+    // (ship velocity + aim × speed), so the impact — and the beam — sit
+    // along that combined path, not along the pure aim axis (REQ-0035.1).
+    const target = combatant({ x: 50, y: -150, hull: 100, shields: 0 });
+    const system = new WeaponSystem([
+      { outfitName: 'Test', spec: beamSpec(), count: 1, cooldown: 0, standIn: false, turret: false, turretTurn: 0, aim: 0, minArc: null, maxArc: null },
+    ]);
+    const result = system.step(world({ targets: [target], shooter: { x: 0, y: 0, vx: 100, vy: 0, facing: 0 } }));
+    const fire = result.events.find(e => e.kind === 'fire') as Extract<WeaponEvent, { kind: 'fire' }>;
+    const hit = result.events.find(e => e.kind === 'hit');
+    expect(hit).toBeDefined();
+    const dist = Math.hypot(hit!.x - fire.x, hit!.y - fire.y);
+    expect(fire.beamLength).toBeCloseTo(dist, 6);
+    expect(fire.aimX).toBeCloseTo((hit!.x - fire.x) / dist, 6);
+    expect(fire.aimY).toBeCloseTo((hit!.y - fire.y) / dist, 6);
+    // The ship's +x motion tilts the path off the -y aim axis.
+    expect(Math.abs(fire.aimX)).toBeGreaterThan(0.1);
   });
 
   it('damages only what is in the beam\'s path', () => {
@@ -455,6 +484,10 @@ describe('the pinned reference\'s "beam" weapons', () => {
     const result = system.step(world({ targets: [beyond] }));
     expect(result.events.some(e => e.kind === 'hit')).toBe(false);
     expect(beyond.hull).toBe(100);
+    // REQ-0035.1: a beam that hits nothing is drawn at the full swept
+    // segment (the weapon's range), unchanged — the clip only fires on a hit.
+    const fire = result.events.find(e => e.kind === 'fire') as Extract<WeaponEvent, { kind: 'fire' }>;
+    expect(fire.beamLength).toBe(300);
     // The beam projectile then expires (its one-step lifetime is up).
     const next = system.step(world({ targets: [beyond] }));
     expect(next.events.some(e => e.kind === 'expire')).toBe(true);
