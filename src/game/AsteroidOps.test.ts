@@ -774,6 +774,14 @@ describe('the unmaintained shields while mining (SPEC-0034 REQ-0034.2)', () => {
     expect(stepMineShieldDecay(shields, 1000)).toBeCloseTo(500, 6);
   });
 
+  it('the first step drops exactly one step\'s worth, not a jump to the floor', () => {
+    // Fix seed (the PR #78 mutation gate): the clamp's Math.min mutant
+    // jumped straight to the floor — the full-to-floor run ends there
+    // either way, so the first step's value is the observable that tells
+    // the two apart.
+    expect(stepMineShieldDecay(1000, 1000)).toBeCloseTo(1000 - 500 / (30 * 60), 9);
+  });
+
   it('a ship at or below the floor does not decay further', () => {
     expect(stepMineShieldDecay(400, 1000)).toBe(400);
     expect(stepMineShieldDecay(500, 1000)).toBe(500);
