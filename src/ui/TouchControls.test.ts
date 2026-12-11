@@ -30,9 +30,35 @@ describe('the lock-ring state vocabulary (REQ-0027.14)', () => {
       onTargetEnemy: () => calls.push('enemy'),
       onApproach: () => calls.push('approach'),
       onBoard: () => calls.push('board'),
+      onThrustStart: () => calls.push('thrust-start'),
+      onThrustEnd: () => calls.push('thrust-end'),
+      onLand: () => calls.push('land'),
     };
     options.onApproach();
     options.onBoard();
     expect(calls).toEqual(['approach', 'board']);
+  });
+
+  it('the options carry the thrust hold and the land callback (SPEC-0032 REQ-0032.1/.2)', () => {
+    // The Thrust button's press/release and the Land button's tap route
+    // through the view's commands — the options must carry both, the hold
+    // as its pair of edges like the fire hold.
+    const calls: string[] = [];
+    const options: TouchControlsOptions = {
+      onFireStart: () => calls.push('fire-start'),
+      onFireEnd: () => calls.push('fire-end'),
+      onTargetNext: () => calls.push('next'),
+      onTargetNearest: () => calls.push('nearest'),
+      onTargetEnemy: () => calls.push('enemy'),
+      onApproach: () => calls.push('approach'),
+      onBoard: () => calls.push('board'),
+      onThrustStart: () => calls.push('thrust-start'),
+      onThrustEnd: () => calls.push('thrust-end'),
+      onLand: () => calls.push('land'),
+    };
+    options.onThrustStart();
+    options.onThrustEnd();
+    options.onLand();
+    expect(calls).toEqual(['thrust-start', 'thrust-end', 'land']);
   });
 });

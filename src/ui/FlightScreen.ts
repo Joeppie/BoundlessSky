@@ -510,6 +510,10 @@ const NPC_ENTRY_RADIUS = 1000;
 // judder; a hold = steer").
 const TAP_HOLD_MS = 220;
 const TAP_DRAG_PX = 8;
+// The pinch threshold (SPEC-0032 REQ-0032.3): a pair of fingers whose
+// separation moves past this pinches (zooms); below it the pair keeps the
+// two-finger thrust gesture. Thumb-held pairs drift far less than this.
+const PINCH_MOVE_PX = 24;
 // The target readout's distance is rewritten every frame and flickers while
 // the ship or target moves; the readout refreshes at this interval instead
 // (display only — the assist and the ring fly on the live state).
@@ -856,7 +860,7 @@ export function flightHelpGroups(): [string, string][] {
     ['planets', `click a planet to target it — click it again, double-click it, or press ${K('land')} to fly there and land; landing needs you slow (under 60 u/s), and after takeoff you must fly clear of the departure planet first`],
     ['space', `hold off a planet to turn toward the cursor (thrust stays ${K('forward')}) — ${K('jump')} jumps — with no course plotted the jump picks the neighbor the ship points at; plot a course on the map (${K('map')}) to choose deliberately — ${K('zoomOut')} / ${K('zoomIn')} zoom`],
     ['weapons', `${K('primary')} fires your weapons — turrets track your target — ${K('target')} targets a ship, ${K('hail')} hails it, ${K('board')} boards it — the Destroy / Incapacitate / Board buttons hand the ship to its AI against your target — ${K('approach')} flies to the target and holds firing range, and holding ${K('primary')} with a target keeps the lock without manual input — click an asteroid to select it; the same key boards a locked rock, and a boarded rock's panel crafts repair components and scavenges its minerals`],
-    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust — the Fire button (press and hold), the Approach button, the Board button, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
+    ['touch', 'hold the map to turn toward your finger, add a second finger to thrust, pinch two fingers to zoom — the Thrust button (hold), the Fire button (press and hold), the Land, Approach and Board buttons, the Next/Nearest/Enemy targeting row and the header Map button are on screen'],
   ];
 }
 
@@ -1321,7 +1325,12 @@ export class FlightScreen {
   private hullFill: HTMLElement | null = null;
   private lastWeaponRowText = '';
   private lastIntegrityText = '';
-  private blurHandler = (): void => { this.firingHeld = false; };
+  // A window that loses focus never sees the button's release — drop the
+  // held thrust with the held fire (SPEC-0032 REQ-0032.1).
+  private blurHandler = (): void => {
+    this.firingHeld = false;
+    this.touchButtonThrust = false;
+  };
 
   // --- the thruster flames (defect 5 — the owner: "no thruster flame behind
   // my ship", then "the flame on my scout doesnt sem properly centered") ---
@@ -1598,7 +1607,10 @@ export class FlightScreen {
     this.speedText = speedValue;
     speedBox.append(speedLabel, speedValue);
     const maxBox = document.createElement('div');
-    maxBox.className = 'flight-speed-box';
+    // The modifier the short-viewport bar compression drops (SPEC-0032
+    // REQ-0032.5): the max-speed readout is the first width the landscape
+    // bar gives back to the map.
+    maxBox.className = 'flight-speed-box flight-speed-box--max';
     const maxLabel = document.createElement('div');
     maxLabel.className = 'flight-speed-label';
     maxLabel.textContent = 'max speed';
@@ -1757,6 +1769,10 @@ export class FlightScreen {
         // toggle Space runs.
         onApproach: () => this.toggleApproach(),
         onBoard: () => this.activateBoard(),
+        // SPEC-0032: the thrust hold and the land command's touch paths.
+        onThrustStart: () => { this.touchButtonThrust = true; },
+        onThrustEnd: () => { this.touchButtonThrust = false; },
+        onLand: () => this.engageLand(),
       });
       // Anchored to the map row, not the screen: the controls then sit above
       // the bottom bar in every orientation, however tall the bar wraps.
@@ -6618,7 +6634,13 @@ export class FlightScreen {
     let turn = this.input.turn;
     const steer = this.steerPoint();
     if (steer && turn === 0) turn = this.touchTurnValue();
-    let thrust = this.input.thrust || this.touchThrust;
+    // The thrust hold (SPEC-0032 REQ-0032.1): the Thrust button rides the
+    // thrust key's semantics everywhere the key is read below — the axes,
+    // the smart-stop gate and the manual-cancel read. Named apart from the
+    // thrustHeld held-frame field (:1349) the flames read — no overlap, but
+    // the shadow read as one (review finding 1).
+    const thrustKeyHeld = this.input.thrust || this.touchButtonThrust;
+    let thrust = thrustKeyHeld || this.touchThrust;
     let reverse = this.input.reverse;
     let stop = this.input.stop;
     // The held reverse key's smart deceleration (defect 2 — FlightSim.
@@ -6628,8 +6650,8 @@ export class FlightScreen {
     // quicker. Once stopped the key latches into pure reverse thrust (backing
     // up) until it is released or a thrust key joins. Shift+S (the STOP
     // order) keeps its own behavior below.
-    if (!reverse || this.input.thrust) this.reverseSmartStopped = false;
-    if (reverse && !this.input.thrust) {
+    if (!reverse || thrustKeyHeld) this.reverseSmartStopped = false;
+    if (reverse && !thrustKeyHeld) {
       const result = reverseKeyCommand(this.state, this.physics!, this.reverseSmartStopped);
       this.reverseSmartStopped = result.smartStopped;
       if (result.smartStopped) {
@@ -6649,7 +6671,7 @@ export class FlightScreen {
     // the autopilot disengages. Read from the RAW inputs, not the substituted
     // command: an AI::Stop step mid-turn can command nothing on some axes
     // while the reverse key is still held.
-    const manual = this.input.thrust || this.input.reverse || this.input.turn !== 0
+    const manual = thrustKeyHeld || this.input.reverse || this.input.turn !== 0
       || steer !== null || this.touchThrust;
     if (manual) {
       this.autopilot = null;
@@ -7823,34 +7845,38 @@ export class FlightScreen {
       }
     }
 
-    if (this.landButton) {
-      let ready = false;
-      let hint = '';
-      if (this.targetPlanet) {
-        const pos = this.planetSystemPosition(this.targetPlanet.planet);
-        const radius = this.planetRadius(this.targetPlanet.planet);
-        ready = canLand(this.state, this.physics, pos.x, pos.y, radius);
-        const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
-        if (!ready) {
-          if (dist > radius) hint = 'Not over the planet';
-          else hint = 'Too fast — slow to land';
-        }
-        // The takeoff grace (defect 1): over the departure planet before
-        // clearing its radius, the landing does not engage.
-        if (this.takeoffGraceActive(this.targetPlanet)) {
-          hint = 'Fly clear of the departure planet first';
-        }
-      } else {
-        hint = 'Click a planet to target it';
+    // The landing readiness and hint — computed for both Land controls, the
+    // bar button and the touch pill (SPEC-0032 REQ-0032.2): the touch sync
+    // used to ride inside the bar button's guard, coupling the two
+    // (review finding 3).
+    let ready = false;
+    let hint = '';
+    if (this.targetPlanet) {
+      const pos = this.planetSystemPosition(this.targetPlanet.planet);
+      const radius = this.planetRadius(this.targetPlanet.planet);
+      ready = canLand(this.state, this.physics, pos.x, pos.y, radius);
+      const dist = Math.hypot(this.state.x - pos.x, this.state.y - pos.y);
+      if (!ready) {
+        if (dist > radius) hint = 'Not over the planet';
+        else hint = 'Too fast — slow to land';
       }
-      // The button commands the LAND autopilot, which flies to the planet and
-      // lands when it can — so it is enabled whenever a planet is targeted,
-      // not only when already close and slow. Gating it on canLand made it
-      // dead from any distance (and on touch there is no L key at all).
-      const engageable = !!this.targetPlanet && !this.landing && !this.hyperspace;
-      const title = this.targetPlanet
-        ? (ready ? 'Land' : hint || 'Land')
-        : 'Pick a planet to land on';
+      // The takeoff grace (defect 1): over the departure planet before
+      // clearing its radius, the landing does not engage.
+      if (this.takeoffGraceActive(this.targetPlanet)) {
+        hint = 'Fly clear of the departure planet first';
+      }
+    } else {
+      hint = 'Click a planet to target it';
+    }
+    // The button commands the LAND autopilot, which flies to the planet and
+    // lands when it can — so it is enabled whenever a planet is targeted,
+    // not only when already close and slow. Gating it on canLand made it
+    // dead from any distance (and on touch there is no L key at all).
+    const engageable = !!this.targetPlanet && !this.landing && !this.hyperspace;
+    const title = this.targetPlanet
+      ? (ready ? 'Land' : hint || 'Land')
+      : 'Pick a planet to land on';
+    if (this.landButton) {
       if (engageable !== this.lastLandDisabled || title !== this.lastLandTitle) {
         this.landButton.disabled = !engageable;
         this.landButton.title = title;
@@ -7858,6 +7884,18 @@ export class FlightScreen {
         this.lastLandTitle = title;
       }
     }
+    // The touch Land button (SPEC-0032 REQ-0032.2): actionable with
+    // nothing targeted — engageLand's bare-L rule, the nearest landable
+    // planet — disabled only while a landing or a jump already runs. Its
+    // title never carries the bar's readiness hints: the pill stays enabled
+    // through them (the autopilot slows and lands), and a hint on an enabled
+    // button would misread as a refusal (review finding 5).
+    this.touchControls?.setLandEnabled(
+      !this.landing && !this.hyperspace,
+      this.targetPlanet
+        ? 'Land — the autopilot slows and lands when it can'
+        : 'Land on the nearest planet',
+    );
   }
 
   // The ship-orders cluster's refresh (issue #26 / SPEC-0018, REQ-0018.1):
@@ -8155,6 +8193,17 @@ export class FlightScreen {
   // The two-finger thrust state (touch): a second pointer down while the
   // first steers. commandInput reads it.
   private touchThrust = false;
+  // The Thrust button's hold state (SPEC-0032 REQ-0032.1): the button's
+  // pointerdown/up set it; commandInput folds it into the axes beside the
+  // key and the two-finger gesture.
+  private touchButtonThrust = false;
+  // The pinch zoom (SPEC-0032 REQ-0032.3): the separation the pair held
+  // when it became a pinch, and the ladder index it started from. A pair
+  // that moves past PINCH_MOVE_PX pinches (zooms, suppressing turn and the
+  // two-finger thrust); a pair held still keeps the thrust gesture.
+  private pinchRefDist: number | null = null;
+  private pinchActive = false;
+  private pinchAnchor: { dist: number; zoom: number } | null = null;
 
   private handleSteerDown(event: PointerEvent): void {
     if (!this.system || !this.physics || !this.mapSvg) return;
@@ -8185,6 +8234,13 @@ export class FlightScreen {
     // dragged was a tap — no steering, no judder.
     entry.timer = window.setTimeout(() => this.activateSteerPointer(event.pointerId), TAP_HOLD_MS);
     this.steerPointers.set(event.pointerId, entry);
+    // A pair down: the pinch re-anchors on the moves (the separation is
+    // read there, where both points live).
+    if (this.steerPointers.size >= 2) {
+      this.pinchRefDist = null;
+      this.pinchActive = false;
+      this.pinchAnchor = null;
+    }
     try {
       this.mapSvg.setPointerCapture(event.pointerId);
     } catch {
@@ -8216,6 +8272,63 @@ export class FlightScreen {
       const dy = entry.y - entry.startY;
       if (Math.hypot(dx, dy) > TAP_DRAG_PX) this.activateSteerPointer(event.pointerId);
     }
+    this.updatePinch();
+  }
+
+  // The pinch (SPEC-0032 REQ-0032.3): with a pair down, watch their
+  // separation — past the threshold the pair becomes a pinch and the zoom
+  // ladder follows the distance ratio; while the pinch holds, turn and the
+  // two-finger thrust are suppressed (steerPoint and updateGestureThrust
+  // read pinchActive). A pair that never moves past the threshold is not a
+  // pinch — the two-finger thrust gesture stands.
+  private updatePinch(): void {
+    if (this.steerPointers.size < 2) {
+      this.pinchRefDist = null;
+      this.pinchActive = false;
+      this.pinchAnchor = null;
+      return;
+    }
+    const [first, second] = [...this.steerPointers.values()];
+    const dist = Math.hypot(first.x - second.x, first.y - second.y);
+    if (this.pinchRefDist === null) {
+      this.pinchRefDist = dist;
+      return;
+    }
+    if (!this.pinchActive) {
+      if (Math.abs(dist - this.pinchRefDist) <= PINCH_MOVE_PX) return;
+      // A zero-distance anchor — two fingers down on one pixel — would
+      // divide by zero in the ratio and snap the ladder to its top step on
+      // any spread; re-anchor on the current separation instead (review
+      // finding 2).
+      if (this.pinchRefDist <= 0) {
+        this.pinchRefDist = dist;
+        return;
+      }
+      this.pinchActive = true;
+      this.pinchAnchor = { dist: this.pinchRefDist, zoom: this.zoom() };
+    }
+    this.pinchZoomTo(dist);
+  }
+
+  // The ladder step a pinch distance asks for: the anchor zoom scaled by
+  // the distance ratio, snapped to the nearest ZOOM_LEVELS step.
+  private pinchZoomTo(dist: number): void {
+    const anchor = this.pinchAnchor;
+    if (!anchor) return;
+    const target = anchor.zoom * (dist / anchor.dist);
+    let best = this.zoomIndex;
+    let bestDelta = Infinity;
+    ZOOM_LEVELS.forEach((level, index) => {
+      const delta = Math.abs(level - target);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = index;
+      }
+    });
+    if (best !== this.zoomIndex) {
+      this.zoomIndex = best;
+      this.applyZoom();
+    }
   }
 
   private endSteerPointer(event: PointerEvent): void {
@@ -8223,6 +8336,7 @@ export class FlightScreen {
     if (!entry) return;
     if (entry.timer !== null) window.clearTimeout(entry.timer);
     this.steerPointers.delete(event.pointerId);
+    this.updatePinch();
     this.updateGestureThrust();
   }
 
@@ -8234,12 +8348,17 @@ export class FlightScreen {
     }
     this.steerPointers.clear();
     this.touchThrust = false;
+    this.pinchRefDist = null;
+    this.pinchActive = false;
+    this.pinchAnchor = null;
   }
 
   // The steering point: the first activated pointer — "the ship still turns
   // toward the first finger" (the owner's two-finger gesture). Null while
-  // every pointer is a pending tap.
+  // every pointer is a pending tap, and while a pinch holds (the pair is
+  // zooming, not steering — REQ-0032.3).
   private steerPoint(): { x: number; y: number } | null {
+    if (this.pinchActive) return null;
     for (const entry of this.steerPointers.values()) {
       if (entry.activated) return { x: entry.x, y: entry.y };
     }
@@ -8258,7 +8377,8 @@ export class FlightScreen {
       if (entry.activated) steering = true;
       count += 1;
     }
-    this.touchThrust = steering && count >= 2;
+    // A pinching pair is zooming, not thrusting (REQ-0032.3).
+    this.touchThrust = steering && count >= 2 && !this.pinchActive;
   }
 
   // The turn axis toward the steering point: the angle from the ship to the

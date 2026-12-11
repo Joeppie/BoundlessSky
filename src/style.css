@@ -3671,6 +3671,30 @@ button { font-family: inherit; }
   .flight-speed-value { font-size: 0.8rem; }
 }
 
+/* Short viewports — the landscape phone (SPEC-0032 REQ-0032.5): the bar
+   compresses toward one unwrapped row, the map taking every pixel it gives
+   back (the owner's "landscape the bottom bar takes much of screen"). The
+   width the compression finds: tighter group padding and type, the keycaps
+   and the max-speed box omitted (REQ-0032.5 amends REQ-0025.1/.2 for this
+   class only — no control loses its function). The groups stay unbreakable
+   units, so where the width still runs out the wrap happens at group
+   boundaries as everywhere else. */
+@media (max-height: 480px) {
+  .flight-hud-group { padding: 0.15rem 0.35rem; gap: 0.3rem; }
+  .flight-hud-group--state { min-width: 0; }
+  .flight-hud .menu-key { display: none; }
+  .flight-status { min-width: 0; font-size: 0.6rem; max-width: 6.5rem; }
+  .flight-nav { font-size: 0.56rem; max-width: 6.5rem; }
+  .flight-speed-box { min-width: 0; padding: 0.05rem 0.3rem; }
+  .flight-speed-box--max { display: none; }
+  .flight-speed-label { font-size: 0.5rem; }
+  .flight-speed-value { font-size: 0.62rem; }
+  .flight-button { padding: 0.15rem 0.4rem; font-size: 0.6rem; }
+  .flight-armament-chip { font-size: 0.55rem; }
+  .flight-zoom-readout { font-size: 0.55rem; }
+  .flight-help-toggle { font-size: 0.6rem; }
+}
+
 .flight-target-marker { pointer-events: none; }
 .flight-target-ring {
   fill: none;
@@ -4191,11 +4215,13 @@ button { font-family: inherit; }
 /* ---------------------------------------------------------------------
    Touch controls (phones and tablets)
 
-   The flight view's on-screen controls: a hold-to-fire button and the
-   Next/Nearest/Enemy targeting row, over a map you steer by holding
-   (FlightScreen's own gesture). The header's Map button and the bottom
-   bar's Land/Jump/Abort cover the rest. Shown on coarse-pointer devices,
-   or forced with ?touch=1 / the localStorage flag for testing.
+   The flight view's on-screen controls: a hold-to-fire button, a
+   hold-to-thrust button, the Next/Nearest/Enemy targeting row and the
+   action row (Thrust, Land, Approach, Board), over a map you steer by
+   holding (FlightScreen's own gesture, plus pinch zoom — SPEC-0032). The
+   header's Map button and the bottom bar's Jump/Abort cover the rest.
+   Shown on coarse-pointer devices, or forced with ?touch=1 / the
+   localStorage flag for testing.
    --------------------------------------------------------------------- */
 
 .flight-touch {
@@ -4264,13 +4290,25 @@ button { font-family: inherit; }
   filter: brightness(1.15);
 }
 
-/* The Approach button (issue #61 / SPEC-0027): above the Fire button,
-   always visible — the touch path to the Approach action (Space on
-   desktop). It toggles: engaging it again cancels. */
-.flight-touch-approach {
+/* The action row (SPEC-0032 REQ-0032.4): Thrust, Land, Approach, Board
+   above the targeting row on the left — the right column above Fire stays
+   clear of the corner HUD's fixed top-right block in landscape, where the
+   old right-hand stack sat on top of it. */
+.flight-touch-actions {
   position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 0.9rem);
-  bottom: calc(0.7rem + 4.8rem + 0.55rem);
+  left: calc(env(safe-area-inset-left, 0px) + 0.7rem);
+  bottom: calc(0.7rem + 2.6rem + 0.5rem);
+  display: flex;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+
+.flight-touch-actions > button { pointer-events: auto; }
+
+/* The shared pill idiom of the row's tap buttons (Approach, Board, Land). */
+.flight-touch-approach,
+.flight-touch-board,
+.flight-touch-land {
   min-height: 2.4rem;
   padding: 0 0.9rem;
   font-family: var(--font-ui);
@@ -4282,23 +4320,32 @@ button { font-family: inherit; }
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
-  pointer-events: auto;
   touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.flight-touch-approach:active {
+.flight-touch-approach:active,
+.flight-touch-board:active,
+.flight-touch-land:active {
   border-color: var(--accent-bright);
   color: var(--accent-bright);
 }
 
-/* The Board button (SPEC-0030 REQ-0030.14): the touch path to the board
-   command, above the Approach button in the same idiom. */
-.flight-touch-board {
-  position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 0.9rem);
-  bottom: calc(0.7rem + 4.8rem + 0.55rem + 2.4rem + 0.4rem);
+/* The Land button's disabled face (SPEC-0032 REQ-0032.2): only while a
+   landing or a jump runs — with nothing targeted it lands on the nearest
+   planet, so the button is actionable from the first frame. */
+.flight-touch-land:disabled {
+  color: var(--text-dim);
+  border-color: var(--border-soft);
+  background: rgba(10, 14, 24, 0.6);
+  cursor: default;
+}
+
+/* The Thrust hold (SPEC-0032 REQ-0032.1): the Fire button's hold idiom on
+   the FORWARD command — a pill in the row, tinted like the thruster flames
+   and lit while held. */
+.flight-touch-thrust {
   min-height: 2.4rem;
   padding: 0 0.9rem;
   font-family: var(--font-ui);
@@ -4306,19 +4353,19 @@ button { font-family: inherit; }
   text-transform: uppercase;
   font-size: 0.68rem;
   color: var(--text);
-  background: linear-gradient(180deg, rgba(127, 212, 255, 0.10), rgba(10, 14, 24, 0.8));
-  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(255, 138, 42, 0.16), rgba(10, 14, 24, 0.8));
+  border: 1px solid rgba(255, 138, 42, 0.55);
   border-radius: 999px;
   cursor: pointer;
-  pointer-events: auto;
-  touch-action: manipulation;
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.flight-touch-board:active {
+.flight-touch-thrust.is-held {
   border-color: var(--accent-bright);
   color: var(--accent-bright);
+  box-shadow: 0 0 14px rgba(255, 138, 42, 0.45);
 }
 
 /* The Fire button's lock ring (SPEC-0027 REQ-0027.14): no ring without a
@@ -4351,11 +4398,11 @@ button { font-family: inherit; }
     height: 4rem;
     font-size: 0.72rem;
   }
-  .flight-touch-approach {
+  .flight-touch-actions { bottom: calc(0.7rem + 2.25rem + 0.5rem); }
+  .flight-touch-actions > button {
     min-height: 2rem;
     font-size: 0.6rem;
     padding: 0 0.7rem;
-    bottom: calc(0.7rem + 4rem + 0.5rem);
   }
 }
 

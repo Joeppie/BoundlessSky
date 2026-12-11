@@ -503,6 +503,19 @@ describe('the flight help panel (issue #9 — the no-course jump is explained; S
     expect(line).toContain('keeps the lock without manual input');
   });
 
+  it('the touch line names the thrust hold, the land button and pinch zoom (SPEC-0032 REQ-0032.6)', () => {
+    // The owner's phone report named the three gaps — thrust, land, zoom —
+    // and the help line is where a thumb player learns the scheme, so the
+    // line carries them beside the held-pair gesture it replaces in
+    // discoverability terms.
+    const touch = flightHelpGroups().find(([name]) => name === 'touch');
+    const line = touch?.[1] ?? '';
+    expect(line).toContain('add a second finger to thrust');
+    expect(line).toContain('pinch two fingers to zoom');
+    expect(line).toContain('Thrust button (hold)');
+    expect(line).toContain('the Land, Approach and Board buttons');
+  });
+
   it('the lines read the live bindings, not hardcoded strings (REQ-0012.9)', () => {
     // Rebind jump J → K and map M → N: the help follows.
     setKeyBinding('jump', { key: 'k' });
