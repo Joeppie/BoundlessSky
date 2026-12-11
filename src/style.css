@@ -3732,6 +3732,24 @@ button { font-family: inherit; }
   stroke-width: 1.6;
 }
 
+/* The pulsing working mark (SPEC-0034 REQ-0034.4): a status ring over the
+   rock a mine job is working — the owner's "easy and simple to implement and
+   more of a status indicator than anything else". The amber reads as work
+   against the cyan relation palette; the pulse is opacity-only (the geometry
+   is fixed, the rock's position the step writes). */
+.flight-mining-ring {
+  fill: none;
+  stroke: rgb(255, 204, 102);
+  stroke-width: 2.5;
+  pointer-events: none;
+  animation: flight-mining-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes flight-mining-pulse {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.95; }
+}
+
 .flight-starfield-dot { fill: #e8f0ff; }
 
 /* ===============================================================================

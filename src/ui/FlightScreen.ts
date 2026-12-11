@@ -174,7 +174,6 @@ import {
   boardApproachSteer,
   boardDecision,
   ASTEROID_BOARD_RADIUS,
-  BOARD_LOCKOUT_SECONDS,
   boardClosingSpeed,
   canBoardAsteroid,
   depletedRockDeparts,
@@ -189,6 +188,7 @@ import {
   spawnDebrisFragments,
   startAsteroidJob,
   stepAsteroidJob,
+  stepMineShieldDecay,
   stepDebrisFragments,
   STEPS_PER_SECOND,
   similarInSystemMinerals,
@@ -1278,11 +1278,10 @@ export class FlightScreen {
     instance: AsteroidInstance;
     job: AsteroidJob | null;
     assignment: CrewAssignment | null;
-    // The boarding lockout countdown (REQ-0030.8): steps left before any
-    // action is possible after landing on the rock (five seconds, the
-    // owner). Zero once it has run; the action buttons read it.
-    lockoutSteps: number;
   } | null = null;
+  // The pulsing working mark (SPEC-0034 REQ-0034.4): the ring over the rock
+  // a mine job is working — created on demand, removed when the job stops.
+  private miningRingEl: SVGCircleElement | null = null;
   // The tether's bookkeeping (REQ-0030.12/.13): the rock's position at the
   // last step (the ship advances by the difference) and the deferral flag —
   // a minable depleted while boarded departs at the panel's close, not at
@@ -2257,6 +2256,9 @@ export class FlightScreen {
     this.flotsamEls = [];
     this.flotsamGroup = null;
     this.debrisGroup = null;
+    // The working mark rides the world group, which the rebuild replaces
+    // (SPEC-0034 REQ-0034.4) — the stale reference drops with it.
+    this.miningRingEl = null;
 
     this.worldGroup = document.createElementNS(SVG_NS, 'g');
     this.worldGroup.setAttribute('class', 'flight-world');
@@ -3977,10 +3979,6 @@ export class FlightScreen {
       instance,
       job: null,
       assignment: null,
-      // The lockout (REQ-0030.8): five seconds of landing systems settling
-      // before any action — the owner's "before we can even do anything at
-      // all". It counts down in stepAsteroidPanel.
-      lockoutSteps: BOARD_LOCKOUT_SECONDS * STEPS_PER_SECOND,
     };
     // The rock's mining-economy state is readied at the landing (the climb
     // and the value left persist while you are in-system).
@@ -4010,6 +4008,7 @@ export class FlightScreen {
       this.asteroidPanel.job = null;
       this.asteroidPanel.assignment = null;
     }
+    this.syncMiningMark(null);
     this.asteroidPanel = null;
     this.asteroidPanelEl?.remove();
     this.asteroidPanelEl = null;
@@ -4031,6 +4030,7 @@ export class FlightScreen {
     const kind = panel.job.kind;
     panel.job = null;
     panel.assignment = null;
+    this.syncMiningMark(null);
     this.setStatusMessage(kind === 'repair' ? 'Crafting cancelled.' : 'Mining cancelled.');
     this.refreshAsteroidPanel();
   }
@@ -4066,9 +4066,9 @@ export class FlightScreen {
   private startPanelJob(kind: AsteroidJobKind): void {
     const panel = this.asteroidPanel;
     if (!panel || panel.job) return;
-    // The boarding lockout (REQ-0030.8): nothing happens until the five
-    // seconds of landing systems have run.
-    if (panel.lockoutSteps > 0) return;
+    // Landing on a rock is instantaneous (SPEC-0034 REQ-0034.1 — the
+    // boarding lockout is withdrawn): the actions work the moment the
+    // panel opens.
     if (this.landing || this.hyperspace || this.gameOver) return;
     // A minable's hull scales the mine job's time to the rock's hardness
     // (REQ-0030.8, the owner's 2026-12-10 amendment); a regular asteroid
@@ -4106,6 +4106,7 @@ export class FlightScreen {
       ?? this.shipInfo?.requiredCrew ?? 1;
     panel.job = null;
     panel.assignment = null;
+    this.syncMiningMark(null);
     if (kind === 'repair') {
       this.player.repairParts += 1;
       this.setStatusMessage(`Repair component fabricated — ${this.player.repairParts} carried.`);
@@ -4205,15 +4206,40 @@ export class FlightScreen {
       this.closeAsteroidPanel(hadJob && rockGone ? 'The boarded rock is gone.' : undefined);
       return;
     }
-    // The boarding lockout (REQ-0030.8): the five seconds of landing systems
-    // settling count down here; the actions read the counter.
-    if (panel.lockoutSteps > 0) {
-      panel.lockoutSteps -= 1;
-      if (panel.lockoutSteps === 0) this.refreshAsteroidPanel();
-    }
     if (!panel.job) return;
+    // The drill loop and the working mark ride the mine job (SPEC-0034
+    // REQ-0034.3/.4): the loop re-triggers each step (the keep-alive keeps
+    // it alive; the job's end lets the fade run) and the ring follows the
+    // rock. The repair job is crafting, not mining — neither rides it.
+    if (panel.job.kind === 'scavenge' && this.state) {
+      this.audio.playAt('drill', instance.x - this.state.x, instance.y - this.state.y);
+      this.syncMiningMark(instance);
+    }
     if (stepAsteroidJob(panel.job)) this.finishPanelJob();
     else this.refreshAsteroidPanel();
+  }
+
+  // The pulsing working mark (SPEC-0034 REQ-0034.4): a status ring over the
+  // rock a mine job is working — the owner's "easy and simple to implement
+  // and more of a status indicator than anything else". Created on demand in
+  // the world group, it follows the rock's live position each step; null
+  // removes it (the job's end, the cancel, the close).
+  private syncMiningMark(instance: AsteroidInstance | null): void {
+    if (!instance) {
+      this.miningRingEl?.remove();
+      this.miningRingEl = null;
+      return;
+    }
+    if (!this.miningRingEl) {
+      if (!this.worldGroup) return;
+      const ring = document.createElementNS(SVG_NS, 'circle');
+      ring.setAttribute('class', 'flight-mining-ring');
+      ring.setAttribute('r', String(ASTEROID_RADIUS + 5));
+      this.worldGroup.appendChild(ring);
+      this.miningRingEl = ring;
+    }
+    this.miningRingEl.setAttribute('cx', instance.x.toFixed(1));
+    this.miningRingEl.setAttribute('cy', instance.y.toFixed(1));
   }
 
   // The panel's refresh: the crew line, the job's countdown and bar, the
@@ -4222,18 +4248,12 @@ export class FlightScreen {
     const panel = this.asteroidPanel;
     if (!panel) return;
     const job = panel.job;
-    // The boarding lockout (REQ-0030.8): the actions stay disabled until
-    // the five seconds of landing systems have run.
-    const locked = panel.lockoutSteps > 0;
     if (this.asteroidPanelCrew) {
-      this.asteroidPanelCrew.style.display = job || locked ? '' : 'none';
+      this.asteroidPanelCrew.style.display = job ? '' : 'none';
       if (job) {
         this.asteroidPanelCrew.textContent = job.assignedCrew === 'captain'
           ? 'The captain is working the rock — the ship is adrift until the job ends.'
           : 'A spare crew member is working the rock — the ship stays under your control.';
-      } else if (locked) {
-        this.asteroidPanelCrew.textContent =
-          `Landing clamps settling — actions in ${Math.ceil(panel.lockoutSteps / STEPS_PER_SECOND)}s.`;
       }
     }
     if (this.asteroidPanelJob) {
@@ -4249,8 +4269,8 @@ export class FlightScreen {
         this.asteroidPanelJobFill.style.width = `${fraction.toFixed(1)}%`;
       }
     }
-    if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job) || locked;
-    if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job) || locked;
+    if (this.asteroidPanelCraft) this.asteroidPanelCraft.disabled = Boolean(job);
+    if (this.asteroidPanelMine) this.asteroidPanelMine.disabled = Boolean(job);
     if (this.asteroidPanelCancel) this.asteroidPanelCancel.style.display = job ? '' : 'none';
   }
 
@@ -5102,8 +5122,14 @@ export class FlightScreen {
     // default and is not parsed here — labeled in Weapons.ts). A disabled ship
     // regenerates nothing: the reference's DoGeneration gate (!isDisabled,
     // Ship.cpp:4983) closes the whole recharge block (issue #33 / SPEC-0023).
-    if (!this.playerDisabled)
+    // The unmaintained shields (SPEC-0034 REQ-0034.2): while a mine job runs
+    // the shields are not maintained — regeneration stops and they decay
+    // toward the floor (the owner's "as they are not maintained").
+    if (this.asteroidPanel?.job?.kind === 'scavenge') {
+      pc.shields = stepMineShieldDecay(pc.shields, pc.maxShields);
+    } else if (!this.playerDisabled) {
       regenerateShields(pc, (this.shipInfo?.shieldsPerSecond ?? 0) / 60);
+    }
 
     // The traffic combatants, synced from the traffic state.
     const targets: Combatant[] = [];
