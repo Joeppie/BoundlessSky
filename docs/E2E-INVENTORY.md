@@ -34,7 +34,7 @@ Reading the columns:
 | flight-info.spec.ts | fast | 2 | 4 | 2 | keep e2e |
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
 | key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
-| mobile.spec.ts | fast | 3 | 8 | 5 | keep e2e |
+| mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | shipyard-hang.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -47,7 +47,7 @@ Reading the columns:
 | target-lock.spec.ts | full | 6 | 6 | 1 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-17 spec files, 49 tests: 10 fast (31 tests), 7 full (18 tests).
+17 spec files, 52 tests: 10 fast (34 tests), 7 full (18 tests).
 
 ## Per-test laws
 
@@ -120,12 +120,15 @@ Rebind → honoured in flight → persists across reload → reset restores defa
 
 #### mobile.spec.ts
 
-The phone control scheme: hold-to-fire, turn/thrust gestures, footer reachability. The device-law spec (REQ-0028.4).
+The phone control scheme: hold-to-fire, turn/thrust gestures, the thrust and land buttons, pinch zoom, the landscape bar's row figure and footer reachability. The device-law spec (REQ-0028.4).
 
 | test | binding | verdict |
 | --- | --- | --- |
 | hold-to-fire, the targeting row and the Map button answer a thumb | pointer hold and tap gestures on the touch-control scheme — real pointer input a thumb provides. | keep e2e |
 | one finger turns, two fingers thrust: the gesture scheme answers a thumb | multi-touch pointer gestures — one finger turns, two thrust; real pointer input. | keep e2e |
+| the thrust hold and the land button answer a thumb (SPEC-0032) | thumb hold and tap on the touch controls and the landing autopilot they command — real pointer input. | keep e2e |
+| pinch zooms the map (SPEC-0032 REQ-0032.3) | multi-touch pinch pointer gestures on the map — real pointer input. | keep e2e |
+| the landscape bar leaves the map the screen and the corner HUD clear (SPEC-0032) | phone-landscape layout — the bar's row figure and the controls' clearance from the corner HUD are real geometry. | keep e2e |
 | the shipyard footer stays reachable on a phone | phone-viewport layout — the footer stays reachable without hunting for the fold. | keep e2e |
 
 #### new-pilot-flow.spec.ts

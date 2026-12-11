@@ -202,6 +202,137 @@ test.describe('mobile flight controls', () => {
     await expect(page.locator('.flight-status')).toHaveText('coasting');
   });
 
+  // e2e-tier because: thumb hold and tap on the touch controls and the landing autopilot they command — real pointer input.
+  test('the thrust hold and the land button answer a thumb (SPEC-0032)', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
+    await reachShipyard(page);
+    await buyAndFly(page);
+    await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+
+    // The thrust hold (REQ-0032.1): the press lights the pill, the hold
+    // climbs the speed past the coast figure, the release clears the hold.
+    // The climb is polled (the climb is ~4 u/s per step and the engine loop
+    // can run few steps per wall second under load — the gesture test's
+    // numbers), never a fixed wait.
+    const thrust = page.locator('.flight-touch-thrust');
+    await expect(thrust).toBeVisible();
+    const speed = async (): Promise<number> =>
+      parseInt((await page.locator('.flight-speed-current').textContent()) ?? '0', 10);
+    const before = await speed();
+    expect(before).toBeGreaterThan(0);
+    await thrust.dispatchEvent('pointerdown');
+    await expect(thrust).toHaveClass(/is-held/);
+    await expect
+      .poll(speed, { timeout: 10_000, message: 'the thrust hold climbs' })
+      .toBeGreaterThan(before + 30);
+    await thrust.dispatchEvent('pointerup');
+    await expect(thrust).not.toHaveClass(/is-held/);
+
+    // The land button (REQ-0032.2): the touch path to engageLand — with
+    // nothing targeted it flies to the nearest planet. While the takeoff
+    // grace holds (the ship has not drifted clear of the departure planet
+    // yet) the tap re-posts the hint instead, so the poll taps again until
+    // the nav line reads the engaged autopilot.
+    await expect
+      .poll(async () => {
+        await page.locator('.flight-touch-land').click();
+        return (await page.locator('.flight-nav').textContent()) ?? '';
+      }, { timeout: 20_000, message: 'the landing autopilot engages' })
+      .toContain('Landing on');
+  });
+
+  // e2e-tier because: multi-touch pinch pointer gestures on the map — real pointer input.
+  test('pinch zooms the map (SPEC-0032 REQ-0032.3)', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
+    await reachShipyard(page);
+    await buyAndFly(page);
+    const readout = page.locator('.flight-zoom-readout');
+    await expect(readout).toHaveText('100%');
+    const view = page.locator('.flight-map');
+    const box = (await view.boundingBox())!;
+    // Spot pairs clear of the click surfaces (planets, ships, rocks — a
+    // press on one never steers or pinches, the gesture test's defect-4
+    // rule); a pair that lands on one simply does not answer, and the next
+    // pair is tried.
+    const spots: [[number, number], [number, number]][] = [
+      [[0.25, 0.75], [0.45, 0.75]],
+      [[0.55, 0.8], [0.75, 0.8]],
+      [[0.3, 0.35], [0.5, 0.35]],
+    ];
+    let zoomed = false;
+    for (const [a, b] of spots) {
+      const ax = box.x + box.width * a[0];
+      const ay = box.y + box.height * a[1];
+      const bx = box.x + box.width * b[0];
+      const by = box.y + box.height * b[1];
+      const down = (pointerId: number, isPrimary: boolean, x: number, y: number) =>
+        view.dispatchEvent('pointerdown', {
+          pointerId, isPrimary, pointerType: 'touch', clientX: x, clientY: y,
+        });
+      const move = (pointerId: number, x: number, y: number) =>
+        view.dispatchEvent('pointermove', { pointerId, pointerType: 'touch', clientX: x, clientY: y });
+      const up = (pointerId: number) =>
+        view.dispatchEvent('pointerup', { pointerId, pointerType: 'touch' });
+      // The pair spreads past the pinch threshold (PINCH_MOVE_PX): the
+      // ladder follows the distance ratio — a 168px pair spread to 328px
+      // asks for the 2.0 step.
+      await down(1, true, ax, ay);
+      await down(2, false, bx, by);
+      await move(1, ax - 80, ay);
+      await move(2, bx + 80, by);
+      await up(1);
+      await up(2);
+      if (((await readout.textContent()) ?? '') !== '100%') {
+        zoomed = true;
+        break;
+      }
+    }
+    expect(zoomed).toBe(true);
+  });
+
+  // e2e-tier because: phone-landscape layout — the bar's row figure and the controls' clearance from the corner HUD are real geometry.
+  test('the landscape bar leaves the map the screen and the corner HUD clear (SPEC-0032)', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
+    await reachShipyard(page);
+    await buyAndFly(page);
+    // The bar settles once the ship's data lands (its loading row and the
+    // live readouts change the bar's height); the figures below are only
+    // meaningful on the settled layout.
+    await expect(page.locator('.flight-status')).not.toHaveClass(/is-loading/, { timeout: 15_000 });
+    // The bar is one unwrapped row at the compressed figure (REQ-0032.5):
+    // the landscape phone's two-row bar was the owner's complaint.
+    await expect
+      .poll(async () => (await page.locator('.flight-hud').boundingBox())?.height ?? -1, {
+        timeout: 5_000,
+        message: 'the bar settles at one row',
+      })
+      .toBeLessThanOrEqual(48);
+    // One pass, one instant — the boxes below are compared against each
+    // other, so they must come from the same layout.
+    const [hud, map, corner] = await Promise.all([
+      page.locator('.flight-hud').boundingBox(),
+      page.locator('.flight-map-wrap').boundingBox(),
+      page.locator('.corner-hud').boundingBox(),
+    ]);
+    expect(hud).not.toBeNull();
+    expect(map).not.toBeNull();
+    expect(corner).not.toBeNull();
+    // The map row (the grid's 1fr) takes every pixel the bar gives back —
+    // within a few px of sub-pixel layout slack.
+    expect(map!.y + map!.height).toBeGreaterThanOrEqual(hud!.y - 4);
+    // No touch control sits on the corner HUD's fixed top-right block
+    // (REQ-0032.4) — the old right-hand stack did.
+    type Box = { x: number; y: number; width: number; height: number };
+    const overlaps = (a: Box, b: Box): boolean =>
+      !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    for (const sel of ['.flight-touch-actions', '.flight-touch-thrust', '.flight-touch-fire', '.flight-touch-targets']) {
+      const box = (await page.locator(sel).boundingBox())!;
+      expect(overlaps(box, corner), `${sel} clear of the corner HUD`).toBe(false);
+      // Above the bar, however tall it wraps (the existing contract).
+      expect(box.y + box.height, `${sel} above the bar`).toBeLessThanOrEqual(hud.y + 1);
+    }
+  });
+
   // e2e-tier because: phone-viewport layout — the footer stays reachable without hunting for the fold.
   test('the shipyard footer stays reachable on a phone', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('boundless-sky:touch-controls', '1'));
