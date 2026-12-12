@@ -148,6 +148,9 @@ Before any behavior change:
   since 2026-12-07;
 - the reviewer is a separate session that did not write the diff; a
   degraded review is recorded as such;
+- review records are PR comments — the stack's short review-summary
+  shape — never `reviews/*.md` files (owner ruling 2026-12-09, issue
+  #38; R10 retired, stack pin d384092);
 - critical paths (the stack's critical-path.md) route to lane C: no
   auto-merge, owner reads the spec diff and the escalations.
 
