@@ -5,6 +5,13 @@ rule misfires, critical-path misses, mutation survivors.
 Format: date | stage | what failed | evidence | fed into | status
 Updates to the standard are reviewed changes, never automatic writes.
 
+Compactness (owner ruling 2026-12-09, issue #38; stack pin d384092):
+each entry is one pipe-delimited line; "evidence" and "fed into" cite
+pointers (commits, PR comments, issues) — the narrative lives at the
+pointer's target, not in the log; single-paragraph gate/mutation
+records are the anti-pattern. The long entries below predate the rule
+and stay as written — the audit trail is git history.
+
 ## Entries
 
 2026-12-07 | intake | the changeset carried no .gitignore entries for the mutation tool's dirs | .stryker-tmp/ and reports/ would dirty the tree on every mutation run | .gitignore gained both entries; recorded in the stack's shaping-log.md too | resolved
