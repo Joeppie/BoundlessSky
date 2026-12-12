@@ -45,9 +45,10 @@ Reading the columns:
 | self-repair.spec.ts | full | 1 | 4 | 0 | keep e2e |
 | ship-orders.spec.ts | full | 4 | 6 | 0 | keep e2e |
 | target-lock.spec.ts | full | 6 | 6 | 1 | keep e2e |
+| target-status.spec.ts | full | 1 | 5 | 0 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-17 spec files, 52 tests: 10 fast (34 tests), 7 full (18 tests).
+18 spec files, 53 tests: 10 fast (34 tests), 8 full (19 tests).
 
 ## Per-test laws
 
@@ -225,6 +226,14 @@ Approach autopilot, fire assist, lock readout and ring, hint states, the touch s
 | the fire assist closes on the lock while fire is held (REQ-0027.3, REQ-0027.4) | a held Tab key over the live flight loop while the assist closes the distance. | keep e2e |
 | Approach cancels an active ship order — the one-command rule (REQ-0027.10, REQ-0018.10) | real button clicks and key input over the live flight loop (the one-command rule). | keep e2e |
 | the Approach button toggles and the Fire button carries the lock ring (REQ-0027.12, REQ-0027.14) | the touch-control scheme — real clicks on the Approach and Fire buttons. | keep e2e |
+
+#### target-status.spec.ts
+
+The target status cluster riding the lock (SPEC-0035 REQ-0035.2).
+
+| test | binding | verdict |
+| --- | --- | --- |
+| locking a ship shows its status cluster below the radar | the cluster is a DOM/SVG overlay riding the live lock, so its show/hide and text are browser-bound (the gauge math is unit-pinned). | keep e2e |
 
 #### traffic-combat.spec.ts
 
