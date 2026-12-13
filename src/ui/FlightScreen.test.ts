@@ -14,6 +14,9 @@ import { parseSystem } from '../game/System.ts';
 import {
   flightHelpGroups,
   statusKey,
+  cameraPointToWorld,
+  nearestTargetable,
+  NEAREST_CLICK_SNAP_PX,
   MINIMAP_DISPLAY_MODE,
   PLANET_LABEL_GOVERNMENT_FONT,
   PLANET_LABEL_LINE_ANGLES,
@@ -126,6 +129,46 @@ describe('the target status ring gauge (SPEC-0035 REQ-0035.2)', () => {
     expect(targetStatusRingDash(53, -0.5)).toBe(targetStatusRingDash(53, 0));
     expect(targetStatusRingDash(53, Number.NaN)).toBe(targetStatusRingDash(53, 0));
     expect(targetStatusRingDash(53, Number.POSITIVE_INFINITY)).toBe(targetStatusRingDash(53, 0));
+  });
+});
+
+describe('the missed click\'s snap (SPEC-0036)', () => {
+  it('picks the nearest of the two kinds', () => {
+    // Ships and asteroids compete on distance (REQ-0036.1): the ship nearer
+    // wins; with the distances swapped, the asteroid.
+    const point = { x: 0, y: 0 };
+    const shipNear = { kind: 'ship' as const, x: 30, y: 0, ref: 'ship' };
+    const rockFar = { kind: 'asteroid' as const, x: 0, y: 90, ref: 'rock' };
+    expect(nearestTargetable([rockFar, shipNear], point, 100)?.ref).toBe('ship');
+    const rockNear = { kind: 'asteroid' as const, x: -20, y: 0, ref: 'rock' };
+    expect(nearestTargetable([shipNear, rockNear], point, 100)?.ref).toBe('rock');
+  });
+
+  it('reaches the boundary and no further', () => {
+    // REQ-0036.2: a candidate exactly at the radius is in; a step past it
+    // is out — the reach bound is the owner's ~100 px call.
+    expect(NEAREST_CLICK_SNAP_PX).toBe(100);
+    const at = { kind: 'ship' as const, x: 100, y: 0, ref: 'at' };
+    const past = { kind: 'ship' as const, x: 101, y: 0, ref: 'past' };
+    expect(nearestTargetable([past, at], { x: 0, y: 0 }, 100)?.ref).toBe('at');
+  });
+
+  it('returns nothing when every candidate is past the reach', () => {
+    // REQ-0036.3: the empty result leaves the current selection alone — the
+    // search itself never clears anything.
+    expect(nearestTargetable([], { x: 0, y: 0 }, 100)).toBeNull();
+    const far = { kind: 'asteroid' as const, x: 500, y: 500, ref: 'far' };
+    expect(nearestTargetable([far], { x: 0, y: 0 }, 100)).toBeNull();
+  });
+
+  it('inverts the camera transform (the click\'s world position)', () => {
+    // REQ-0036.2: translate(rect/2) scale(zoom) translate(-ship) inverted —
+    // the click at the screen centre reads the ship's world position, and a
+    // px offset divides by the zoom.
+    const camera = { rectWidth: 1200, rectHeight: 800, zoom: 2, shipX: 100, shipY: -50 };
+    expect(cameraPointToWorld({ x: 600, y: 400 }, camera)).toEqual({ x: 100, y: -50 });
+    expect(cameraPointToWorld({ x: 700, y: 400 }, camera)).toEqual({ x: 150, y: -50 });
+    expect(cameraPointToWorld({ x: 600, y: 300 }, camera)).toEqual({ x: 100, y: -100 });
   });
 });
 

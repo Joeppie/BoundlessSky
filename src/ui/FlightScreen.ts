@@ -762,6 +762,46 @@ export function shipRadarType(input: {
   return 'unfriendly';
 }
 
+// The nearest-targetable search (SPEC-0036 REQ-0036.1): a missed click picks
+// the nearest ship or asteroid within the reach — the two kinds compete on
+// distance, the reference's two nearest-target commands' pick rule (keys.txt:16
+// "Select nearest hostile ship", :17 "Select nearest asteroid"). Pure so the
+// pick is pinned headless; the click's screen→world conversion rides the
+// camera in handleClick.
+export const NEAREST_CLICK_SNAP_PX = 100;
+
+export function nearestTargetable<T extends { kind: 'ship' | 'asteroid'; x: number; y: number }>(
+  candidates: readonly T[],
+  point: { x: number; y: number },
+  radius: number,
+): T | null {
+  let best: T | null = null;
+  let bestDist = Infinity;
+  for (const candidate of candidates) {
+    const dist = Math.hypot(candidate.x - point.x, candidate.y - point.y);
+    if (dist <= radius && dist < bestDist) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+// The camera transform inverted (SPEC-0036 REQ-0036.2): the camera is
+// translate(rect/2) scale(zoom) translate(-ship) (updateCamera), so a click's
+// SVG-local position maps back to the world by subtracting the centre,
+// dividing by the zoom and adding the ship. Pure so the inversion is pinned
+// headless; the click's own position reads the event against the svg's rect.
+export function cameraPointToWorld(
+  click: { x: number; y: number },
+  camera: { rectWidth: number; rectHeight: number; zoom: number; shipX: number; shipY: number },
+): { x: number; y: number } {
+  return {
+    x: (click.x - camera.rectWidth / 2) / camera.zoom + camera.shipX,
+    y: (click.y - camera.rectHeight / 2) / camera.zoom + camera.shipY,
+  };
+}
+
 // StellarObject::RadarType (StellarObject.cpp:118-133), reduced to this
 // build: the star reads STAR, the named planets are all landable here
 // (FRIENDLY — the reference's CanLand arm; landing politics are not modeled,
@@ -5004,6 +5044,20 @@ export class FlightScreen {
     return true;
   }
 
+  // One traffic ship's screen position (SVG-local CSS px) under the live
+  // camera — the e2e's click point for the missed-click snap (SPEC-0036):
+  // it offsets a click by a fixed px distance and asserts the snap, which
+  // needs the ship's drawn position. No game-facing feature.
+  debugShipScreenPosition(name: string): { x: number; y: number } | null {
+    const ship = this.traffic.find((s) => s.givenName === name && !s.dead);
+    if (!ship || !this.mapRect.width) return null;
+    const zoom = this.zoom();
+    return {
+      x: this.mapRect.width / 2 + (ship.state.x - this.state.x) * zoom,
+      y: this.mapRect.height / 2 + (ship.state.y - this.state.y) * zoom,
+    };
+  }
+
   // The active order's state — the e2e's assertions read it (the order's
   // kind and phase, and the target's name, latches and hull).
   orderState(): {
@@ -8870,7 +8924,14 @@ export class FlightScreen {
     if (this.hyperspace || this.landing) return;
     const target = event.target as Element;
     const planetName = target.getAttribute('data-planet-name');
-    if (!planetName) return;
+    if (!planetName) {
+      // A miss snaps to the nearest ship or asteroid within the reach
+      // (SPEC-0036 REQ-0036.1); a direct sprite hit never reaches here —
+      // the sprite's own listener selected it, and the closest() guard in
+      // the snap keeps sprite and planet-label hits out.
+      this.snapToNearestTargetable(target, event);
+      return;
+    }
     const planet = this.landable.find(l => l.planet.name === planetName);
     if (!planet) return;
     if (this.targetPlanet && this.targetPlanet.planet.name === planetName) {
@@ -8890,6 +8951,45 @@ export class FlightScreen {
     this.targetPlanet = planet;
     this.refreshTargetMarker();
     this.refreshControls();
+  }
+
+  // The missed click's snap (SPEC-0036): the click's world position under the
+  // camera (the same translate/scale/translate the camera transform applies,
+  // inverted), the nearest ship or asteroid within the reach — the reach is
+  // screen px (REQ-0036.2), so it divides by the zoom into world units — and
+  // that object's own click path (REQ-0036.4). Nothing within the reach
+  // leaves the selection (REQ-0036.3).
+  private snapToNearestTargetable(target: Element, event: MouseEvent): void {
+    if (target.closest('[data-planet-name], [data-ship], [data-asteroid]')) return;
+    const rect = this.mapSvg!.getBoundingClientRect();
+    const zoom = this.zoom();
+    const point = cameraPointToWorld(
+      { x: event.clientX - rect.left, y: event.clientY - rect.top },
+      { rectWidth: rect.width, rectHeight: rect.height, zoom, shipX: this.state.x, shipY: this.state.y },
+    );
+    const candidates = [
+      ...this.traffic
+        .filter((ship) => !ship.dead)
+        .map((ship) => ({ kind: 'ship' as const, x: ship.state.x, y: ship.state.y, ref: ship })),
+      ...this.asteroidEls.map((entry) => ({
+        kind: 'asteroid' as const,
+        x: entry.instance.x,
+        y: entry.instance.y,
+        ref: entry.instance,
+      })),
+    ];
+    const best = nearestTargetable(candidates, point, NEAREST_CLICK_SNAP_PX / zoom);
+    if (!best) return;
+    if (best.kind === 'ship') {
+      // The ship sprite's own click path (createTrafficEl's listener).
+      const ship = best.ref;
+      this.targetShip = ship;
+      this.audio.play('soft');
+      this.setStatusMessage(`Targeted: ${ship.givenName}. ${statusKey('hail')} to hail.`);
+      this.refreshShipTargetMarker();
+    } else {
+      this.selectAsteroid(best.ref);
+    }
   }
 
   // The set of currently-held control keys — the authority for thrust/reverse/turn.

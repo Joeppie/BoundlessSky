@@ -774,6 +774,12 @@ export class Game {
     return this.flightView?.debugTargetShipByName(name) ?? false;
   }
 
+  // The missed-click snap's e2e click point (SPEC-0036 — FlightScreen's
+  // debug surface, no game-facing feature).
+  debugShipScreenPosition(name: string): { x: number; y: number } | null {
+    return this.flightView?.debugShipScreenPosition(name) ?? null;
+  }
+
   orderState(): ReturnType<import('../ui/FlightScreen').FlightScreen['orderState']> | null {
     return this.flightView?.orderState() ?? null;
   }
