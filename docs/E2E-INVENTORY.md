@@ -35,6 +35,7 @@ Reading the columns:
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
 | key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
+| nearest-click.spec.ts | fast | 1 | 5 | 0 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | shipyard-hang.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -48,7 +49,7 @@ Reading the columns:
 | target-status.spec.ts | full | 1 | 5 | 0 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-18 spec files, 53 tests: 10 fast (34 tests), 8 full (19 tests).
+19 spec files, 54 tests: 11 fast (35 tests), 8 full (19 tests).
 
 ## Per-test laws
 
@@ -131,6 +132,14 @@ The phone control scheme: hold-to-fire, turn/thrust gestures, the thrust and lan
 | pinch zooms the map (SPEC-0032 REQ-0032.3) | multi-touch pinch pointer gestures on the map — real pointer input. | keep e2e |
 | the landscape bar leaves the map the screen and the corner HUD clear (SPEC-0032) | phone-landscape layout — the bar's row figure and the controls' clearance from the corner HUD are real geometry. | keep e2e |
 | the shipyard footer stays reachable on a phone | phone-viewport layout — the footer stays reachable without hunting for the fold. | keep e2e |
+
+#### nearest-click.spec.ts
+
+A missed click snaps to the nearest ship or asteroid (SPEC-0036 REQ-0036.1).
+
+| test | binding | verdict |
+| --- | --- | --- |
+| a click just off a ship targets it | the snap's click plumbing — a real click on the SVG, the camera transform in the browser — is browser-bound; the pick math is unit-pinned. | keep e2e |
 
 #### new-pilot-flow.spec.ts
 
