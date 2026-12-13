@@ -256,6 +256,28 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   // the autopilot maneuvers until IsReadyToJump and the ship enters hyperspace.
   await page.keyboard.press('m');
   await expect(page.locator('.map-overlay')).toBeHidden({ timeout: 10_000 });
+
+  // Arm the arrival-flash recorder before the jump. The flash is one-shot and
+  // brief: it blooms at the handover and its 0.6 s CSS animation removes it —
+  // a presence poll that starts after the switch loop's own round-trips can
+  // miss it entirely (the 2026-12-13 flake: the loop caught the switch, the
+  // poll found the element already gone). The observer records every
+  // .flight-arrival-flash the view adds — DOM evidence that cannot race the
+  // flash's lifetime (REQ-0028.5: wait on evidence, not on a window).
+  await page.evaluate(() => {
+    const w = window as unknown as { __arrivalFlashes?: number };
+    w.__arrivalFlashes = 0;
+    new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) {
+          if (n instanceof Element && n.classList.contains('flight-arrival-flash')) {
+            w.__arrivalFlashes = (w.__arrivalFlashes ?? 0) + 1;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+
   await page.keyboard.press('j');
   await expect(page.locator('.flight-message')).toContainText('Engaging autopilot to jump to the Menkent system.', { timeout: 15_000 });
 
@@ -297,13 +319,19 @@ test('star map: plot a course on the map, then the jump autopilot flies it', asy
   expect(sawWarpChroma, 'the chromatic shift rode the distortion').toBe(true);
 
   // The TNG-style one-shot arrival flash (issue #73 / SPEC-0031
-  // REQ-0031.6): the flash blooms at the ship as the Menkent arrival view
-  // opens (the handover the loop just completed). It is brief — its CSS
-  // animation relaxes it within ~0.6 s and removes it — so the auto-waiting
-  // locator catches it in that window; its absence a moment later confirms
-  // the one-shot release (it is a flash, not a persistent element, and not
-  // an expanding ring — no pop-ring).
-  await expect(page.locator('.flight-arrival-flash')).toHaveCount(1, { timeout: 5_000 });
+  // REQ-0031.6): the flash bloomed at the ship as the Menkent arrival view
+  // opened (the handover the loop just completed) — the recorder armed
+  // before the jump logged it (REQ-0028.5 evidence: the recorded count, not
+  // a presence poll, states the bloom, so the flash's brief lifetime cannot
+  // race the assertion). Its absence now confirms the one-shot release (it
+  // is a flash, not a persistent element, and not an expanding ring — no
+  // pop-ring).
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __arrivalFlashes?: number }).__arrivalFlashes ?? -1), {
+      timeout: 5_000,
+      message: 'the arrival flash bloomed at the Menkent handover',
+    })
+    .toBe(1);
   await expect(page.locator('.flight-arrival-flash')).toHaveCount(0, { timeout: 5_000 });
 
   // The arrival: the ship exits hyperspace at the exit velocity — coasting.
@@ -406,9 +434,18 @@ test('sprite placeholders: the stand-ins swap out once the sprites load', async 
   // with the sprites pending, so the stand-ins are up first, then swap out
   // on load (REQ-0009.2, REQ-0009.4). The delay is generous so the
   // stand-in assertions below run well inside the pending window even when
-  // the suite's parallel workers load the machine.
+  // the suite's parallel workers load the machine. The deadline is SHARED by
+  // every request: a ship sprite resolves through its spelling chain
+  // (shuttle.png's misses walk to shuttle=0.png on the fourth try), and a
+  // per-request delay multiplies the chain — four 10 s hops pushed the
+  // flagship's load to ~40 s, past the swap window's edge (the 2026-12-13
+  // flake). One deadline keeps the premise — pending at build, swapping
+  // after — and lets the chain resolve as soon as the window opens.
+  let releaseAt = 0;
   await page.route('**/content/images/**', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    if (releaseAt === 0) releaseAt = Date.now() + 10_000;
+    const remaining = releaseAt - Date.now();
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
     await route.continue();
   });
   await departToFlight(page);

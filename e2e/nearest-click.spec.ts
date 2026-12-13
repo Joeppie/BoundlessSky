@@ -21,20 +21,54 @@ async function bootToFlight(page: Page): Promise<void> {
   await page.locator('.shipyard-name-input').fill('Verity');
   await page.locator('.shipyard-name-confirm').click();
   await page.locator('.shipyard-leave').click();
-  await page.waitForTimeout(900);
-  for (let i = 0; i < 14; i += 1) {
-    const vis = page.locator('.screen.is-visible.conversation-screen');
-    if (await vis.count() === 0) break;
-    const done = vis.locator('.conversation-done');
-    const choices = vis.locator('.conversation-choice');
-    if (await done.count() > 0 && await done.last().isVisible().catch(() => false)) { await done.last().click(); await page.waitForTimeout(500); continue; }
-    if (await choices.count() > 0) { await choices.first().click(); await page.waitForTimeout(400); continue; }
-    break;
+
+  // The intro quest conversation is offered over the planet menu — the same
+  // premise flight.spec's start walk states: wait for the offer as evidence,
+  // then walk it (issue #44's shape — a blind fixed wait reads "not rendered
+  // yet" as "no offer" and leaves the next click waiting behind the
+  // conversation). Done visible → click, else the first choice; the 150 ms
+  // wait only spaces the polls.
+  const conversation = page.locator('.screen.is-visible.conversation-screen');
+  await expect(conversation.first()).toBeVisible({ timeout: 15_000 });
+  let finished = false;
+  for (let i = 0; i < 20 && !finished; i += 1) {
+    const done = conversation.locator('.conversation-done');
+    if ((await done.count()) > 0 && (await done.last().isVisible().catch(() => false))) {
+      await done.last().click();
+      finished = true;
+      break;
+    }
+    const choices = conversation.locator('.conversation-choice');
+    if ((await choices.count()) > 0) {
+      await choices.first().click();
+      continue;
+    }
+    await page.waitForTimeout(150); // neither is up yet — the next node has not rendered
   }
+  expect(finished, 'the quest conversation never reached [done]').toBe(true);
+
+  // Back on the planet menu — depart for the flight view.
+  await expect(page.locator('.planet-menu-screen:not(.is-leaving)')).toBeVisible({ timeout: 15_000 });
   await page.locator('.planet-menu-depart').click();
   await page.locator('.flight-screen').waitFor({ timeout: 30_000 });
-  // The fleet tick and catalog load after the flight view appears.
-  await page.waitForTimeout(2500);
+  // The HUD is the evidence the view is live; the status reads coasting only
+  // once the ship scene is loaded and the key handling takes input (the
+  // flight.spec departToFlight premise — the stop below must not fire during
+  // "Loading ship…", the 2026-12-13 probe's finding). The fleet tick and the
+  // catalog load behind it — spawnTarget's poll is the catalog's evidence.
+  await expect(page.locator('.flight-hud')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.flight-status')).toHaveText('coasting', { timeout: 15_000 });
+
+  // One zoom step out: the spawn sits 450 u behind the player at the
+  // random takeoff heading, so at the default zoom a near-vertical heading
+  // (|sin| > ~0.96, ~18% of runs) puts the target's 80 px pull-back point in
+  // the header/footer band and the click never reaches the map (the
+  // 2026-12-13 flake — the probe caught the click landing on
+  // .flight-header/.flight-hud-group). At 70% the 450 u spawn reads 315 px
+  // from the centre — clear of both bands at every heading — and the
+  // screen-px claims are zoom-invariant (the 80 px offset, the 100 px reach).
+  await page.locator('.flight-zoom-row button').first().click();
+  await expect(page.locator('.flight-zoom-readout')).toHaveText('70%');
 }
 
 // Spawn one debug target (the retry pattern target-status.spec.ts uses — the
@@ -55,22 +89,56 @@ async function spawnTarget(page: Page): Promise<string> {
 // e2e-tier because: the snap's click plumbing — a real click on the SVG, the camera transform in the browser — is browser-bound; the pick math is unit-pinned.
 test('a click just off a ship targets it', async ({ page }) => {
   await bootToFlight(page);
+  // Stop before spawn: the sampled screen position becomes a static premise
+  // — a coasting player and the target's decayed velocity would otherwise
+  // let the geometry move between the position read and the click. (The
+  // band-intercept mode the probe caught is bootToFlight's zoom step; the
+  // stop closes the moving-geometry variable with it.)
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
   const name = await spawnTarget(page);
 
-  // The click point: 80 px from the ship toward the screen centre — inside
-  // the 100 px reach, outside the sprite, and the centre side is the empty
-  // side of the field.
+  // The click point: 80 px from the ship — inside the 100 px reach, outside
+  // the sprite. The centre side is the empty side of the field, so it is the
+  // first candidate; the perpendiculars and the far side follow. A candidate
+  // is rejected when it leaves the map, sits on a targetable's sprite, or
+  // has another targetable closer than the ship within the drift margin: an
+  // asteroid inside the reach wins the nearest-targetable search (the
+  // reference's rule, REQ-0036.1) and the ship is never targeted — the
+  // scenario's premise, measured on the DOM (the 2026-12-13 flake: a rock
+  // 49 px from the point out-snapped the ship's 80 px). One deterministic
+  // pass — no retry band.
   const point = await page.evaluate((n) => {
-    const pos = (window as never as { __boundlessSky: { debugShipScreenPosition(n: string): { x: number; y: number } | null } }).__boundlessSky.debugShipScreenPosition(n);
+    const pos = (window as never as { __boundlessSky: { debugShipScreenPosition(n: string): { x: number; y: number } | null } }).__boundlessSky.debugShipScreenPosition(n!);
     const svg = document.querySelector('.flight-map') as SVGSVGElement;
     const rect = svg.getBoundingClientRect();
-    const dx = rect.width / 2 - pos.x;
-    const dy = rect.height / 2 - pos.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return {
-      x: rect.left + pos.x + (dx / len) * 80,
-      y: rect.top + pos.y + (dy / len) * 80,
-    };
+    const toCentre = { x: rect.width / 2 - pos!.x, y: rect.height / 2 - pos!.y };
+    const len = Math.hypot(toCentre.x, toCentre.y) || 1;
+    const c = { x: toCentre.x / len, y: toCentre.y / len };
+    const dirs = [c, { x: -c.y, y: c.x }, { x: c.y, y: -c.x }, { x: -c.x, y: -c.y }];
+    for (const d of dirs) {
+      const p = { x: pos!.x + d.x * 80, y: pos!.y + d.y * 80 };
+      if (p.x < 4 || p.y < 4 || p.x > rect.width - 4 || p.y > rect.height - 4) continue;
+      const vx = rect.left + p.x;
+      const vy = rect.top + p.y;
+      const el = document.elementFromPoint(vx, vy);
+      if (el?.closest('[data-planet-name], [data-ship], [data-asteroid]')) continue;
+      let clear = true;
+      for (const other of document.querySelectorAll('.flight-asteroid, .flight-minable, [data-ship]')) {
+        const r = other.getBoundingClientRect();
+        const ox = r.x + r.width / 2;
+        const oy = r.y + r.height / 2;
+        // The spawned ship's own sprite sits at the 80 px distance by
+        // construction — skip it; every other targetable inside the reach
+        // plus the drift margin disqualifies the direction.
+        if (Math.hypot(ox - (rect.left + pos!.x), oy - (rect.top + pos!.y)) < 2) continue;
+        if (Math.hypot(ox - vx, oy - vy) < 100) { clear = false; break; }
+      }
+      if (clear) return { x: vx, y: vy };
+    }
+    throw new Error('no empty 80 px candidate around the target — the field crowds every side');
   }, name);
   await page.mouse.click(point.x, point.y);
 
