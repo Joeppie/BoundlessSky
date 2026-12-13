@@ -82,11 +82,15 @@ export interface WeaponSpec {
   name: string;
   // The outfit category ("Guns", "Turrets", "Secondary Weapons", ...).
   category: string;
-  // Muzzle velocity in units per step (Weapon.cpp:240-241).
+  // Muzzle velocity in units per step — the reference's WeightedVelocity
+  // (Weapon.cpp:411): the "velocity override" when it states one, else the
+  // "velocity" attribute (Weapon.cpp:240-241).
   velocity: number;
   // Added to the velocity, uniformly at random, per shot (Weapon.cpp:242).
   randomVelocity: number;
   // Lifetime in steps (Weapon.cpp:220-221); the range is velocity × lifetime.
+  // A "range override" (Weapon.cpp:386-387) sets the lifetime to
+  // rangeOverride / velocity (TotalLifetime, Weapon.cpp:561-572).
   lifetime: number;
   // Added to the lifetime, uniformly at random, per shot (Weapon.cpp:222).
   randomLifetime: number;
@@ -203,8 +207,23 @@ function str(node: DataNode, key: string): string | null {
 // Parse one `weapon` child block into a WeaponSpec. Returns null when the node
 // is not a weapon block.
 function parseWeaponBlock(outfitName: string, category: string, weaponNode: DataNode): WeaponSpec {
-  const velocity = num(weaponNode, 'velocity');
-  const lifetime = num(weaponNode, 'lifetime');
+  // The reference's WeightedVelocity (Weapon.cpp:411): a "velocity override"
+  // (Weapon.cpp:388-389) replaces the muzzle velocity when it is positive.
+  // "range override" (Weapon.cpp:386-387) sets the projectile's range, and
+  // TotalLifetime (Weapon.cpp:561-572) becomes rangeOverride /
+  // WeightedVelocity() in that case. Both are folded into the effective
+  // velocity / lifetime / range this spec carries, so the fire loop, the aim
+  // and the draw all read the reference's effective values — a weapon that
+  // states only an override (the twin blasters, the torpedo launcher/pod) is
+  // no longer left at velocity 0.
+  const statedVelocity = num(weaponNode, 'velocity');
+  const velocityOverride = Math.max(0, num(weaponNode, 'velocity override'));
+  const velocity = velocityOverride > 0 ? velocityOverride : statedVelocity;
+  const rangeOverride = Math.max(0, num(weaponNode, 'range override'));
+  const statedLifetime = num(weaponNode, 'lifetime');
+  const lifetime = rangeOverride > 0 && velocity > 0
+    ? rangeOverride / velocity
+    : statedLifetime;
   const hullDamage = num(weaponNode, 'hull damage');
   // The inaccuracy distribution: a sub-node of "inaccuracy" names it
   // (Weapon.cpp:195-212). The served weapons all use the reference's default
@@ -249,7 +268,7 @@ function parseWeaponBlock(outfitName: string, category: string, weaponNode: Data
     sound: str(weaponNode, 'sound') ?? '',
     ammo: str(weaponNode, 'ammo'),
     hitEffect: str(weaponNode, 'hit effect') ?? '',
-    range: velocity * lifetime,
+    range: rangeOverride > 0 ? rangeOverride : velocity * lifetime,
     isBeam: velocity >= 100 && lifetime <= 2,
     // The turret swivel rate (Weapon.cpp:263-264) and the weapon's firing arc
     // (Weapon.cpp:265-266); an absent attribute parses as 0 — the mount
