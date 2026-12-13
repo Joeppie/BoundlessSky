@@ -518,6 +518,34 @@ describe('flyTo (the reference AI::MoveTo)', () => {
     const dist = Math.hypot(513.86 - state.x, 0 - state.y);
     expect(dist).toBeLessThan(100);
   });
+
+  it('a cruise fraction caps the approach speed (SPEC-0038)', () => {
+    // The fraction scales the thrust ceiling: the capped ship converges at
+    // its fraction of top speed (one step of thrust overshoots the ceiling;
+    // coasting carries it no further), the default keeps the reference's
+    // rush. The read is the cruise max over the flight — the ship arrives
+    // and decelerates by the end, and the arrival speed is not the cruise.
+    const ceiling = physics.maxVelocity * 0.45;
+    const capped = createFlightState(0, 0, 0);
+    let cappedMax = 0;
+    for (let i = 0; i < 900; i += 1) {
+      const result = flyTo(capped, physics, 0, 4000, 10, 1.0, 0.45);
+      if (result.done) break;
+      stepFlight(capped, result.input, physics);
+      cappedMax = Math.max(cappedMax, capped.speed);
+    }
+    expect(cappedMax).toBeGreaterThan(ceiling * 0.85);
+    expect(cappedMax).toBeLessThan(ceiling * 1.15);
+    const full = createFlightState(0, 0, 0);
+    let fullMax = 0;
+    for (let i = 0; i < 900; i += 1) {
+      const result = flyTo(full, physics, 0, 4000, 10, 1.0);
+      if (result.done) break;
+      stepFlight(full, result.input, physics);
+      fullMax = Math.max(fullMax, full.speed);
+    }
+    expect(fullMax).toBeGreaterThan(cappedMax * 1.5);
+  });
 });
 
 describe('stopCommand (the reference AI::Stop)', () => {

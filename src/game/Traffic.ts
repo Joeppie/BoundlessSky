@@ -364,8 +364,21 @@ const STEP_SECONDS = 1 / 60;
 // A safety net, not a reference behavior: the reference's ships leave by
 // landing or jumping, never by expiring. This catches a ship that gets stuck.
 const MAX_AGE = 240;
-// Seconds a landed ship takes to settle into the planet (removed after).
-const LAND_SECONDS = 1.2;
+// Seconds a landed ship takes to settle into the planet (removed after) —
+// the follower's settle; the ordinary traffic's is the unhurried window.
+export const LAND_SECONDS = 1.2;
+// The settle's per-step ease toward the planet centre.
+const LAND_EASE = 0.06;
+// The unhurried traffic pacing (SPEC-0038 — the owner's 2026-12-13 ask:
+// traffic "should not be in a hurry to get to their destination as quickly
+// as possible unless they are your followers"). Ordinary traffic — ships
+// without the follow field — cruises at a fraction of top speed and settles
+// over a longer, slower landing; the follower's flight keeps the rush. The
+// reference's traffic never follows the player (docs/LIMITS.md), so the
+// split is ours — recorded in the spec's Deviations.
+export const TRAFFIC_CRUISE_FRACTION = 0.45;
+export const LAND_SECONDS_UNHURRIED = 3.6;
+const LAND_EASE_UNHURRIED = 0.03;
 
 // --- the traffic mining gates (AI.cpp:1067-1098, AI::DoMining :3316-3362) ---
 // The mining gate's free-cargo bound: Cargo().Free() >= 5 (AI.cpp:1069).
@@ -982,12 +995,14 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
 
     if (ship.phase === 'landing') {
       // Ease into the planet and settle (removed once settled), the way the
-      // player's landing eases to the planet centre.
+      // player's landing eases to the planet centre. The unhurried ships
+      // (SPEC-0038) take the ease slower over a longer settle.
       ship.phaseCount += STEP_SECONDS;
       const t = ship.target;
+      const ease = ship.follow ? LAND_EASE : LAND_EASE_UNHURRIED;
       if (t) {
-        ship.state.x += (t.x - ship.state.x) * 0.06;
-        ship.state.y += (t.y - ship.state.y) * 0.06;
+        ship.state.x += (t.x - ship.state.x) * ease;
+        ship.state.y += (t.y - ship.state.y) * ease;
       }
       ship.state.vx = 0;
       ship.state.vy = 0;
@@ -1183,7 +1198,10 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       continue;
     }
 
-    const { input } = flyTo(ship.state, ship.physics, destX, destY, radius, slow);
+    // The unhurried cruise (SPEC-0038): ordinary traffic approaches at a
+    // fraction of top speed; the follower's flight keeps the rush.
+    const cruiseFraction = ship.follow ? 1 : TRAFFIC_CRUISE_FRACTION;
+    const { input } = flyTo(ship.state, ship.physics, destX, destY, radius, slow, cruiseFraction);
     stepFlight(ship.state, input, ship.physics);
 
     if (ship.target) {
@@ -1191,7 +1209,7 @@ export function stepTraffic(ships: TrafficShip[], ctx: TrafficStepContext): void
       if (dist <= ship.target.radius && ship.state.speed < 1.0) {
         ship.phase = 'landing';
         ship.phaseCount = 0;
-        ship.phaseTotal = LAND_SECONDS;
+        ship.phaseTotal = ship.follow ? LAND_SECONDS : LAND_SECONDS_UNHURRIED;
       }
     } else if (ship.hover) {
       // The reference's clear (AI.cpp:2222-2223): within 100 of the star
