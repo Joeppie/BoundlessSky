@@ -3,9 +3,11 @@ import { test, expect, type Page } from '@playwright/test';
 
 // The target status cluster (SPEC-0035 REQ-0035.2): locking a ship shows its
 // name, model and government with proportional shields/hull rings below the
-// radar. The unit tests hold the gauge math (FlightScreen.test.ts's
-// targetStatusRingDash); this proves the wiring on a debug-spawned target —
-// the same surface the ship-orders and traffic-combat specs use.
+// radar, and the disposition line (SPEC-0037 REQ-0037.1). The unit tests hold
+// the gauge math (FlightScreen.test.ts's targetStatusRingDash) and the
+// disposition ladder (targetDisposition); this proves the wiring on a
+// debug-spawned target — the same surface the ship-orders and traffic-combat
+// specs use.
 
 async function bootToFlight(page: Page): Promise<void> {
   await page.goto('/');
@@ -77,6 +79,13 @@ test('locking a ship shows its status cluster below the radar', async ({ page })
     )
     .toBe(true);
   await expect(page.locator('.flight-target-status-name')).toHaveText(name);
+  // The disposition line (SPEC-0037): the Pirate government's reputation
+  // with the player is -10 — the word reads HOSTILE in the hostile red.
+  await expect(page.locator('.flight-target-status-disposition')).toHaveText('HOSTILE');
+  const dispositionClass = await page.locator('.flight-target-status-disposition').getAttribute('class');
+  expect(dispositionClass, 'the disposition word carries the hostile colour').toContain(
+    'flight-target-status-disposition--hostile',
+  );
   // The shields and hull rings carry a proportional dash array.
   const shieldsDash = await page.locator('.flight-target-status-ring--shields').getAttribute('stroke-dasharray');
   const hullDash = await page.locator('.flight-target-status-ring--hull').getAttribute('stroke-dasharray');

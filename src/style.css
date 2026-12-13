@@ -2922,6 +2922,19 @@ button { font-family: inherit; }
   text-shadow: 0 0 4px #000;
 }
 
+/* The disposition word (SPEC-0037 REQ-0037.3) — the reference's relation
+   palette (interfaces.txt:151-157), the colours the target ring carries:
+   hostile red, neutral yellow, friendly blue. */
+.flight-target-status-disposition {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-shadow: 0 0 4px #000;
+}
+
+.flight-target-status-disposition--hostile { fill: rgb(217, 77, 51); }
+.flight-target-status-disposition--neutral { fill: rgb(204, 204, 77); }
+.flight-target-status-disposition--friendly { fill: rgb(102, 153, 255); }
+
 .flight-minimap-arrow-line,
 .flight-minimap-arrow-head {
   stroke: var(--accent-bright);

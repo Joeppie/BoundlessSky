@@ -46,6 +46,7 @@ import {
   radarRingSize,
   selectMiniMapPointers,
   shipRadarType,
+  targetDisposition,
   spritePlaceholderRadius,
   WARP_FADE,
   WARP_SKEW_DEG,
@@ -367,6 +368,24 @@ describe('the radar plot and status (the reference\'s Radar.cpp + FillRadar)', (
     // interfaces.txt:1288), just past the 110 scope.
     expect(RADAR_POINTER_RADIUS).toBe(130);
     expect(RADAR_POINTER_RADIUS).toBeGreaterThan(RADAR_RADIUS);
+  });
+});
+
+describe('the target disposition (SPEC-0037 REQ-0037.2)', () => {
+  it('reads the reputation ladder in three rungs', () => {
+    // Below zero is the enemy (Politics::IsEnemy's reputation arm), zero is
+    // neutral, above zero friendly — the reference's radar ladder collapses
+    // neutral into friendly; this one keeps the rung (the owner's ask).
+    expect(targetDisposition({ isEscort: false, reputation: -10, targetingPlayer: false })).toBe('hostile');
+    expect(targetDisposition({ isEscort: false, reputation: 0, targetingPlayer: false })).toBe('neutral');
+    expect(targetDisposition({ isEscort: false, reputation: 1, targetingPlayer: false })).toBe('friendly');
+  });
+
+  it('an escort flies for the player, and a ship shooting us is hostile whatever the number', () => {
+    // The reference's two overrides: the IsYours arm and the targetsPlayer
+    // arm (Engine.cpp:98-103).
+    expect(targetDisposition({ isEscort: true, reputation: -10, targetingPlayer: false })).toBe('friendly');
+    expect(targetDisposition({ isEscort: false, reputation: 5, targetingPlayer: true })).toBe('hostile');
   });
 });
 

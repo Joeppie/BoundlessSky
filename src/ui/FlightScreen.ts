@@ -802,6 +802,30 @@ export function cameraPointToWorld(
   };
 }
 
+// The target's disposition (SPEC-0037 REQ-0037.2): the relation a shot at
+// this ship would foul, read from the player's reputation with its
+// government — the reference's hostility question (Politics::IsEnemy's
+// reputation arm, Politics.cpp:96-97: below zero is the enemy) — with the
+// reference's two overrides: an escort flies for the player (the IsYours
+// arm, Engine.cpp:98-99), and a ship shooting the player reads hostile
+// whatever the number says (the reference's targetsPlayer arm). Pure so the
+// ladder is pinned headless. Unlike shipRadarType, a neutral government
+// keeps its own rung — the radar ladder collapses it into friendly, and the
+// owner's ask is the three-way read (docs: SPEC-0037's Deviations).
+export type Disposition = 'hostile' | 'neutral' | 'friendly';
+
+export function targetDisposition(input: {
+  isEscort: boolean;
+  reputation: number;
+  targetingPlayer: boolean;
+}): Disposition {
+  if (input.isEscort) return 'friendly';
+  if (input.targetingPlayer) return 'hostile';
+  if (input.reputation < 0) return 'hostile';
+  if (input.reputation > 0) return 'friendly';
+  return 'neutral';
+}
+
 // StellarObject::RadarType (StellarObject.cpp:118-133), reduced to this
 // build: the star reads STAR, the named planets are all landable here
 // (FRIENDLY — the reference's CanLand arm; landing politics are not modeled,
@@ -1586,6 +1610,9 @@ export class FlightScreen {
   private targetStatusName: SVGTextElement | null = null;
   private targetStatusModel: SVGTextElement | null = null;
   private targetStatusGov: SVGTextElement | null = null;
+  // The disposition line (SPEC-0037 REQ-0037.1): HOSTILE / NEUTRAL /
+  // FRIENDLY below the government, coloured with the relation palette.
+  private targetStatusDisposition: SVGTextElement | null = null;
   private lastTargetStatusKey = '';
   // The warp-in ping artifacts (owner design 2026-12-07): a blip tweening
   // from the rim bearing the contact arrives from to its plot, fuzzed while
@@ -5576,8 +5603,16 @@ export class FlightScreen {
     }
     const c = entry.combat;
     const name = ship.givenName || ship.name;
+    // The disposition (SPEC-0037 REQ-0037.2): the escort flag, the player's
+    // reputation with the ship's government (no politics data reads a
+    // neutral 0), and the targeting flag the radar relation reads.
+    const disposition = targetDisposition({
+      isEscort: ship.npc,
+      reputation: this.trafficFleet?.politics?.reputation(ship.government) ?? 0,
+      targetingPlayer: this.trafficAI.get(ship)?.targetId === 'player',
+    });
     const key = [
-      name, ship.name, ship.government,
+      name, ship.name, ship.government, disposition,
       Math.ceil(Math.max(0, c.shields)), c.maxShields,
       Math.ceil(Math.max(0, c.hull)), c.maxHull,
     ].join('\u0000');
@@ -5588,6 +5623,13 @@ export class FlightScreen {
     if (this.targetStatusName) this.targetStatusName.textContent = name;
     if (this.targetStatusModel) this.targetStatusModel.textContent = ship.name;
     if (this.targetStatusGov) this.targetStatusGov.textContent = ship.government;
+    if (this.targetStatusDisposition) {
+      this.targetStatusDisposition.textContent = disposition.toUpperCase();
+      this.targetStatusDisposition.setAttribute(
+        'class',
+        `flight-target-status-disposition flight-target-status-disposition--${disposition}`,
+      );
+    }
     this.setRingFraction(
       this.targetStatusShieldsRing as SVGCircleElement, TARGET_STATUS_SHIELDS_R,
       c.maxShields > 0 ? c.shields / c.maxShields : 0,
@@ -6267,7 +6309,15 @@ export class FlightScreen {
     this.targetStatusName = mkText('flight-target-status-name', 82);
     this.targetStatusModel = mkText('flight-target-status-model', 102);
     this.targetStatusGov = mkText('flight-target-status-gov', 122);
-    group.append(this.targetStatusName, this.targetStatusModel, this.targetStatusGov);
+    // The disposition line (SPEC-0037 REQ-0037.1) — below the government,
+    // the cluster's fourth string.
+    this.targetStatusDisposition = mkText('flight-target-status-disposition', 142);
+    group.append(
+      this.targetStatusName,
+      this.targetStatusModel,
+      this.targetStatusGov,
+      this.targetStatusDisposition,
+    );
     this.targetStatusGroup = group;
     this.mapSvg.appendChild(group);
   }

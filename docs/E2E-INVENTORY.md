@@ -242,7 +242,7 @@ The target status cluster riding the lock (SPEC-0035 REQ-0035.2).
 
 | test | binding | verdict |
 | --- | --- | --- |
-| locking a ship shows its status cluster below the radar | the cluster is a DOM/SVG overlay riding the live lock, so its show/hide and text are browser-bound (the gauge math is unit-pinned). | keep e2e |
+| locking a ship shows its status cluster below the radar | the cluster is a DOM/SVG overlay riding the live lock, so its show/hide, text and the disposition line's colour are browser-bound (the gauge math and the disposition ladder are unit-pinned). | keep e2e |
 
 #### traffic-combat.spec.ts
 
