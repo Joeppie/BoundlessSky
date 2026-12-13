@@ -35,6 +35,7 @@ import { loadStarMasses } from '../data/StarsData';
 import { loadMinables } from '../data/MinablesData';
 import { buildScene } from '../game/SystemScene';
 import { computeShipInfo, resolveOwnedOutfits, type ShipInfo } from '../game/ShipInfo';
+import { shipFlightCheck } from '../game/FlightCheck';
 import { makeShipPhysics } from '../game/FlightSim';
 import type { Planet } from '../game/Planet';
 import type { SystemPlanet } from '../game/System';
@@ -44,6 +45,7 @@ import { loadGovernments } from '../data/GovernmentData';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
+import { loadFlightCheckConversations } from '../data/FlightCheckData';
 import { loadPhrases } from '../data/PhraseData';
 import { type PhraseRegistry } from '../game/Phrase';
 import {
@@ -480,37 +482,88 @@ export class Game {
       onTrade: (planet) => { void this.openTrading(planet); },
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
       onMissions: () => this.openMissionScreen(),
-      // Depart launches from the planet — the reference's TakeOff plays
-      // sounds/takeoff.wav (PlayerInfo.cpp:1889) and pops the panel back to
-      // the space view. TakeOff also clears the buy-back stock
-      // (PlayerInfo.cpp:1895): outfits sold since landing are buyable back
-      // only while landed — and distributes the fleet cargo, aborting the
-      // missions whose cargo or passengers cannot be placed anywhere
-      // (:1927, :2001-2025). The reference shows those abort lines on the
-      // flight view's message log (Messages::Add, high category); this
-      // build's transient flight surface is out of this run's scope, so the
-      // lines ride the info dialog instead — the same stand-in the app uses
-      // for the deadline-failure messages — only when there are any.
-      onDepart: () => {
-        // The reference saves at TAKEOFF, not landing: PlanetPanel::TakeOff
-        // calls player.Save() as its first act (PlanetPanel.cpp:601-604),
-        // gated by CanBeSaved (PlayerInfo.cpp:5621-5624). The takeoff save
-        // captures the whole visit — the trades, the purchases, the missions
-        // accepted — which a landing-only save would miss. Silent, per the
-        // reference (no toast on a departure).
-        this.autoSave();
-        const report = this.player.takeOff();
-        this.audio.play('takeoff');
-        if (report.messages.length) {
-          this.showScreen(new DialogScreen({
-            text: report.messages.map(m => m.text),
-            onOk: () => this.showScreen(this.flightScreen()),
-          }));
-          return;
-        }
-        this.showScreen(this.flightScreen());
-      },
+      // Depart runs the reference's TakeOffIfReady gate (PlanetPanel.cpp:
+      // 358-436) — the flight check of SPEC-0042 — and only a fleet that can
+      // fly reaches the takeoff itself (handleDepart below).
+      onDepart: () => { void this.handleDepart(); },
     });
+  }
+
+  // Depart — the reference's TakeOffIfReady (PlanetPanel.cpp:358-436): the
+  // flight check gates the takeoff (SPEC-0042, issue #90 — the owner's
+  // 2026-12-13 report: sold the engines, launched anyway). A ship that
+  // cannot fly blocks the departure — its flight check conversation pops,
+  // and the reference's TakeOff (with its save, PlanetPanel.cpp:601-604) is
+  // never reached.
+  private async handleDepart(): Promise<void> {
+    const blocked = await this.departureFlightCheck();
+    if (blocked) {
+      await this.showFlightCheckConversation(blocked.ship, blocked.check);
+      return;
+    }
+    // The reference saves at TAKEOFF, not landing: PlanetPanel::TakeOff
+    // calls player.Save() as its first act (PlanetPanel.cpp:601-604),
+    // gated by CanBeSaved (PlayerInfo.cpp:5621-5624). The takeoff save
+    // captures the whole visit — the trades, the purchases, the missions
+    // accepted — which a landing-only save would miss. Silent, per the
+    // reference (no toast on a departure).
+    this.autoSave();
+    const report = this.player.takeOff();
+    this.audio.play('takeoff');
+    if (report.messages.length) {
+      // The abort lines ride the info dialog — the reference shows them on
+      // the flight view's message log (Messages::Add, high category); this
+      // build's transient flight surface is out of this run's scope, so the
+      // dialog stands in (the same stand-in the deadline failures use).
+      this.showScreen(new DialogScreen({
+        text: report.messages.map(m => m.text),
+        onOk: () => this.showScreen(this.flightScreen()),
+      }));
+      return;
+    }
+    this.showScreen(this.flightScreen());
+  }
+
+  // The fleet's flight check — the reference's PlayerInfo::FlightCheck
+  // (PlayerInfo.cpp:1245-1290) iterates the present, non-parked ships; no
+  // parking model exists here (SPEC-0042's Deviations), so every owned ship
+  // is checked, in fleet order, and the first blocking error wins. The
+  // reference's bay-availability counts ride the same function and stay
+  // unported (the carried-ship model does not exist — SPEC-0021).
+  private async departureFlightCheck(): Promise<{ ship: OwnedShip; check: string } | null> {
+    const catalog = await loadOutfitCatalog((m) => console.warn(m));
+    for (const ship of this.player.ships) {
+      const installed = resolveOwnedOutfits(ship.outfits, ship.model.name, catalog, (m) => console.warn(m));
+      const cargoUsed = ship.hold.used(this.player.outfitMassOf ?? (() => 0));
+      const check = shipFlightCheck(ship.model, installed, cargoUsed);
+      if (check) return { ship, check };
+    }
+    return null;
+  }
+
+  // The blocked ship's conversation — the reference pops
+  // ConversationPanel("flight check: " + check) with the checked ship
+  // (PlanetPanel.cpp:404-412; ConversationPanel.cpp:84-87's <ship>/<model>
+  // substitutions). The ship stays landed: the conversation's done returns
+  // to the planet menu, the panel the reference's pop lands back on. A
+  // failed data load still blocks the departure — the gate is the check,
+  // the conversation is its presentation.
+  private async showFlightCheckConversation(ship: OwnedShip, check: string): Promise<void> {
+    let node: DataNode | null = null;
+    try {
+      const conversations = await loadFlightCheckConversations((m) => console.warn(m));
+      node = conversations.get(`flight check: ${check}`) ?? null;
+    } catch (err) {
+      console.warn('the flight check conversations failed to load', err);
+    }
+    this.showScreen(new ConversationScreen(this.audio, this.player, {
+      mode: 'mission',
+      conversationNode: node,
+      phrases: this.phrases,
+      kicker: '',
+      shipOverride: { givenName: ship.givenName, modelName: ship.model.name },
+      onDone: () => { this.showScreen(this.planetMenuScreen()); },
+    }));
   }
 
   // --- purchase / service availability ---------------------------------------

@@ -63,10 +63,26 @@ export interface ConversationOptions {
   // GameData::Phrases(), Conversation.cpp:329). Null/absent until it loads —
   // then every ${name} falls back to the bare name (Phrase.cpp:43-44).
   phrases?: PhraseRegistry | null;
+  // The ship the conversation is about, when it is not the player's general
+  // flagship context: the reference's ConversationPanel carries the ship it
+  // was pushed for and substitutes <ship>/<model> with it over the player's
+  // (ConversationPanel.cpp:84-87) — the flight check conversation names the
+  // ship that blocked the departure (SPEC-0042).
+  shipOverride?: { givenName: string; modelName: string };
   // The header text (kicker + title).
   kicker?: string;
   title?: string;
   onDone: (endpoint: number) => void;
+}
+
+// The scene image's .png fallback — the data names a scene without its
+// extension (the reference resolves the name over the image directory,
+// ImageSet.cpp's scan) and the served tree mixes the extensions: the flight
+// checks' scene/engine2 is .jpg while outfit/bunk room is .png (SPEC-0042's
+// REQ-0042.6). Try the .jpg first, then the .png; null when neither the
+// spelling nor a .png sibling applies.
+export function scenePngFallback(src: string): string | null {
+  return src.endsWith('.jpg') ? `${src.slice(0, -'.jpg'.length)}.png` : null;
 }
 
 interface Paragraph {
@@ -86,6 +102,7 @@ export class ConversationScreen {
   private mission: Mission | null = null;
   private fileSubstitutions: Map<string, string>;
   private phrases: PhraseRegistry | null;
+  private shipOverride: { givenName: string; modelName: string } | null;
   private mode: 'start' | 'mission';
   private conversation: Conversation | null = null;
   private node = 0;
@@ -134,6 +151,7 @@ export class ConversationScreen {
     this.mission = options.mode === 'mission' ? (options.mission ?? null) : null;
     this.fileSubstitutions = options.substitutions ?? new Map();
     this.phrases = options.phrases ?? null;
+    this.shipOverride = options.shipOverride ?? null;
     this.onDone = options.onDone;
 
     this.element = createScreen('conversation-screen');
@@ -158,6 +176,9 @@ export class ConversationScreen {
     const kicker = document.createElement('div');
     kicker.className = 'conversation-kicker';
     kicker.textContent = options.kicker ?? (this.mode === 'start' ? INTRO_KICKER : MISSION_KICKER);
+    // An empty kicker hides like an empty title — the flight check's
+    // conversation carries no header of its own (SPEC-0042).
+    if (!kicker.textContent) kicker.style.display = 'none';
     const headerName = document.createElement('div');
     headerName.className = 'conversation-header-name';
     // The reference shows no conversation title at all; the header names the
@@ -380,6 +401,13 @@ export class ConversationScreen {
     }
     for (const [key, value] of this.reservedSubstitutions()) s.set(key, value);
     for (const [key, value] of saved) s.set(key, value);
+    // The reference's ship substitutions run last (ConversationPanel.cpp:
+    // 84-87): the ship the panel was pushed for names itself over the
+    // player's flagship — the flight check conversation reads it (SPEC-0042).
+    if (this.shipOverride) {
+      s.set('<ship>', this.shipOverride.givenName);
+      s.set('<model>', this.shipOverride.modelName);
+    }
     return s;
   }
 
@@ -536,7 +564,16 @@ export class ConversationScreen {
     img.src = contentUrl(`images/${sceneName}.jpg`);
     const img2 = () => { img.style.opacity = '1'; };
     img.onload = img2;
-    img.onerror = () => { img.style.opacity = '0'; };
+    img.onerror = () => {
+      // The .png sibling — the served scene images mix extensions (the
+      // reference resolves the name, not the spelling; scenePngFallback).
+      const fallback = scenePngFallback(img.src);
+      if (fallback) {
+        img.src = fallback;
+        return;
+      }
+      img.style.opacity = '0';
+    };
     this.sceneWrap.classList.add('is-shown');
   }
 

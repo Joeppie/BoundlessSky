@@ -556,6 +556,15 @@ orbital positions, animated asteroids.
 - **Unimplemented panels are hidden** — Spaceport, Bank, Trading, Job Board, Hire
   Crew, Rename, Logbook, Missions, and the rest of the reference's planet panel
   are not implemented and are omitted rather than faked.
+- **Depart gates on the fleet's flight check** (SPEC-0042, issue #90) — any owned
+  ship reporting a blocking error of the reference's `Ship::FlightCheck`
+  (`no bunks!`, `overheating!`, `no energy!`, `no fuel!`, `no thruster!`,
+  `no steering!` — Ship.cpp:1650-1690) blocks the takeoff, saves nothing, and
+  pops that ship's reference conversation (data/_ui/flight checks.txt). Not
+  ported with it: the reference's non-blocking warning conditions and the shop
+  sidebar's hover tooltips (ShopPanel.cpp:830-860), the bay-availability counts
+  (no carried-ship model — SPEC-0021), and the parked/absent-ship parking
+  confirm (no parking model — every owned ship is present and checked).
 
 ## Missions and the quest line
 
