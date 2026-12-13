@@ -18,5 +18,12 @@ Stays in the stack repo: constitution, critical-path list, gating,
 review protocol, triage lanes, shaping-log. This repo's logs:
 `docs/feedback-log.md`; `docs/review-log.md` is deprecated (issue #13).
 
+Owner ruling 2026-12-09 (issue #38): review records are PR comments,
+not repo files — pin d384092 retires R10 and reshapes the
+review-summary template; `docs/review-log.md` stays deprecated, its
+successor for findings and dispositions is the PR comment. The
+feedback-log compactness rule (same pin) governs this repo's log
+entries: one pipe-delimited line each, pointers instead of narrative.
+
 Nothing gates until its line in the stack's shaping-log.md says
 confirmed.
