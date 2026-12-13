@@ -14,8 +14,9 @@
 // real double-click timing — the owner's eyes / an e2e would pin those.
 import { describe, expect, it, vi } from 'vitest';
 import { Audio } from '../audio/Audio';
-import { PlayerInfo } from '../game/PlayerInfo';
-import { ConversationScreen, DoneLatch } from './ConversationScreen';
+import { PlayerInfo, createShipHold } from '../game/PlayerInfo';
+import { Ship } from '../game/Ship';
+import { ConversationScreen, DoneLatch, scenePngFallback } from './ConversationScreen';
 
 describe('the done race (issue #46)', () => {
   it('a second done click during a pending accept cannot re-run the accept', async () => {
@@ -189,5 +190,53 @@ describe('the screen wiring (behavior level)', () => {
     expect(screen.handleKey(keyEvent('x'))).toBe(false);
     expect(state.reports).toHaveLength(0);
     expect(state.disabledAtReport).toBe(null);
+  });
+});
+
+// SPEC-0042's presentation half: the flight check conversation names the
+// checked ship over the flagship's (ConversationPanel.cpp:84-87), and the
+// scene image falls back to its .png sibling (the served tree's bunk room
+// scene is .png). Behavior level, the same fake-document idiom: the real
+// substitutions() layering and the real scene fallback function.
+describe('the flight check presentation (SPEC-0042)', () => {
+  it('scenePngFallback swaps a .jpg spelling for its .png sibling', () => {
+    expect(scenePngFallback('/content/images/outfit/bunk room.jpg'))
+      .toBe('/content/images/outfit/bunk room.png');
+    // A .png (or any other) spelling has no fallback — the scene hides.
+    expect(scenePngFallback('/content/images/outfit/bunk room.png')).toBeNull();
+    expect(scenePngFallback('/content/images/scene/engine2.jpeg')).toBeNull();
+  });
+
+  it('the checked ship names itself over the flagship', () => {
+    const player = new PlayerInfo();
+    const model = new Ship();
+    model.name = 'Model A';
+    player.ships = [{ model, givenName: 'Boss', outfits: [], boughtDay: 0, hold: createShipHold(model) }];
+    player.firstName = 'Joep';
+
+    const build = (shipOverride?: { givenName: string; modelName: string }): Map<string, string> => {
+      vi.stubGlobal('document', { createElement: () => fakeElement() });
+      try {
+        const screen = new ConversationScreen(new Audio(), player, {
+          mode: 'mission',
+          conversationNode: null,
+          shipOverride,
+          onDone: () => {},
+        });
+        return (screen as unknown as { substitutions(): Map<string, string> }).substitutions();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+
+    // Without the override the flagship's names stand (the reserved set).
+    const plain = build();
+    expect(plain.get('<ship>')).toBe('Boss');
+    expect(plain.get('<model>')).toBe('Model A');
+    // With it, the checked ship — the one that blocked the departure — names
+    // itself over the flagship's.
+    const checked = build({ givenName: 'Escort', modelName: 'Model B' });
+    expect(checked.get('<ship>')).toBe('Escort');
+    expect(checked.get('<model>')).toBe('Model B');
   });
 });
