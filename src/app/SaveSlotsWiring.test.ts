@@ -22,16 +22,38 @@ describe('the takeoff auto-save (PlanetPanel::TakeOff semantics)', () => {
     // The reference saves at TAKEOFF, not landing: PlanetPanel::TakeOff
     // calls player.Save() as its first act (PlanetPanel.cpp:601-604). The
     // takeoff save captures the whole visit — trading, missions, purchases.
-    const start = GAME.indexOf('onDepart: () => {');
+    // SPEC-0042's flight check gates ahead of both: the reference's
+    // TakeOffIfReady blocks a ship that cannot fly before TakeOff (and its
+    // save) is ever reached (PlanetPanel.cpp:358-436).
+    const start = GAME.indexOf('private async handleDepart()');
     expect(start).toBeGreaterThan(-1);
-    const handler = GAME.slice(start, start + 1200);
+    const handler = GAME.slice(start, start + 1600);
+    const checkAt = handler.indexOf('this.departureFlightCheck()');
     const saveAt = handler.indexOf('this.autoSave();');
     const takeOffAt = handler.indexOf('this.player.takeOff();');
-    expect(saveAt).toBeGreaterThan(-1);
-    expect(takeOffAt).toBeGreaterThan(-1);
+    expect(checkAt).toBeGreaterThan(-1);
+    expect(checkAt).toBeLessThan(saveAt);
     // The save rides the takeoff, before the flight transition — the saved
     // scene is the planet the ship is leaving (resumeScene at the menu).
     expect(saveAt).toBeLessThan(takeOffAt);
+  });
+
+  it('the blocked departure checks the fleet and returns to the menu', () => {
+    // SPEC-0042: the check reads every owned ship's live outfit list
+    // through the catalog and its hold's used tonnage; the conversation's
+    // done returns to the planet menu — still landed, no save, no takeoff
+    // (REQ-0042.1/.5).
+    const checkStart = GAME.indexOf('private async departureFlightCheck()');
+    expect(checkStart).toBeGreaterThan(-1);
+    const check = GAME.slice(checkStart, checkStart + 900);
+    expect(check).toContain('resolveOwnedOutfits(ship.outfits');
+    expect(check).toContain('shipFlightCheck(ship.model, installed, cargoUsed)');
+    const convStart = GAME.indexOf('private async showFlightCheckConversation(');
+    expect(convStart).toBeGreaterThan(-1);
+    const conv = GAME.slice(convStart, convStart + 1400);
+    expect(conv).toContain('onDone: () => { this.showScreen(this.planetMenuScreen()); }');
+    expect(conv).not.toContain('autoSave');
+    expect(conv).not.toContain('takeOff');
   });
 
   it('the silent save is gated and writes the current slot', () => {
@@ -41,8 +63,8 @@ describe('the takeoff auto-save (PlanetPanel::TakeOff semantics)', () => {
     expect(GAME).toContain('if (!canAutoSave(this.player, this.currentSlot, this.resumeScene)) return;');
     // Silent per the reference — the takeoff handler shows no save toast
     // (the reference's TakeOff just calls player.Save()).
-    const start = GAME.indexOf('onDepart: () => {');
-    const handler = GAME.slice(start, start + 1200);
+    const start = GAME.indexOf('private async handleDepart()');
+    const handler = GAME.slice(start, start + 1600);
     expect(handler).not.toContain('Game saved');
   });
 
