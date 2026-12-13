@@ -382,6 +382,11 @@ export function flyTo(
   targetY: number,
   radius: number,
   slow: number,
+  // The cruise cap (SPEC-0038): the thrust ceiling reads this fraction of
+  // max velocity. The default 1 is the reference's rush; the traffic's
+  // unhurried approach passes its fraction. The stopping/reversing logic is
+  // untouched — only the thrust gate scales.
+  cruiseFraction = 1,
 ): AutopilotCommand {
   const dpX = targetX - state.x;
   const dpY = targetY - state.y;
@@ -422,10 +427,13 @@ export function flyTo(
   }
 
   // Drag is not applied when not thrusting, so stop thrusting when close to
-  // max speed to save energy. Work with a slightly lower maximum velocity.
+  // max speed to save energy. Work with a slightly lower maximum velocity —
+  // scaled by the cruise fraction (SPEC-0038; 1 keeps the reference's rush).
   // (The reference also folds in the afterburner max velocity here; none is
   // modeled.)
-  const maxVelocity = physics.maxVelocity > 0 ? physics.maxVelocity * 0.99 : 0;
+  const maxVelocity = physics.maxVelocity > 0
+    ? physics.maxVelocity * 0.99 * cruiseFraction
+    : 0;
   const velX = state.vx;
   const velY = state.vy;
   const velLen = length(velX, velY);

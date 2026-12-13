@@ -21,9 +21,12 @@ import {
   assembleTrafficShip,
   isCarriableHull,
   jumpEntryFacing,
+  LAND_SECONDS,
+  LAND_SECONDS_UNHURRIED,
   makeSwarmShip,
   resolveCarriedHulls,
   stepTraffic,
+  TRAFFIC_CRUISE_FRACTION,
   trafficGivenName,
   type TrafficFleetTick,
   type TrafficShip,
@@ -785,6 +788,136 @@ describe('the system departure (PrepareForHyperspace + JUMP + DoHyperspaceLogic)
   });
 });
 
+// --- the unhurried traffic pacing (SPEC-0038 — the owner's 2026-12-13
+// ask: traffic "should not be in a hurry to get to their destination as
+// quickly as possible unless they are your followers"). Ordinary traffic
+// cruises at a fraction of top speed and settles over a longer landing;
+// the follower's flight keeps the rush. The reference's traffic never
+// follows the player (docs/LIMITS.md), so the split is ours. ---
+
+describe('the unhurried traffic pacing (SPEC-0038)', () => {
+  // The Shuttle with its default outfits resolved (the departure test's
+  // pattern) — the approach needs real physics: a thrust ceiling to cap.
+  function shuttleInstalled(): InstalledOutfit[] {
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle')!;
+    const catalog = new Map<string, Outfit>();
+    for (const file of ['outfits', 'weapons', 'engines', 'power']) {
+      for (const o of parseOutfits(parseData(readFileSync(`endless-sky/data/human/${file}.txt`, 'utf8'))))
+        if (!catalog.has(o.name)) catalog.set(o.name, o);
+    }
+    const installed: InstalledOutfit[] = [];
+    for (const entry of shuttle.outfits) {
+      const outfit = catalog.get(entry.name);
+      if (outfit) installed.push({ outfit, count: entry.count });
+    }
+    return installed;
+  }
+
+  // The planet 2500 away: a long approach, so the cruise ceiling binds
+  // before the stopping logic's approach profile takes over (a short hop's
+  // profile caps the speed on its own and would mask the fraction).
+  function planetShip(follow: { radius: number; lateral: number } | null): TrafficShip {
+    const ships = parseShips(parseData(readFileSync('endless-sky/data/human/ships.txt', 'utf8')));
+    const shuttle = ships.find(s => s.name === 'Shuttle')!;
+    const ship = assembleTrafficShip(
+      shuttle, shuttleInstalled(), 'Republic', [],
+      2500, 0, 0, 0, 0, 0, follow,
+    );
+    ship.target = {
+      name: 'Test planet', x: 0, y: 0, radius: 40,
+      inhabited: true, government: 'Republic',
+    };
+    return ship;
+  }
+
+  function ctxOf(visuals: TrafficVisual[]): TrafficStepContext {
+    return {
+      planets: [],
+      minables: [],
+      center: { x: 0, y: 0 },
+      exitRadius: 3000,
+      departureDistance: 1000,
+      tick: {
+        events: [],
+        defs: new Map(),
+        catalog: new Map(),
+        outfitCatalog: new Map(),
+        links: [],
+        minFleetPeriod: 600,
+        seeded: true,
+        politics: null,
+        governments: null,
+        systemGovernment: 'Republic',
+        phrases: null,
+        raidFleets: [],
+        playerAttraction: () => 0,
+      },
+      visuals,
+      rand: () => 0.5,
+    };
+  }
+
+  it('cruises at a fraction of top speed; the follower keeps the rush', () => {
+    const cap = TRAFFIC_CRUISE_FRACTION;
+    const ship = planetShip(null);
+    const ctx = ctxOf([]);
+    let maxSpeed = 0;
+    for (let i = 0; i < 300 && ship.phase !== 'landing' && !ship.dead; i += 1) {
+      stepTraffic([ship], ctx);
+      maxSpeed = Math.max(maxSpeed, ship.state.speed);
+    }
+    // The ordinary ship converges at its fraction of top speed — one step
+    // of thrust overshoots the ceiling, no drag carries it past.
+    const ceiling = cap * ship.physics.maxVelocity;
+    expect(maxSpeed).toBeGreaterThan(ceiling * 0.85);
+    expect(maxSpeed).toBeLessThan(ceiling * 1.15);
+    // The follower (no player in the headless ctx, so it roams like the
+    // ordinary ship) keeps the reference's rush — well past the fraction.
+    const follower = planetShip({ radius: 100, lateral: 0 });
+    const ctx2 = ctxOf([]);
+    let followerSpeed = 0;
+    for (let i = 0; i < 300 && follower.phase !== 'landing' && !follower.dead; i += 1) {
+      stepTraffic([follower], ctx2);
+      followerSpeed = Math.max(followerSpeed, follower.state.speed);
+    }
+    expect(followerSpeed).toBeGreaterThan(ceiling * 1.3);
+  });
+
+  it('settles over the longer landing; the follower over the short one', () => {
+    // Both ships start inside the approach at rest so the landing phase
+    // begins quickly; the settle window is what the test reads.
+    function settleSteps(ship: TrafficShip): number {
+      ship.state.x = 100;
+      ship.state.y = 0;
+      ship.state.vx = 0;
+      ship.state.vy = 0;
+      ship.state.speed = 0;
+      const ctx = ctxOf([]);
+      let steps = 0;
+      let landingFrom = -1;
+      while (!ship.dead && steps < 60 * 30) {
+        stepTraffic([ship], ctx);
+        steps += 1;
+        if (ship.phase === 'landing') {
+          if (landingFrom < 0) landingFrom = steps;
+        }
+      }
+      expect(ship.dead).toBe(true);
+      expect(landingFrom, 'the ship landed').toBeGreaterThan(0);
+      return steps - landingFrom;
+    }
+    // 3.6 s at the 1/60 s step = 216 steps, ± the float's step boundary;
+    // the follower's 1.2 s = 72.
+    expect(settleSteps(planetShip(null))).toBeGreaterThanOrEqual(210);
+    expect(settleSteps(planetShip(null))).toBeLessThanOrEqual(222);
+    expect(settleSteps(planetShip({ radius: 100, lateral: 0 }))).toBeGreaterThanOrEqual(66);
+    expect(settleSteps(planetShip({ radius: 100, lateral: 0 }))).toBeLessThanOrEqual(78);
+    // The pinned windows: the unhurried one is three times the reference's.
+    expect(LAND_SECONDS_UNHURRIED).toBeCloseTo(LAND_SECONDS * 3, 6);
+  });
+});
+
 // --- the fleet takeoff (owner feel batch 2026-12-07): Fleet.cpp:355-362
 // places a departing ship at a random point inside the planet's disc with
 // the velocity 1 unit/step along the same random heading
@@ -1190,8 +1323,11 @@ describe('the hover fallback flies the star and keeps flying', () => {
       rand: () => 0.0,
     };
     // no starPoint — the headless fallback: the hover flies the centre.
+    // The 400-step window: the unhurried cruise (SPEC-0038) covers the
+    // 3000-unit run at its fraction of top speed — the old 200-step window
+    // read the rush.
     const ships = [ship];
-    for (let i = 0; i < 200; i += 1) stepTraffic(ships, stepCtx);
+    for (let i = 0; i < 400; i += 1) stepTraffic(ships, stepCtx);
     expect(Math.hypot(ship.state.x, ship.state.y)).toBeLessThan(2000);
   });
 });
@@ -1922,12 +2058,14 @@ describe('the step loop\'s gates and phases (mutation debt pins, PR #55)', () =>
     expect(ship.dead).toBe(true);
   });
 
-  it('the landing phase eases at 6% per step, zeroes the velocity, and settles out', () => {
+  it('the landing phase eases — 6% per step for the follower, 3% for the ordinary traffic (SPEC-0038) — zeroes the velocity, and settles out', () => {
     // The landing ease (the player's landing eased the same way): the gap
-    // closes 6% per step, the velocity zeroes, and the ship is removed at
-    // phaseTotal with a land visual at the planet. The ship sits off the
-    // planet in BOTH axes, so each ease line carries a nonzero gap.
-    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 300, 50, 5, 3, 0, 0, null);
+    // closes per step at the ship's ease, the velocity zeroes, and the ship
+    // is removed at phaseTotal with a land visual at the planet. The ship
+    // sits off the planet in BOTH axes, so each ease line carries a nonzero
+    // gap. The follower keeps the reference's 6%; the ordinary traffic's
+    // settle is the slower 3% (SPEC-0038 REQ-0038.2/.3).
+    const ship = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 300, 50, 5, 3, 0, 0, { radius: 0, lateral: 0 });
     ship.target = planet;
     ship.phase = 'landing';
     ship.phaseCount = 0;
@@ -1947,6 +2085,15 @@ describe('the step loop\'s gates and phases (mutation debt pins, PR #55)', () =>
     stepTraffic([ship], ctx);
     expect(ship.dead).toBe(true);
     expect(visuals).toEqual([{ kind: 'land', x: planet.x, y: planet.y }]);
+    // The ordinary ship's settle eases at the slower 3%.
+    const ordinary = assembleTrafficShip(unitModel('Unit', {}), [], 'Republic', [], 300, 50, 5, 3, 0, 0, null);
+    ordinary.target = planet;
+    ordinary.phase = 'landing';
+    ordinary.phaseCount = 0;
+    ordinary.phaseTotal = 1 / 30;
+    stepTraffic([ordinary], bareCtx({ visuals: [] }));
+    expect(ordinary.state.x).toBeCloseTo(300 + 100 * 0.03, 9);
+    expect(ordinary.state.y).toBeCloseTo(50 - 50 * 0.03, 9);
   });
 
   it('a landing ship with no target still settles out — no visual, no crash', () => {
