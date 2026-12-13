@@ -48,8 +48,10 @@ export interface UniverseEntry {
 
 let universePromise: Promise<Map<string, UniverseEntry>> | null = null;
 
-async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<string, UniverseEntry>> {
-  const root: DataNode = await loadSystemsRoot(onWarn);
+// The galaxy index over a parsed "map systems.txt" root — the loop the fetch
+// runs (buildUniverse), exported so the headless tests can build the real
+// galaxy from readFileSync the way the index tests do (SPEC-0040).
+export function indexUniverse(root: DataNode): Map<string, UniverseEntry> {
   const entries = new Map<string, UniverseEntry>();
   for (const node of root.children) {
     if (node.tokenOr(0) !== 'system') continue;
@@ -99,6 +101,11 @@ async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<st
   return entries;
 }
 
+async function buildUniverse(onWarn?: (message: string) => void): Promise<Map<string, UniverseEntry>> {
+  const root: DataNode = await loadSystemsRoot(onWarn);
+  return indexUniverse(root);
+}
+
 // The galaxy index, memoized over the same fetch as the system loader.
 export function loadUniverse(onWarn?: (message: string) => void): Promise<Map<string, UniverseEntry>> {
   if (!universePromise) {
@@ -145,6 +152,87 @@ export function loadPlanetSystemIndex(onWarn?: (message: string) => void): Promi
     planetSystemPromise.catch(() => { planetSystemPromise = null; });
   }
   return planetSystemPromise;
+}
+
+// The full-chart hop count between two systems — breadth-first over the
+// hyperlane links with NO knowledge gate (the reference's DistanceMap is the
+// whole star chart; the seen/visited gate belongs to course plotting,
+// planRoute, not to the mission's travel estimate). Null when either system
+// is off the chart or no link path exists. SPEC-0040.
+export function hopDistance(
+  universe: Map<string, UniverseEntry>,
+  from: string,
+  to: string,
+): number | null {
+  if (!universe.has(from) || !universe.has(to)) return null;
+  if (from === to) return 0;
+  const reached = new Set<string>([from]);
+  let level: string[] = [from];
+  let hops = 0;
+  while (level.length > 0) {
+    ++hops;
+    const next: string[] = [];
+    for (const current of level) {
+      const entry = universe.get(current);
+      if (!entry) continue;
+      for (const link of entry.links) {
+        if (reached.has(link) || !universe.has(link)) continue;
+        if (link === to) return hops;
+        reached.add(link);
+        next.push(link);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+
+// The reference's Mission::CalculateJumps (Mission.cpp:1796-1842) reduced to
+// this milestone's hyperlane model: the greedy nearest-first walk over the
+// mission's waypoints, stopover systems and destination — each leg counted in
+// full-chart hops (the reference counts travel DAYS, DistanceMap::Days; the
+// repo's standing jump-count reduction, SPEC-0040 Deviations), an unreachable
+// leg counting −1 ("to match previous behavior", :1831/:1838). The walk runs
+// over the WHOLE chart, no knowledge gate: a new pilot's uncharted job
+// destinations estimate like anyone's, so every relative deadline and
+// payload-scaled payment instantiates (SPEC-0040.1/.2). Stopovers arrive as
+// systems (the caller resolves the planet names through the planet→system
+// index, skipping the ones it does not resolve). SPEC-0040.
+export function estimateTripJumps(
+  universe: Map<string, UniverseEntry>,
+  from: string,
+  to: string,
+  waypointSystems: Iterable<string>,
+  stopoverSystems: Iterable<string>,
+): number {
+  const destinations = [...waypointSystems, ...stopoverSystems];
+  let current = from;
+  let total = 0;
+  while (destinations.length > 0) {
+    // The reference's nearest-first pick (:1811-1823): the lowest reachable
+    // leg wins; when none is reachable the FIRST destination is picked and
+    // the leg counts −1 (:1826-1831).
+    let best = -1;
+    let bestHops = Infinity;
+    for (let i = 0; i < destinations.length; ++i) {
+      const hops = hopDistance(universe, current, destinations[i]);
+      if (hops !== null && hops < bestHops) {
+        best = i;
+        bestHops = hops;
+      }
+    }
+    if (best === -1) {
+      total += -1;
+      destinations.splice(0, 1);
+      continue;
+    }
+    current = destinations[best];
+    total += bestHops;
+    destinations.splice(best, 1);
+  }
+  const finalHops = hopDistance(universe, current, to);
+  total += finalHops ?? -1;
+  return total;
 }
 
 // Plot a course from `from` to `to` over hyperlane links, under the

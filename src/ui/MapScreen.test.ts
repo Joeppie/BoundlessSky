@@ -2,17 +2,18 @@
 // — the owner-report batch's item 4: the pointers draw as the reference's
 // DrawPointer triangles (MapPanel.cpp:204-211 over shaders/pointer.vert), not
 // the 3px dots they replaced. The geometry is pure and pinned here against
-// the reference's sizes; the seen-system selection rides the real player.
+// the reference's sizes; the chart selection rides the real player (SPEC-0040.4).
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
+import type { UniverseEntry } from '../data/UniverseData.ts';
 import { ConditionsStore } from '../game/ConditionsStore.ts';
 import { PlayerInfo } from '../game/PlayerInfo.ts';
 import { PilotProfile } from '../game/PilotProfile.ts';
 import { StartConditions } from '../game/StartConditions.ts';
 import type { MapMissionMarker } from '../game/MissionMap.ts';
-import { pointerOffsets, trianglePath, markersOnMap } from './MapScreen.ts';
+import { pointerOffsets, trianglePath, markersToDraw } from './MapScreen.ts';
 
 const STARTS_FILE = 'endless-sky/data/starts.txt';
 
@@ -120,26 +121,28 @@ describe('trianglePath — the SVG placement', () => {
   });
 });
 
-describe('markersOnMap — the seen-system selection', () => {
-  it('keeps only the markers on systems the pilot has seen', () => {
+describe('markersToDraw — the chart selection (SPEC-0040.4)', () => {
+  const universe = new Map<string, UniverseEntry>([
+    ['Rutilicus', { name: 'Rutilicus', pos: { x: 0, y: 0 }, links: [], government: '', trade: [] }],
+    ['Uncharted System Beyond', { name: 'Uncharted System Beyond', pos: { x: 10, y: 10 }, links: [], government: '', trade: [] }],
+  ]);
+
+  it('keeps a marker on a charted system the pilot has never seen', () => {
     const player = freshPilot();
-    // The fresh pilot stands in the start system (Rutilicus — hasSeen's
-    // current-system rule); a system the pilot has not charted is not seen.
+    // The fresh pilot stands in the start system (Rutilicus); the marker's
+    // system is off the pilot's chart — the selection reads the chart, not
+    // the pilot's knowledge (DrawMissions carries no seen check,
+    // MapPanel.cpp:1713-1788).
     const home = player.systemName;
     expect(home).toBeTruthy();
-    const markers = [
-      marker(home),
-      marker('Uncharted System Beyond'),
-    ];
-    const kept = markersOnMap(player, markers);
-    expect(kept).toHaveLength(1);
-    expect(kept[0].system).toBe(home);
+    expect(player.hasSeen('Uncharted System Beyond')).toBe(false);
+    const kept = markersToDraw(universe, [marker(home), marker('Uncharted System Beyond')]);
+    expect(kept).toHaveLength(2);
+    expect(kept.map(m => m.system)).toEqual([home, 'Uncharted System Beyond']);
   });
 
-  it('markSeen carries a marker onto the map without a visit', () => {
-    const player = freshPilot();
-    player.markSeen('Charted By Reach');
-    const kept = markersOnMap(player, [marker('Charted By Reach')]);
-    expect(kept).toHaveLength(1);
+  it('drops a marker on a system off the chart — no position to draw at', () => {
+    const kept = markersToDraw(universe, [marker('Off The Chart')]);
+    expect(kept).toHaveLength(0);
   });
 });

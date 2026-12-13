@@ -18,6 +18,10 @@ export interface MissionTextContext {
   // The pilot's name keys (<first>/<last>).
   firstName: string;
   lastName: string;
+  // The player's current planet keys <origin> (the reference's Instantiate
+  // reads player.GetPlanet(), Mission.cpp:1663-1667) — empty in flight, where
+  // the mission's fixed source name stands in.
+  origin?: string;
   // The loaded phrase registry (null until loaded — unknown ${...} names
   // degrade to the bare name, the reference's fallback).
   phrases?: PhraseRegistry | null;
@@ -39,7 +43,10 @@ export function renderMissionText(text: string, mission: Mission, context: Missi
   subs.set('<last>', context.lastName);
   subs.set('<planet>', mission.destination);
   subs.set('<destination>', mission.destination);
-  subs.set('<origin>', mission.source);
+  // <origin> — the player's planet at the reference's Instantiate
+  // (Mission.cpp:1663-1667); the mission's fixed source name stands in when
+  // no planet is set (in flight) or none is carried (SPEC-0040.5).
+  subs.set('<origin>', context.origin || mission.source);
   for (const [key, value] of mission.substitutions) subs.set(key, value);
   // The NPC substitutions (Mission.cpp:1697-1707 → NPC.cpp:704-708):
   // "<npc>" — the last NPC block's first ship's given name — and

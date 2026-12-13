@@ -583,8 +583,9 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   offerable list. The condition strings, the endpoint mapping
   (accept/launch → accept, decline/flee → decline, defer/depart → defer) and
   the deadline math (fixed date, or `base + multiplier × jumps` resolved at
-  offer/accept from the charted star map) are the reference's, with the
-  reference's line numbers at each site.
+  offer/accept from the full-chart greedy-walk estimate — the reference's
+  CalculateJumps over the whole star chart, SPEC-0040) are the reference's,
+  with the reference's line numbers at each site.
 - **Mission timers are the reference's** — frame-based countdowns,
   independent of the date-based deadlines: waitTime + random variance at
   accept (MissionTimer.cpp:239-242), activation gates (idle/peaceful/system;
@@ -660,7 +661,10 @@ quest line's reach (`src/game/Mission.ts`, `MissionPool.ts`,
   2026-12-06), with the reference's per-system accounting (max 12 pointers
   per system, MapPanel.cpp:195, :97-101) and the blinking deadline-near
   indicator (:216-230). The available-job pointers are present (closed
-  2026-12-06, interfaces.txt:90,92 — they draw once jobs load);
+  2026-12-06, interfaces.txt:90,92 — they draw once jobs load); a pointer
+  draws at every mission-referenced system's position seen or not — the
+  reference's DrawMissions carries no seen check (SPEC-0040: an uncharted
+  destination's pointer is exactly how the map tells the pilot where to go);
   the special-mission color has no input path here (it needs a
   conversation-opened map, ConversationPanel.cpp:277 — documented). A small
   legend (bottom-left, shown only while markers are on the map) explains

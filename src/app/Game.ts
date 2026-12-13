@@ -28,7 +28,7 @@ import { loadGameData, type LoadedGameData } from '../data/GameData';
 import { loadShipyards } from '../data/ShipyardData';
 import { loadPlanet, loadPlanetSpecNames, loadPlanetFacts } from '../data/PlanetData';
 import { loadSystem } from '../data/SystemData';
-import { loadUniverse, planRoute, type UniverseEntry } from '../data/UniverseData';
+import { estimateTripJumps, loadUniverse, planRoute, type UniverseEntry } from '../data/UniverseData';
 import type { LocationContext, PlanetFacts, SystemFacts } from '../game/LocationFilter';
 import { NEIGHBOR_DISTANCE } from '../game/System';
 import { loadStarMasses } from '../data/StarsData';
@@ -1719,6 +1719,17 @@ export class Game {
     // Mission.cpp:1639-1640).
     await this.resolveMissionDeadline(mission);
     if (!this.player.isLoaded()) return false;
+    // The reference's Instantiate list substitutions bake before the offer
+    // shows (Mission.cpp:1672-1690), after the origin system's waypoints are
+    // resolved (:1528-1538) — the offer text never rides a raw placeholder
+    // (SPEC-0040.3).
+    if (this.player.systemName) mission.takeWaypoint(this.player.systemName);
+    try {
+      const index = await loadPlanetSystemIndex((m) => console.warn(m));
+      mission.fillTextSubstitutions((planet) => index.get(planet) ?? planet);
+    } catch (err) {
+      console.warn(`mission "${mission.name}": list substitutions skipped`, err);
+    }
 
     const conversationNode = mission.onOfferConversationNode
       ?? (mission.onOfferConversation
@@ -1828,6 +1839,7 @@ export class Game {
     return renderMissionText(text, mission, {
       firstName: this.player.firstName,
       lastName: this.player.lastName,
+      origin: this.player.planetName ?? '',
       phrases: this.phrases,
       flagship: flag ? { givenName: flag.givenName, modelName: flag.model.name } : null,
     });
@@ -2029,11 +2041,13 @@ export class Game {
     if (mission.autosave) this.autoSave();
     // The reference's Instantiate text substitutions for the waypoint/
     // stopover/mark sets (Mission.cpp:1672-1690) — baked at Instantiate;
-    // this model captures them at accept (its Instantiate moment, the same
-    // one instantiateTimers/instantiateNPCs run at) into mission.textSubs,
-    // which missionText layers. The planet→system resolver fills the
-    // "<name> in the <system name> system" form; a planet the index does
-    // not resolve keeps its bare name.
+    // this model's primary capture rides the offer/instantiate moments
+    // (offerMission, instantiateAvailableJobs — SPEC-0040.3), and this
+    // accept-time re-capture is idempotent over the same sets: it covers
+    // the job-board accept (no offer surface of its own) and any waypoint
+    // the accept's resolution cleared since. The planet→system resolver
+    // fills the "<name> in the <system name> system" form; a planet the
+    // index does not resolve keeps its bare name.
     try {
       const index = await loadPlanetSystemIndex((m) => console.warn(m));
       mission.fillTextSubstitutions((planet) => index.get(planet) ?? planet);
@@ -2095,20 +2109,32 @@ export class Game {
   }
 
   // The reference's Instantiate tail for the available jobs (Mission.cpp:
-  // 1570-1578 destination fallback, :1634 jumps, :1639-1640 deadline,
+  // 1570-1578 destination fallback, :1528-1538 waypoint resolution,
+  // :1634 jumps, :1639-1640 deadline, :1672-1690 list substitutions,
   // :1717-1731 action instantiation): the async halves of the reference's
-  // synchronous Instantiate — the planet-validity table and the charted
-  // route are fetches here. The jump estimate reduces to the direct
-  // source→destination count (the reference's greedy nearest-first walk
-  // over waypoints and stopovers, CalculateJumps :1796-1842, needs the
-  // full system graph; the waypoints/stopovers still gate completion
-  // through their emptiness check). An uncharted route reads as the
-  // reference's indeterminable -1. The sort re-runs once the counts land.
+  // synchronous Instantiate — the planet-validity table and the chart are
+  // fetches here. The jump estimate is the reference's full-chart greedy
+  // walk (CalculateJumps :1796-1842 — SPEC-0040.1), and the list
+  // substitutions bake here too (:1672-1690 — SPEC-0040.3): the job list
+  // displays before any accept, so the placeholder text must already be
+  // filled. The sort re-runs once the counts land.
   private async instantiateAvailableJobs(): Promise<void> {
     const jobs = [...this.player.availableJobs];
+    let planetSystem: (planet: string) => string | undefined = (planet) => planet;
+    try {
+      const index = await loadPlanetSystemIndex((m) => console.warn(m));
+      planetSystem = (planet) => index.get(planet) ?? planet;
+    } catch (err) {
+      console.warn('the planet→system index failed to load — job list substitutions keep bare planet names', err);
+    }
     for (const job of jobs) {
       if (!this.player.availableJobs.includes(job)) continue;
       await this.applyDestinationFallback(job, this.player.planetName);
+      // The reference's Instantiate waypoint resolution (:1528-1538): a
+      // waypoint on the player's system is already visited — the job's
+      // list text must not carry it.
+      if (this.player.systemName) job.takeWaypoint(this.player.systemName);
+      job.fillTextSubstitutions(planetSystem);
       const jumps = await this.computeMissionJumps(job);
       const jumpCount = jumps ?? -1;
       job.expectedJumps = jumpCount;
@@ -2118,22 +2144,35 @@ export class Game {
     this.player.sortAvailableJobs(this.player.planetSystemResolver ?? undefined);
   }
 
-  // The charted jump count from the mission's source to its destination —
+  // The trip estimate from the player's system to the mission's destination —
   // the input the deadline resolution and the payment formula share (the
-  // reference computes both from CalculateJumps, Mission.cpp:1634). Null
-  // when no charted route exists.
+  // reference computes both from CalculateJumps, Mission.cpp:1634 — its
+  // sourceSystem is player.GetSystem(), :1528/:1634, NOT the mission's source
+  // planet: a filter-source job carries no fixed source name). The reference's
+  // greedy nearest-first walk over the waypoints, stopover systems and
+  // destination, across the WHOLE chart (no knowledge gate — CalculateJumps,
+  // Mission.cpp:1796-1842): an uncharted destination estimates like a charted
+  // one, so every relative deadline and payload-scaled payment instantiates
+  // (SPEC-0040.1/.2). Null only when the player has no system or the
+  // destination does not resolve to one.
   private async computeMissionJumps(mission: Mission): Promise<number | null> {
-    if (!mission.source || !mission.destination) return null;
+    const from = this.player.systemName || null;
+    if (!from || !mission.destination) return null;
     try {
       const [index, universe] = await Promise.all([
         loadPlanetSystemIndex((m) => console.warn(m)),
         loadUniverse((m) => console.warn(m)),
       ]);
-      const from = index.get(mission.source);
       const to = index.get(mission.destination);
-      if (!from || !to) return null;
-      const route = planRoute(universe, this.player.visitedSystems, this.player.seenSystems, from, to);
-      return route ? route.length - 1 : null;
+      if (!to) return null;
+      // The stopovers' systems through the same index — an entry the index
+      // does not resolve carries no leg (the marker builder's skip).
+      const stopovers: string[] = [];
+      for (const planet of mission.stopovers) {
+        const system = index.get(planet);
+        if (system) stopovers.push(system);
+      }
+      return estimateTripJumps(universe, from, to, mission.waypoints, stopovers);
     } catch (err) {
       console.warn(`mission "${mission.name}": jump count failed`, err);
       return null;

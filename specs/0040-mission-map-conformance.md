@@ -10,15 +10,16 @@ resolution at the offer step).
 Reference: endless-sky/source/Mission.cpp — `CalculateJumps` :1796-1842
 (the greedy nearest-first walk over waypoints, stopovers and the
 destination, an unreachable leg counting −1 "to match previous
-behavior"), the Instantiate deadline :1638-1640 and the list
-substitutions :1672-1690 (`<stopovers>`, `<planet stopovers>`,
-`<waypoints>`, `<marks>`), the Instantiate waypoint resolution
-:1528-1538 (a waypoint on the player's system is already visited);
-GameAction.cpp:547 (the (jumps + 1) × payload payment); MapPanel.cpp
-`DrawMissions` :1713-1788 (a pointer draws at every mission-referenced
-system's position — no seen check). Data: the job files' description
-texts carry the placeholders (`coalition jobs.txt` — "…by <date>.
-Payment will be <payment>.", `successor jobs.txt`,
+behavior"; its `sourceSystem` is `player.GetSystem()`, :1528/:1634 — not
+the mission's source planet), the Instantiate deadline :1638-1640, `<origin>`
+:1663-1667 and the list substitutions :1672-1690 (`<stopovers>`,
+`<planet stopovers>`, `<waypoints>`, `<marks>`), the Instantiate waypoint
+resolution :1528-1538 (a waypoint on the player's system is already
+visited); GameAction.cpp:547 (the (jumps + 1) × payload payment);
+MapPanel.cpp `DrawMissions` :1713-1788 (a pointer draws at every
+mission-referenced system's position — no seen check). Data: the job
+files' description texts carry the placeholders (`coalition jobs.txt` —
+"…by <date>. Payment will be <payment>.", `successor jobs.txt`,
 `syndicate jobs.txt` — `payment 0 160`).
 
 ## Requirements
@@ -47,6 +48,11 @@ Payment will be <payment>.", `successor jobs.txt`,
   whether or not the pilot has seen the system (DrawMissions carries no
   seen check, MapPanel.cpp:1713-1788 — the pointer sits at the system's
   position where no ring is drawn).
+- REQ-0040.5 WHEN mission text renders, THE SYSTEM SHALL fill `<origin>`
+  from the player's current planet, the way the reference's Instantiate
+  reads it (Mission.cpp:1663-1667) — a filter-source job carries no fixed
+  source name, so the mission's own source stands in only when no planet
+  is set (in flight).
 
 ## Scenarios
 
@@ -90,6 +96,7 @@ Payment will be <payment>.", `successor jobs.txt`,
       (REQ-0040.3)
 - [ ] The seen filter dropped from the map's marker selection
       (REQ-0040.4)
+- [ ] `<origin>` filled from the player's planet at render (REQ-0040.5)
 - [ ] Tests and the LIMITS.md / PARITY.md upkeep
 
 ## Tests
@@ -97,7 +104,8 @@ Payment will be <payment>.", `successor jobs.txt`,
 src/data/UniverseData.test.ts (REQ-0040.1/.2 — the estimate over the
 real galaxy and a synthetic unreachable case), src/game/JobBoard.test.ts
 (REQ-0040.1/.2/.3 — the job-board instantiation end to end),
-src/ui/MapScreen.test.ts (REQ-0040.4 — the marker selection).
+src/ui/MapScreen.test.ts (REQ-0040.4 — the marker selection),
+src/game/MissionText.test.ts (REQ-0040.5 — the `<origin>` fill).
 
 ## Deviations
 

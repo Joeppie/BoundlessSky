@@ -129,15 +129,18 @@ export function trianglePath(
   return `M ${pt(tri.tip)} L ${pt(tri.baseA)} L ${pt(tri.baseB)} Z`;
 }
 
-// The markers the map draws: only the systems the pilot has seen — the map
-// charts seen systems only, and a pointer on an uncharted system would have
-// no ring to sit on (the reference's chart is the same seen chart). Exported
-// for tests.
-export function markersOnMap(
-  player: PlayerInfo,
+// The markers the map draws: every marker whose system sits on the chart —
+// the pointer draws at the system's map position whether or not the pilot
+// has seen the system (the reference's DrawMissions carries no seen check,
+// MapPanel.cpp:1713-1788 — the pointer sits where no ring is drawn, and
+// that is exactly how the map tells a pilot where an uncharted mission
+// destination is, SPEC-0040.4). A system off the chart entirely carries no
+// position to draw at. Exported for tests.
+export function markersToDraw(
+  universe: Map<string, UniverseEntry>,
   markers: MapMissionMarker[],
 ): MapMissionMarker[] {
-  return markers.filter(marker => player.hasSeen(marker.system));
+  return markers.filter(marker => universe.has(marker.system));
 }
 
 export interface MapScreenOptions {
@@ -604,10 +607,10 @@ export class MapScreen {
     // screen pixels so it reads at every zoom; the satisfied mission's
     // pointer draws bigger (the reference's `bigger` flag, :211), the
     // deadline blink turns the color rung black (BlinkMissionIndicator,
-    // :216-230). Only the systems the map draws (seen) can carry a marker
-    // (markersOnMap).
+    // :216-230). Every charted system can carry a marker, seen or not
+    // (markersToDraw — SPEC-0040.4).
     let drawnMarkers = 0;
-    for (const marker of markersOnMap(this.player, this.markers)) {
+    for (const marker of markersToDraw(this.universe, this.markers)) {
       const entry = this.universe.get(marker.system);
       if (!entry) continue;
       const p = this.toScreen(entry.pos.x, entry.pos.y);
