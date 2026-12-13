@@ -35,7 +35,7 @@ Reading the columns:
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
 | key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
-| nearest-click.spec.ts | fast | 1 | 5 | 0 | keep e2e |
+| nearest-click.spec.ts | fast | 1 | 2 | 0 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | shipyard-hang.spec.ts | fast | 1 | 0 | 0 | keep e2e |
