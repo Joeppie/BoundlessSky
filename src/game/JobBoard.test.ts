@@ -24,6 +24,8 @@ import { PilotProfile } from './PilotProfile.ts';
 import { polya, randomInt } from './Random.ts';
 import { encodeSave, decodeSave, serializePlayer } from './SaveLoad.ts';
 import { Date as GameDate } from '../util/Date.ts';
+import { estimateTripJumps, type UniverseEntry } from '../data/UniverseData.ts';
+import { renderMissionText } from './MissionText.ts';
 
 const COALITION_JOBS_FILE = 'endless-sky/data/coalition/coalition jobs.txt';
 const PLANETS_FILE = 'endless-sky/data/map planets.txt';
@@ -929,5 +931,97 @@ describe('The random primitives (Random.ts)', () => {
     // The exact inverse-transform draw: U = 1-p gives one failure per
     // success (log(1-p)/log(1-p) = 1).
     expect(polya(() => 0.8, 3, 0.2)).toBe(3);
+  });
+});
+describe('The instantiation tail (SPEC-0040)', () => {
+  // The app's instantiateAvailableJobs, headless: the full-chart estimate,
+  // the deadline, the payment and the list substitutions over a two-system
+  // chart (Alpha — Beta), the way Game.instantiateAvailableJobs runs them
+  // after createJobs.
+  const universe = new Map<string, UniverseEntry>([
+    ['Alpha', { name: 'Alpha', pos: { x: 0, y: 0 }, links: ['Beta'], government: '', trade: [] }],
+    ['Beta', { name: 'Beta', pos: { x: 1, y: 0 }, links: ['Alpha'], government: '', trade: [] }],
+  ]);
+  const toSystem = (planet: string): string | undefined =>
+    planet === 'New Greenland' ? 'Beta' : planet === 'Mars' ? 'Beta' : undefined;
+  const ctx = { firstName: 'Elena', lastName: 'Voss', origin: 'New Boston' };
+
+  it('resolves a bare-deadline job whose destination is off the pilot\'s chart (REQ-0040.1)', () => {
+    const player = jobPilot();
+    player.systemName = 'Alpha';
+    const missions = parseMissions(`
+      mission "Rush Job"
+        job
+        deadline
+        description "Deliver by <date>."
+        destination "New Greenland"
+    `, player.conditions);
+    const job = missions[0];
+    job.instantiateRandom(fixedRand(0.5));
+    // The app's tail: the estimate from the pilot's system (the reference's
+    // sourceSystem — player.GetSystem(), Mission.cpp:1528/:1634), the
+    // deadline, then the text.
+    const jumps = estimateTripJumps(universe, 'Alpha', 'Beta', job.waypoints, []);
+    expect(jumps).toBe(1);
+    job.expectedJumps = jumps;
+    job.resolveRelativeDeadline(player.date, jumps);
+    const text = renderMissionText(job.description, job, ctx);
+    // The bare `deadline` carries multiplier 2 (Mission.cpp:184-185): the
+    // deadline resolves from the estimate — never the raw <date>.
+    expect(job.deadline).not.toBeNull();
+    expect(text).not.toContain('<date>');
+    expect(text).toContain(job.deadline!.toString());
+  });
+
+  it('fills a multiplier-only payment from the full-chart estimate (REQ-0040.2)', () => {
+    const player = jobPilot();
+    player.systemName = 'Alpha';
+    const missions = parseMissions(`
+      mission "Multiplier Job"
+        job
+        description "Pay <payment>."
+        passengers 2
+        destination "New Greenland"
+        on complete
+          payment 0 160
+    `, player.conditions);
+    const job = missions[0];
+    job.instantiateRandom(fixedRand(0.5));
+    expect(job.passengers).toBe(2);
+    expect(job.payload()).toBe(20);
+    // Before instantiation the parsed base (0) pays nothing — the raw
+    // <payment> the owner reported on the multiplier-only jobs.
+    expect(job.onComplete.paid()).toBe(0);
+    const jumps = estimateTripJumps(universe, 'Alpha', 'Beta', job.waypoints, []);
+    job.expectedJumps = jumps;
+    job.instantiatePayments(jumps, job.payload());
+    // (jumps + 1) × payload × multiplier = 2 × 20 × 160 (GameAction.cpp:547).
+    expect(job.onComplete.paid()).toBe(6400);
+    const text = renderMissionText(job.description, job, ctx);
+    expect(text).not.toContain('<payment>');
+    // CreditString carries the reference's thousands separators
+    // (Format.ts — "480,000" style).
+    expect(text).toContain('6,400 credits');
+  });
+
+  it('fills the stopover list at instantiate, before any accept (REQ-0040.3)', () => {
+    const player = jobPilot();
+    player.systemName = 'Alpha';
+    const missions = parseMissions(`
+      mission "Stopover Job"
+        job
+        description "Land at <stopovers> — that is <planet stopovers> — then go."
+        stopover "Mars"
+        destination "New Greenland"
+    `, player.conditions);
+    const job = missions[0];
+    // The app's tail capture: the origin waypoint resolution (:1528-1538 —
+    // no waypoint here), then the lists from the instantiated sets.
+    job.takeWaypoint(player.systemName);
+    job.fillTextSubstitutions(toSystem);
+    const text = renderMissionText(job.description, job, ctx);
+    expect(text).toContain('Mars in the Beta system');
+    expect(text).not.toContain('<stopovers>');
+    expect(text).not.toContain('<planet stopovers>');
   });
 });

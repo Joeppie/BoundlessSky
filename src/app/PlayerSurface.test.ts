@@ -133,6 +133,6 @@ describe('the wiring shapes (source pins)', () => {
   it('the cargo screen assembles the fleet view and the map draws the pointer triangles', () => {
     expect(cargoScreen).toContain('buildFleetCargo');
     expect(mapScreen).toContain('pointerOffsets');
-    expect(mapScreen).toContain('markersOnMap');
+    expect(mapScreen).toContain('markersToDraw');
   });
 });
