@@ -5095,6 +5095,15 @@ export class FlightScreen {
     };
   }
 
+  // The snap's click inversion for a client point (issue #86 / SPEC-0039 —
+  // the e2e's premise surface): the world point the click handler's
+  // inversion computes — clickWorldPoint, the handler's own path, riding the
+  // camera's cached rect. No game-facing feature.
+  debugClickWorldPoint(clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!this.mapSvg || !this.mapRect.width) return null;
+    return this.clickWorldPoint(clientX, clientY);
+  }
+
   // The active order's state — the e2e's assertions read it (the order's
   // kind and phase, and the target's name, latches and hull).
   orderState(): {
@@ -9039,20 +9048,38 @@ export class FlightScreen {
     this.refreshControls();
   }
 
+  // The click's world position under the camera — the inversion rides the
+  // CACHED mapRect, the same source the camera transform draws against
+  // (updateCamera): the two must never disagree (issue #86 / SPEC-0039 —
+  // the defect inverted against the element's live rect, which drifts from
+  // the cache whenever layout moves the element without a window resize).
+  // The click's own offset still reads the event against the live rect —
+  // that is where the pointer is — while the centre and the size are the
+  // camera's.
+  private clickWorldPoint(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.mapSvg!.getBoundingClientRect();
+    return cameraPointToWorld(
+      { x: clientX - rect.left, y: clientY - rect.top },
+      {
+        rectWidth: this.mapRect.width,
+        rectHeight: this.mapRect.height,
+        zoom: this.zoom(),
+        shipX: this.state.x,
+        shipY: this.state.y,
+      },
+    );
+  }
+
   // The missed click's snap (SPEC-0036): the click's world position under the
   // camera (the same translate/scale/translate the camera transform applies,
-  // inverted), the nearest ship or asteroid within the reach — the reach is
-  // screen px (REQ-0036.2), so it divides by the zoom into world units — and
-  // that object's own click path (REQ-0036.4). Nothing within the reach
-  // leaves the selection (REQ-0036.3).
+  // inverted — clickWorldPoint), the nearest ship or asteroid within the
+  // reach — the reach is screen px (REQ-0036.2), so it divides by the zoom
+  // into world units — and that object's own click path (REQ-0036.4). Nothing
+  // within the reach leaves the selection (REQ-0036.3).
   private snapToNearestTargetable(target: Element, event: MouseEvent): void {
     if (target.closest('[data-planet-name], [data-ship], [data-asteroid]')) return;
-    const rect = this.mapSvg!.getBoundingClientRect();
     const zoom = this.zoom();
-    const point = cameraPointToWorld(
-      { x: event.clientX - rect.left, y: event.clientY - rect.top },
-      { rectWidth: rect.width, rectHeight: rect.height, zoom, shipX: this.state.x, shipY: this.state.y },
-    );
+    const point = this.clickWorldPoint(event.clientX, event.clientY);
     const candidates = [
       ...this.traffic
         .filter((ship) => !ship.dead)

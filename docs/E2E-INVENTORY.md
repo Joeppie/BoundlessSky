@@ -35,7 +35,7 @@ Reading the columns:
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
 | key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
 | mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
-| nearest-click.spec.ts | fast | 1 | 2 | 0 | keep e2e |
+| nearest-click.spec.ts | fast | 2 | 2 | 0 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | shipyard-hang.spec.ts | fast | 1 | 0 | 0 | keep e2e |
@@ -49,7 +49,7 @@ Reading the columns:
 | target-status.spec.ts | full | 1 | 5 | 0 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-19 spec files, 54 tests: 11 fast (35 tests), 8 full (19 tests).
+19 spec files, 55 tests: 11 fast (36 tests), 8 full (19 tests).
 
 ## Per-test laws
 
@@ -140,6 +140,7 @@ A missed click snaps to the nearest ship or asteroid (SPEC-0036 REQ-0036.1).
 | test | binding | verdict |
 | --- | --- | --- |
 | a click just off a ship targets it | the snap's click plumbing — a real click on the SVG, the camera transform in the browser — is browser-bound; the pick math is unit-pinned. | keep e2e |
+| the click inversion follows the rect the camera drew, not the live rect | the defect lives in the browser's layout — the handler reads the live rect, the camera the cached one (issue #86 / SPEC-0039); the mismatch is created in the page's layout. | keep e2e |
 
 #### new-pilot-flow.spec.ts
 
