@@ -18,6 +18,12 @@
 // system entry will roll — and a raid fires on entry once a raiding
 // government's reputation is driven below zero (the reputation action's
 // seed write is what makes that stick).
+//
+// SPEC-0044 adds three actions: set the date (applyCheat's 'date' —
+// validated, set, reported), warp to a system (resolveWarpTarget validates
+// the name against the loaded universe; the jump itself is
+// Game.debugWarpToSystem's wiring through the existing entry path), and
+// reveal the map (the session-scoped flag below).
 
 import type { PlayerInfo } from './PlayerInfo';
 import { licenseRoot } from './PlayerInfo';
@@ -28,12 +34,15 @@ import type { GovernmentInfo } from '../data/GovernmentData';
 import { raidFleetsFor, raidAttraction } from './Fleets';
 import { loadSystem } from '../data/SystemData';
 import { loadFleetDefinitions } from '../data/FleetData';
+import { Date as GameDate } from '../util/Date';
+import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 
 export type CheatAction =
   | { kind: 'credits'; amount: number }
   | { kind: 'reputation'; government: string; value: number }
   | { kind: 'license'; license: string; grant: boolean }
-  | { kind: 'ship'; model: Ship; givenName: string };
+  | { kind: 'ship'; model: Ship; givenName: string }
+  | { kind: 'date'; day: number; month: number; year: number };
 
 export interface CheatResult {
   ok: boolean;
@@ -94,7 +103,78 @@ export function applyCheat(
       const owned = player.grantShip(action.model, action.givenName.trim());
       return { ok: true, message: `Added ${owned.givenName} (${action.model.name}) to your fleet.` };
     }
+    case 'date': {
+      // SPEC-0044: the date cheat. Validation mirrors util/Date's own day
+      // count (the leap rule in advance: !(year % 4) - !(year % 100) +
+      // !(year % 400)); an invalid date changes nothing (REQ-0044.2).
+      if (!Number.isInteger(action.day) || !Number.isInteger(action.month)
+        || !Number.isInteger(action.year)) {
+        return { ok: false, message: 'Enter whole numbers for day, month and year.' };
+      }
+      if (action.month < 1 || action.month > 12) {
+        return { ok: false, message: 'The month must be 1 through 12.' };
+      }
+      const isLeap = (y: number) =>
+        (y % 4 === 0 ? 1 : 0) - (y % 100 === 0 ? 1 : 0) + (y % 400 === 0 ? 1 : 0);
+      const daysInMonth = [31, 28 + isLeap(action.year), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      if (action.day < 1 || action.day > daysInMonth[action.month - 1]) {
+        return {
+          ok: false,
+          message: `The day must be 1 through ${daysInMonth[action.month - 1]} in that month.`,
+        };
+      }
+      if (player.date) {
+        player.date.day = action.day;
+        player.date.month = action.month;
+        player.date.year = action.year;
+      } else {
+        player.date = new GameDate(action.day, action.month, action.year);
+      }
+      return { ok: true, message: `Date set to ${player.date.toString()}.` };
+    }
   }
+}
+
+// --- the debug menu's other two actions (SPEC-0044) --------------------------
+
+// The map-reveal flag — session-scoped module state: off by default, off
+// again on page reload ("temporarily", the owner's ask). MapScreen reads
+// isDebugMapRevealed() at render time; the cheats menu toggles it. Not player
+// state: it never rides a save.
+let debugMapRevealed = false;
+
+export function isDebugMapRevealed(): boolean {
+  return debugMapRevealed;
+}
+
+export function setDebugMapRevealed(on: boolean): void {
+  debugMapRevealed = on;
+}
+
+// The warp cheat's validation — the entered name against the loaded universe
+// index (loadUniverse, the index the map charts from): any system the world
+// layer resolves passes, no hardcoded list, so a system another layer
+// registers (a hidden test system, for one) works once the world layer
+// carries it (REQ-0044.3). The jump itself is the app's wiring —
+// Game.debugWarpToSystem — which the menu runs after this validates (the
+// loader is a parameter so the unit tests inject a fixture; REQ-0044.5
+// covers the refusals).
+export async function resolveWarpTarget(
+  name: string,
+  load: (onWarn?: (message: string) => void) => Promise<Map<string, UniverseEntry>> = loadUniverse,
+): Promise<CheatResult> {
+  const system = name.trim();
+  if (!system) return { ok: false, message: 'Name a system.' };
+  let universe: Map<string, UniverseEntry>;
+  try {
+    universe = await load((message) => console.warn(message));
+  } catch {
+    return { ok: false, message: 'The universe index failed to load — try again.' };
+  }
+  if (!universe.has(system)) {
+    return { ok: false, message: `"${system}" is not a system in the loaded universe.` };
+  }
+  return { ok: true, message: `Warping to ${system}.` };
 }
 
 // The raiding-party report for the cheat menu: what the current system's raid

@@ -21,13 +21,21 @@
 //     view (src/ui/FlightScreen.ts — no public entry point reaches it from
 //     here), and a raid fires on the next system entry once a raiding
 //     government's reputation is driven below zero (Cheats.ts).
+// SPEC-0044 adds three actions (a testing tool, docs/LIMITS.md style):
+//   - set the date (day/month/year — validated, set, reported),
+//   - warp to any system the loaded universe resolves (resolveWarpTarget
+//     validates; the jump runs through the app's wiring, onWarp),
+//   - toggle the session-scoped map-reveal flag (the star map's debug view).
 
 import type { Audio } from '../audio/Audio';
 import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Politics } from '../game/Politics';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import type { Ship } from '../game/Ship';
-import { applyCheat, raidStatus } from '../game/Cheats';
+import {
+  applyCheat, raidStatus, resolveWarpTarget,
+  isDebugMapRevealed, setDebugMapRevealed, type CheatResult,
+} from '../game/Cheats';
 
 export interface CheatMenuScreenOptions {
   audio: Audio;
@@ -40,6 +48,9 @@ export interface CheatMenuScreenOptions {
   ensureGovernments: () => Promise<Map<string, GovernmentInfo>>;
   // The ship catalog for the add-ship action (every file that defines ships).
   loadShips: () => Promise<Map<string, Ship>>;
+  // The warp jump (SPEC-0044): the app performs it through the existing
+  // system-entry path (Game.debugWarpToSystem) and reports the result.
+  onWarp: (systemName: string) => Promise<CheatResult>;
 }
 
 export class CheatMenuScreen {
@@ -49,6 +60,7 @@ export class CheatMenuScreen {
   private ensurePolitics: () => Promise<Politics>;
   private ensureGovernments: () => Promise<Map<string, GovernmentInfo>>;
   private loadShips: () => Promise<Map<string, Ship>>;
+  private onWarp: (systemName: string) => Promise<CheatResult>;
 
   private shown = false;
   private busy = false;
@@ -59,6 +71,11 @@ export class CheatMenuScreen {
   private repInput: HTMLInputElement;
   private licenseInput: HTMLInputElement;
   private shipInput: HTMLInputElement;
+  private dayInput: HTMLInputElement;
+  private monthInput: HTMLInputElement;
+  private yearInput: HTMLInputElement;
+  private warpInput: HTMLInputElement;
+  private revealButton: HTMLButtonElement;
   private statusEl: HTMLElement;
 
   constructor(options: CheatMenuScreenOptions) {
@@ -67,6 +84,7 @@ export class CheatMenuScreen {
     this.ensurePolitics = options.ensurePolitics;
     this.ensureGovernments = options.ensureGovernments;
     this.loadShips = options.loadShips;
+    this.onWarp = options.onWarp;
 
     this.element = document.createElement('div');
     this.element.className = 'cheat-menu';
@@ -125,6 +143,31 @@ export class CheatMenuScreen {
       this.shipInput,
       this.actionButton('Add ship', () => this.addShip()),
     ]));
+
+    // --- date (SPEC-0044) ---
+    this.dayInput = this.numberInput('');
+    this.dayInput.placeholder = 'Day';
+    this.monthInput = this.numberInput('');
+    this.monthInput.placeholder = 'Month';
+    this.yearInput = this.numberInput('');
+    this.yearInput.placeholder = 'Year';
+    inner.append(this.section('Date', [
+      this.dayInput,
+      this.monthInput,
+      this.yearInput,
+      this.actionButton('Set date', () => this.setDate()),
+    ]));
+
+    // --- warp (SPEC-0044) ---
+    this.warpInput = this.textInput('System name, e.g. Rutilicus');
+    inner.append(this.section('Warp', [
+      this.warpInput,
+      this.actionButton('Warp', () => this.warpTo()),
+    ]));
+
+    // --- debug map (SPEC-0044) ---
+    this.revealButton = this.actionButton('Reveal entire map', () => this.toggleReveal());
+    inner.append(this.section('Debug map', [this.revealButton]));
 
     // --- raiding parties ---
     inner.append(this.section('Raiding parties', [
@@ -295,6 +338,72 @@ export class CheatMenuScreen {
         this.audio.play('failure');
       })
       .finally(() => { this.busy = false; });
+  }
+
+  // The date action (SPEC-0044): the three fields read as numbers, the
+  // validation rides applyCheat (Cheats.ts). The action does not touch the
+  // politics; the menu's loaded one (or a fresh load) satisfies the
+  // signature — the add-ship action's pattern.
+  private setDate(): void {
+    if (!this.dayInput.value.trim() || !this.monthInput.value.trim()
+      || !this.yearInput.value.trim()) {
+      this.setStatus('Enter day, month and year.', false);
+      this.audio.play('failure');
+      return;
+    }
+    const day = Number(this.dayInput.value);
+    const month = Number(this.monthInput.value);
+    const year = Number(this.yearInput.value);
+    if (!Number.isFinite(day) || !Number.isFinite(month) || !Number.isFinite(year)) {
+      this.setStatus('Enter day, month and year.', false);
+      this.audio.play('failure');
+      return;
+    }
+    void this.ensurePolitics().then((politics) =>
+      this.report(applyCheat(this.player, politics, { kind: 'date', day, month, year })));
+  }
+
+  // The warp action (SPEC-0044): resolveWarpTarget validates the name
+  // against the loaded universe, then the app's wiring performs the jump
+  // through the existing system-entry path and reports the result.
+  private warpTo(): void {
+    const name = this.warpInput.value.trim();
+    if (!name) {
+      this.setStatus('Name a system.', false);
+      this.audio.play('failure');
+      return;
+    }
+    if (this.busy) return;
+    this.busy = true;
+    void resolveWarpTarget(name)
+      .then(async (validation) => {
+        if (!validation.ok) {
+          this.setStatus(validation.message, false);
+          this.audio.play('failure');
+          return;
+        }
+        const result = await this.onWarp(name);
+        this.setStatus(result.message, result.ok);
+        this.audio.play(result.ok ? 'target' : 'failure');
+      })
+      .catch((err) => {
+        console.warn('cheat menu: warp failed', err);
+        this.setStatus('The warp failed — try again.', false);
+        this.audio.play('failure');
+      })
+      .finally(() => { this.busy = false; });
+  }
+
+  // The map-reveal toggle (SPEC-0044): flips the session-scoped flag the
+  // star map's debug view reads; the report says what the map does now.
+  private toggleReveal(): void {
+    const on = !isDebugMapRevealed();
+    setDebugMapRevealed(on);
+    this.revealButton.textContent = on ? 'Hide map reveal' : 'Reveal entire map';
+    this.setStatus(on
+      ? 'Map reveal on — the star map charts the whole universe. Toggle it off here, or reload to clear it.'
+      : 'Map reveal off — the star map charts seen systems again.');
+    this.audio.play('target');
   }
 
   private checkRaids(): void {

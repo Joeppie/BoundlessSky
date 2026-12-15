@@ -44,6 +44,7 @@ import { loadShipCatalog } from '../data/FleetData';
 import { loadGovernments } from '../data/GovernmentData';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
+import type { CheatResult } from '../game/Cheats';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { loadFlightCheckConversations } from '../data/FlightCheckData';
 import { loadPhrases } from '../data/PhraseData';
@@ -868,6 +869,35 @@ export class Game {
   // produces it (FlightScreen's debug surface — no game-facing feature).
   debugDisablePlayer(): boolean {
     return this.flightView?.debugDisablePlayer() ?? false;
+  }
+
+  // The warp cheat's jump (SPEC-0044) — the debug menu validates the name
+  // against the loaded universe (Cheats.resolveWarpTarget); this performs the
+  // jump through the SAME system-entry path the flight view's warp arrival
+  // uses: setSystem (player.systemName moves), recordWarpEntry (the
+  // 'hyperdrive' entry, the onWarp reduction), enterSystem (the entry mission
+  // routing), the travel-plan pop when the plan's back is the target, and
+  // visitCurrentSystem (the visit marking). Then a fresh flight view over the
+  // system. The reductions (SPEC-0044 Deviations): no date advance (the
+  // tester sets the date explicitly), no economy step, no in-flight offer
+  // loop (that belongs to the hyperspace arrival flow).
+  async debugWarpToSystem(systemName: string): Promise<CheatResult> {
+    if (!this.player.isLoaded()) {
+      return { ok: false, message: 'Start a pilot first — there is no one to warp.' };
+    }
+    if (!this.player.flagship()) {
+      return { ok: false, message: 'You do not have a flagship to fly — buy a ship first.' };
+    }
+    this.player.setSystem(systemName);
+    this.player.recordWarpEntry();
+    // The arrival view spawns at the system's first named planet (no target
+    // planet picked — the warp cheat jumps to the system, not to a planet).
+    this.player.planetName = '';
+    this.player.enterSystem(systemName);
+    if (this.player.travelPlanNext() === systemName) this.player.popTravel();
+    await this.visitCurrentSystem();
+    this.showScreen(this.flightScreen(false, null));
+    return { ok: true, message: `Warped to ${systemName}.` };
   }
 
   // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
@@ -2809,6 +2839,9 @@ export class Game {
         ensurePolitics: () => this.ensurePolitics(),
         ensureGovernments: () => this.ensureGovernments(),
         loadShips: () => loadShipCatalog((m) => console.warn(m)),
+        // The warp action's jump (SPEC-0044) — the existing system-entry
+        // path below, not a second entry mechanism.
+        onWarp: (name) => this.debugWarpToSystem(name),
       });
       document.body.appendChild(this.cheatMenu.element);
     }

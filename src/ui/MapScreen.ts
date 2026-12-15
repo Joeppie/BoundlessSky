@@ -17,6 +17,10 @@
 // Not modeled (docs/LIMITS.md): planet cards / orbit radar / trade prices, the
 // star-icon mode, Find, shift+click plan appending, fuel-weighted routing and
 // fog of war; rings draw at a fixed screen size rather than scaling with zoom.
+// The debug view (SPEC-0044, a testing tool): while the session-scoped reveal
+// flag in game/Cheats.ts holds, the map charts the ENTIRE universe — every
+// system with its links and its name — instead of the seen set; off by
+// default and on reload, normal charting untouched while it is off.
 // The mission pointers draw as the reference's DrawPointer triangles (fixed
 // screen-pixel sizes, black backing, bigger for the satisfied mission —
 // pointerOffsets above; MapPanel.cpp:204-211), and a focusSystem option lets
@@ -28,6 +32,7 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import { blinkMissionIndicator, type MapMissionMarker } from '../game/MissionMap';
 import { planRoute, type UniverseEntry } from '../data/UniverseData';
 import { bindingMatches, normalizeKey } from '../game/KeyBindings';
+import { isDebugMapRevealed } from '../game/Cheats';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -141,6 +146,19 @@ export function markersToDraw(
   markers: MapMissionMarker[],
 ): MapMissionMarker[] {
   return markers.filter(marker => universe.has(marker.system));
+}
+
+// The charted set — the systems the map charts (SPEC-0044): the seen systems
+// in normal charting (the seen rule above; unknown names drop out), the whole
+// universe while the debug reveal flag holds (the debug view draws every
+// system, link and name). Exported for tests.
+export function chartedSystems(
+  universe: Map<string, UniverseEntry>,
+  seen: Iterable<string>,
+  revealAll: boolean,
+): Set<string> {
+  if (revealAll) return new Set(universe.keys());
+  return new Set([...seen].filter(name => universe.has(name)));
 }
 
 export interface MapScreenOptions {
@@ -351,8 +369,9 @@ export class MapScreen {
     this.render();
   }
 
-  // Fit the seen systems into the viewport (the reference centers on the
-  // selected system at open; here the whole charted region fits).
+  // Fit the charted systems into the viewport (the reference centers on the
+  // selected system at open; here the whole charted region fits — the seen
+  // set in normal charting, the whole universe in the debug view, SPEC-0044).
   private fitView(): void {
     const rect = this.element.getBoundingClientRect();
     this.width = rect.width || 1200;
@@ -362,7 +381,9 @@ export class MapScreen {
     let minY = Infinity;
     let maxY = -Infinity;
     let count = 0;
-    for (const name of this.player.seenSystems) {
+    const charted = chartedSystems(
+      this.universe, this.player.seenSystems, isDebugMapRevealed());
+    for (const name of charted) {
       const entry = this.universe.get(name);
       if (!entry) continue;
       count += 1;
@@ -497,22 +518,26 @@ export class MapScreen {
     this.height = this.element.clientHeight || this.height;
 
     const current = this.player.systemName;
-    const seen = [...this.player.seenSystems].filter(name => this.universe.has(name));
+    // The charted set: the seen systems, or the whole universe while the
+    // debug reveal flag holds (SPEC-0044 — the debug view).
+    const reveal = isDebugMapRevealed();
+    const seen = chartedSystems(this.universe, this.player.seenSystems, reveal);
 
-    // Links — only between two seen systems with at least one visited end
-    // (MapPanel.cpp:1361-1378); halved alpha when neither end is the current
-    // system (closeColor vs farColor).
+    // Links — in normal charting only between two seen systems with at least
+    // one visited end (MapPanel.cpp:1361-1378); halved alpha when neither end
+    // is the current system (closeColor vs farColor). The debug view (SPEC-0044)
+    // draws every link of the universe once.
     const drawn = new Set<string>();
     const linkGroup = document.createElementNS(SVG_NS, 'g');
     for (const name of seen) {
       const entry = this.universe.get(name)!;
       for (const link of entry.links) {
         const other = this.universe.get(link);
-        if (!other || !this.player.hasSeen(link)) continue;
+        if (!other || (!reveal && !this.player.hasSeen(link))) continue;
         const key = name < link ? `${name}|${link}` : `${link}|${name}`;
         if (drawn.has(key)) continue;
         drawn.add(key);
-        if (!this.player.hasVisited(name) && !this.player.hasVisited(link)) continue;
+        if (!reveal && !this.player.hasVisited(name) && !this.player.hasVisited(link)) continue;
         const a = this.toScreen(entry.pos.x, entry.pos.y);
         const b = this.toScreen(other.pos.x, other.pos.y);
         const line = document.createElementNS(SVG_NS, 'line');
@@ -582,9 +607,11 @@ export class MapScreen {
         sel.setAttribute('class', 'map-ring map-ring--selected');
         svg.appendChild(sel);
       }
-      // Names — only for systems the pilot knows (KnowsName), full for the
-      // player's and the selected system, half alpha otherwise.
-      if (this.player.knowsName(name)) {
+      // Names — in normal charting only for systems the pilot knows
+      // (KnowsName); full for the player's and the selected system, half
+      // alpha otherwise. The debug view (SPEC-0044) names every charted
+      // system.
+      if (reveal || this.player.knowsName(name)) {
         const label = document.createElementNS(SVG_NS, 'text');
         label.setAttribute('x', p.x.toFixed(1));
         label.setAttribute('y', (p.y + RING_OUTER + 12).toFixed(1));
