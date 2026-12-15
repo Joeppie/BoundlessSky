@@ -11,6 +11,7 @@ import type { ConditionsStore } from '../game/ConditionsStore';
 import type { PlanetFacts } from '../game/LocationFilter';
 import { indexPlanetsToSystems } from './UniverseData';
 import { loadSystemsRoot } from './SystemData';
+import { buildEdenPlanet, isEdenPlanet } from '../game/Eden';
 
 const PLANETS_URL = 'data/map planets.txt';
 
@@ -77,11 +78,15 @@ export function loadPlanetSpecNames(onWarn?: (message: string) => void): Promise
 
 // Load the planet named by the start scenario. The result is re-parsed per
 // call (the description conditions evaluate against the LIVE conditions store).
+//
+// Eden Prime (SPEC-0045) resolves ahead of the file lookup: the debug test
+// system's planet exists only in TypeScript, never in map planets.txt.
 export async function loadPlanet(
   name: string,
   conditions: ConditionsStore,
   onWarn?: (message: string) => void,
 ): Promise<Planet> {
+  if (isEdenPlanet(name)) return buildEdenPlanet(conditions, onWarn);
   const node = await planetNode(name, onWarn);
   return parsePlanet(node, conditions, onWarn);
 }

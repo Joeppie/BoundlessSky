@@ -87,8 +87,9 @@ export const FLEET_FILES = [
 // the ship files, the variant files (a variant node names only what it
 // changes and inherits the rest from its base, Ship.cpp:937), and the mission
 // files that define the hulls their NPCs fly. The reference loads all of them
-// into one catalog; so do we.
-const SHIP_FILES = [
+// into one catalog; so do we. Exported so the tests (and Eden's full-catalog
+// stock, SPEC-0045) build the catalog from the same file list.
+export const SHIP_FILES = [
   'data/avgi/avgi ships.txt',
   'data/avgi/windjammers.txt',
   'data/bunrodea/bunrodea ships.txt',
@@ -246,35 +247,41 @@ export function loadFleetDefinitions(onWarn?: (message: string) => void): Promis
 // (`ship "Base" "Variant name"`), which inherit everything they do not state
 // from their base (Ship.cpp:937, 964-975). Ships a file does not define are
 // skipped by the spawner, as the reference skips invalid models (Fleet.cpp
-// :515). Memoized; a failed attempt does not poison.
+// :515). Extracted as a pure function over the fetched texts so the tests
+// (and Eden's full-catalog stock, SPEC-0045) share the one build.
+export function buildShipCatalog(texts: string[], onWarn?: (message: string) => void): Map<string, Ship> {
+  const ships = new Map<string, Ship>();
+  const variants: { node: DataNode }[] = [];
+  for (const text of texts) {
+    if (!text) continue;
+    const root = parseData(text, { onWarn });
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'ship') continue;
+      if (node.getSize() >= 3) {
+        variants.push({ node });
+        continue;
+      }
+      const ship = parseShip(node, onWarn);
+      if (ship.isValid) ships.set(ship.name, ship);
+    }
+  }
+  for (const { node } of variants) {
+    const base = ships.get(node.tokenOr(1));
+    const ship = parseShip(node, onWarn);
+    if (!ship.isValid) continue;
+    ship.name = node.tokenOr(2) || ship.name;
+    if (base) inheritFromBase(ship, base);
+    ships.set(ship.name, ship);
+  }
+  return ships;
+}
+
+// Memoized; a failed attempt does not poison.
 export function loadShipCatalog(onWarn?: (message: string) => void): Promise<Map<string, Ship>> {
   if (!catalogPromise) {
     const promise = (async () => {
       const texts = await Promise.all(SHIP_FILES.map((url) => fetchText(url).catch(() => '')));
-      const ships = new Map<string, Ship>();
-      const variants: { node: DataNode }[] = [];
-      for (const text of texts) {
-        if (!text) continue;
-        const root = parseData(text, { onWarn });
-        for (const node of root.children) {
-          if (node.tokenOr(0) !== 'ship') continue;
-          if (node.getSize() >= 3) {
-            variants.push({ node });
-            continue;
-          }
-          const ship = parseShip(node, onWarn);
-          if (ship.isValid) ships.set(ship.name, ship);
-        }
-      }
-      for (const { node } of variants) {
-        const base = ships.get(node.tokenOr(1));
-        const ship = parseShip(node, onWarn);
-        if (!ship.isValid) continue;
-        ship.name = node.tokenOr(2) || ship.name;
-        if (base) inheritFromBase(ship, base);
-        ships.set(ship.name, ship);
-      }
-      return ships;
+      return buildShipCatalog(texts, onWarn);
     })();
     promise.catch(() => { if (catalogPromise === promise) catalogPromise = null; });
     catalogPromise = promise;
