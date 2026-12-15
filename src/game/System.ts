@@ -72,6 +72,11 @@ export interface SystemAsteroid {
   // True when this is a minable (placed on the belt ellipse) — false = a
   // regular asteroid of the tiled field.
   minable: boolean;
+  // Debug-only ring radius (SPEC-0045): the belt radius this ring is placed
+  // at, overriding the system's single belt. Only the synthetic Eden system
+  // sets it; the file parser never does, and buildScene falls back to
+  // system.belt when it is unset.
+  ringRadius?: number;
 }
 
 // One fleet-arrival event the system carries (the `fleet "<name>" <period>`

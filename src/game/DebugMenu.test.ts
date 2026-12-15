@@ -98,12 +98,11 @@ describe('the warp validation (SPEC-0044 REQ-0044.3/.5)', () => {
     expect((await resolveWarpTarget('  Sol  ', load)).ok).toBe(true);
   });
 
-  it('accepts a system the world layer registers — Eden works once it is in the index', async () => {
-    // The parallel branch's hidden test system: the validation carries no
-    // hardcoded list, so any name the universe index carries passes.
-    const withEden = galaxy();
-    withEden.set('Eden', entry('Eden', []));
-    expect((await resolveWarpTarget('Eden', async () => withEden)).ok).toBe(true);
+  it('accepts Eden outside the universe index — the debug exemption (SPEC-0045)', async () => {
+    // Eden is never charted: SPEC-0045 keeps it out of the universe index by
+    // design, so the validation carries its name past the index test.
+    expect((await resolveWarpTarget('Eden', load)).ok).toBe(true);
+    expect((await resolveWarpTarget('  Eden  ', load)).ok).toBe(true);
   });
 
   it('refuses a name the universe does not carry', async () => {

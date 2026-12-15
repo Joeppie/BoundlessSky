@@ -11,6 +11,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseSystem, type System } from '../game/System';
+import { isEdenSystem, loadEdenSystem } from '../game/Eden';
 
 const SYSTEMS_URL = 'data/map systems.txt';
 
@@ -56,11 +57,16 @@ async function systemNode(name: string, onWarn?: (message: string) => void): Pro
 // Load one system by name. Throws a clear error when the system is missing.
 // Pass `resolveMinable` to resolve minable names to sprite names (e.g. from
 // the harvesting minables registry). Results are cached per name.
+//
+// Eden (SPEC-0045) resolves ahead of the file lookup: the debug test system
+// exists only in TypeScript, never in map systems.txt, so the universe index
+// and the star map never carry it — only the debug warp reaches it.
 export async function loadSystem(
   name: string,
   onWarn?: (message: string) => void,
   resolveMinable?: (minableName: string) => string | null,
 ): Promise<System> {
+  if (isEdenSystem(name)) return loadEdenSystem(onWarn);
   const cached = systemCache.get(name);
   if (cached) return cached;
   const node = await systemNode(name, onWarn);

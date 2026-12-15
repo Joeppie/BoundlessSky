@@ -252,7 +252,10 @@ export function buildScene(
   const asteroids: AsteroidInstance[] = [];
   for (const asteroid of system.asteroids) {
     if (asteroid.minable) {
-      // Minable::Place — a deterministic ellipse at the belt radius.
+      // Minable::Place — a deterministic ellipse at the belt radius. The
+      // debug-only ringRadius overrides the system belt (SPEC-0045): the
+      // Eden system carries one ring per mineral, each at its own radius.
+      const belt = asteroid.ringRadius ?? system.belt;
       for (let i = 0; i < asteroid.count; ++i) {
         const e = rand() * 0.6;
         let theta = rand();
@@ -260,7 +263,7 @@ export function buildScene(
         theta = (e * curved + (1 - e) * theta) * 2 * Math.PI;
         const sMin = Math.max(0.4 * (1 + e), 0.8 * (1 - e));
         const sMax = Math.min(4 * (1 - e), 1.3 * (1 + e));
-        const orbitScale = (sMin + rand() * (sMax - sMin)) * system.belt;
+        const orbitScale = (sMin + rand() * (sMax - sMin)) * belt;
         // At periapsis, the object should have this velocity — its angular
         // momentum is velocity × scale / (1 + e) (Minable::Place).
         const maximumVelocity = (rand() + 2 * e) * 0.5 * asteroid.energy;

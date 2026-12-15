@@ -9,6 +9,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseShip, type Ship } from '../game/Ship';
+import { isEdenShipyard, loadEdenStock } from '../game/Eden';
 
 export interface Shipyard {
   name: string;
@@ -78,10 +79,15 @@ export function parseShipyards(
 // Load the stock of the named shipyards, resolving each entry to its parsed
 // ship. Every call fetches fresh — no memoized promise — so a failed load can
 // be retried by simply calling again. The fetch is bounded (see fetchText).
+//
+// Eden Yards (SPEC-0045) resolves ahead of the file lookup: the debug test
+// system's shipyard sells the entire ship catalog, which no sales.txt entry
+// carries.
 export async function loadShipyards(
   names: string[],
   onWarn?: (message: string) => void,
 ): Promise<Shipyard> {
+  if (names.some(isEdenShipyard)) return loadEdenStock(onWarn);
   const [salesText, shipsText] = await Promise.all([
     fetchText(SALES_URL),
     fetchText(SHIPS_URL),
