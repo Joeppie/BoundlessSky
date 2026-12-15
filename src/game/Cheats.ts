@@ -36,6 +36,7 @@ import { loadSystem } from '../data/SystemData';
 import { loadFleetDefinitions } from '../data/FleetData';
 import { Date as GameDate } from '../util/Date';
 import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
+import { isEdenSystem } from './Eden';
 
 export type CheatAction =
   | { kind: 'credits'; amount: number }
@@ -171,7 +172,11 @@ export async function resolveWarpTarget(
   } catch {
     return { ok: false, message: 'The universe index failed to load — try again.' };
   }
-  if (!universe.has(system)) {
+  // The debug exemption (SPEC-0045): Eden is never charted — it is kept out
+  // of the universe index by design — so the validation carries its name
+  // past the index test. The jump itself resolves through loadSystem, which
+  // carries the synthetic system.
+  if (!universe.has(system) && !isEdenSystem(system)) {
     return { ok: false, message: `"${system}" is not a system in the loaded universe.` };
   }
   return { ok: true, message: `Warping to ${system}.` };
