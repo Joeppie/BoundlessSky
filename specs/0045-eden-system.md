@@ -5,7 +5,8 @@ test-system that isnt even on the map for debug-jumps where we have every single
 ship for sale and every single system, for all races, and have a circle of
 asteroids going around the sun for each and every mineral. This system could be
 called eden, and is not in the game files, it just exists as debug." Status
-flips at review per the template.
+accepted at review 2026-12-15 (PR #93 review comment); the reviewing session
+did not write the diff.
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: none — Eden is debug-only content, not reference behavior. Every
