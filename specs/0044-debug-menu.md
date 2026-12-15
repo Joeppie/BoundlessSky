@@ -1,10 +1,10 @@
 # SPEC-0044 — Debug menu: set the date, warp to a system, reveal the map
 
-Status: proposed — the owner approved the workstream in advance (dispatch
+Status: accepted — the owner approved the workstream in advance (dispatch
 2026-12-15: "A debug menu where we can: change the date (to skip to main
 event/quest), warp to a system directly, temporarily reveal the entire map in
-a debug view of it, get money. (Money already exists as a cheat — keep it.)").
-Status flips at review per the template.
+a debug view of it, get money. (Money already exists as a cheat — keep it.)");
+the reviewing session accepted the diff 2026-12-15 (PR #92 review comment).
 Pin: d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: none — this is a testing tool, not reference behavior (docs/
