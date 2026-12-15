@@ -4,7 +4,8 @@ Status: proposed — the owner's ask (verbatim): "Selling minables ... can be
 done through [the shop side] and if you sell something that the planet doesnt
 normally have, that is available there until you leave the planet. Also
 hiring crew should be possible, and you can go into the spaceport." Status
-flips at review per the template.
+accepted at review 2026-12-15 (PR #94 review comment); the reviewing session
+did not write the diff.
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: docs/PARITY.md line 24 (Planet menu — `PlanetPanel.cpp`'s
