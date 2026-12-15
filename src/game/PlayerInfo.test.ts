@@ -8,6 +8,7 @@ import { PilotProfile, DEFAULT_GAMERULES } from './PilotProfile.ts';
 import { BookEntry } from './GameAction.ts';
 import { parseShip, type Ship } from './Ship.ts';
 import { parseOutfit, type Outfit } from './Outfit.ts';
+import { sellValue } from './Depreciation.ts';
 import { parseMission, type Mission } from './Mission.ts';
 import { applySaveBlob, decodeSave, encodeSave, serializePlayer } from './SaveLoad.ts';
 import { CargoHold } from './CargoHold.ts';
@@ -241,6 +242,7 @@ describe('PlayerInfo', () => {
     expect(player.sellShip({
       model: stranger, givenName: 'Other', outfits: [], boughtDay: 0,
       hold: createShipHold(stranger),
+      crew: Math.max(1, stranger.requiredCrew),
     }, CATALOG)).toBeNull();
     expect(player.account.credits).toBe(creditsBefore);
     expect(player.ships).toHaveLength(1);
@@ -1229,5 +1231,65 @@ describe('The reputation: condition — read and write (PlayerInfo.cpp:4724-4739
     expect(player.conditions.get('event: outer limits label')).toBe(1);
     player.conditions.set('language: Hai', 1);
     expect(player.conditions.get('language: Hai')).toBe(1);
+  });
+});
+
+// SPEC-0043 — the buy-back stock chain: selling at the shop puts the unit
+// in the player's stock at its record day (AddStock, PlayerInfo.cpp:3612-
+// 3637), the stock prices the buy-back (StockDepreciation().Value,
+// OutfitterPanel.cpp:513) and the takeoff clears it (PlayerInfo.cpp:1895,
+// stock.clear()) — sold outfits are buyable at that planet's outfitter
+// until departure.
+describe('The buy-back stock — sold outfits stay buyable until departure (SPEC-0043)', () => {
+  it('sells an installed outfit into the stock at its acquisition day', () => {
+    const player = makePlayer();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const owned = player.flagship()!;
+    const blaster = CATALOG.get('Energy Blaster')!;
+    player.advanceDate(10);
+    player.buyOutfit(owned, blaster);   // bought at day D + 10
+    player.advanceDate(5);              // now D + 15
+    const refund = player.sellOutfit(owned, blaster)!;
+    expect(player.stockCount('Energy Blaster')).toBe(1);
+    expect(player.stock.get('Energy Blaster')).toEqual([player.today() - 5]);
+    // The refund is the depreciated value of that acquisition (age 5 — the
+    // grace period keeps it at full value).
+    expect(refund).toBe(sellValue(blaster.cost, player.today() - 5, player.today()));
+  });
+
+  it('prices the buy-back at its record day and consumes the unit', () => {
+    const player = makePlayer();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const owned = player.flagship()!;
+    const blaster = CATALOG.get('Energy Blaster')!;
+    player.advanceDate(10);
+    player.buyOutfit(owned, blaster);
+    player.advanceDate(100);            // the stock unit is a hundred days old
+    player.sellOutfit(owned, blaster);
+    expect(player.stockCount('Energy Blaster')).toBe(1);
+    const price = player.stockPrice(blaster);
+    expect(price).toBeLessThan(blaster.cost);
+    expect(price).toBe(sellValue(blaster.cost, player.today() - 100, player.today()));
+
+    const credits = player.account.credits;
+    expect(player.buyOutfit(owned, blaster)).toBe(true);
+    expect(player.account.credits).toBe(credits - price);
+    expect(player.stockCount('Energy Blaster')).toBe(0);
+    // The bought-back unit carries the stock's record day.
+    expect(owned.outfits.find(o => o.name === 'Energy Blaster')?.boughtDay).toBe(player.today() - 100);
+  });
+
+  it('clears on takeoff (PlayerInfo.cpp:1895, stock.clear())', () => {
+    const player = makePlayer();
+    const shuttle = parseShip(findShipNode('Shuttle'));
+    player.buyShip(shuttle, 'Watchful', CATALOG);
+    const blaster = CATALOG.get('Energy Blaster')!;
+    player.buyOutfit(player.flagship()!, blaster);
+    player.sellOutfit(player.flagship()!, blaster);
+    expect(player.stockCount('Energy Blaster')).toBe(1);
+    player.takeOff();
+    expect(player.stockCount('Energy Blaster')).toBe(0);
   });
 });

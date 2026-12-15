@@ -25,6 +25,19 @@ export interface Planet {
   attributes: string[];
   // The description paragraphs, in document order.
   description: PlanetParagraph[];
+  // The port's display name (the reference's Port::DisplayName — Port.h:73):
+  // "Space_port" for a planet's default spaceport (Port.cpp:193-198) or a
+  // description-carrying nameless port node (Port.cpp:99-105), the node's
+  // name for a custom `port "name"`; empty when the planet has no port at
+  // all. The planet panel's dynamic "port name" button shows it and
+  // `Planet::HasNamedPort` (Planet.cpp:352-355) gates it on its being
+  // non-empty (SPEC-0043).
+  portName: string;
+  // The port's description paragraphs (Port::Description — the `spaceport`
+  // node's own text, Planet.cpp:271-275, and the `port` node's `description`
+  // children, Port.cpp:100-105), each under its "to display" conditions.
+  // The spaceport surface (SPEC-0043) shows them.
+  portDescription: PlanetParagraph[];
   // Named shipyards the planet sells from (e.g. ["Basic Ships"]).
   shipyards: string[];
   // Named outfitters.
@@ -65,6 +78,8 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
     landscape: '',
     attributes: [],
     description: [],
+    portName: '',
+    portDescription: [],
     shipyards: [],
     outfitters: [],
     services: new Set(),
@@ -100,15 +115,23 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
       planet.inhabited = true;
     } else if (key === 'port') {
       // The custom port node (Planet.cpp:176-177 → Port::Load): its
-      // `services` lines grant ONLY what they list (Port.cpp:79-100 — value
-      // tokens and child nodes alike; "all" grants the whole set). The
-      // node's other children — recharges and the port's own description —
-      // have no counterpart here (the recharge rates and the spaceport
-      // description text are not shown by this build's planet menu).
+      // `services` lines grant ONLY what they list (Port.cpp:79-100 —
+      // value tokens and child nodes alike; "all" grants the whole set),
+      // its name token is the port's display name (Port.cpp:42-43) and its
+      // `description` children are the port's description paragraphs
+      // (Port.cpp:100-105). The node's `recharges` have no counterpart here
+      // (the recharge rates are not shown by this build's planet menu).
       hasPortNode = true;
       planet.inhabited = true;
-      for (const grand of child.children)
-        if (grand.tokenOr(0) === 'services') loadServices(grand, planet, onWarn);
+      if (child.getSize() > 1) planet.portName = child.tokenOr(1);
+      for (const grand of child.children) {
+        const grandKey = grand.tokenOr(0);
+        if (grandKey === 'services') loadServices(grand, planet, onWarn);
+        else if (grandKey === 'description') {
+          const paragraph = loadDescription(grand, conditions, onWarn);
+          if (paragraph) planet.portDescription.push(paragraph);
+        }
+      }
     } else if (key === 'government') {
       planet.government = child.tokenOr(1);
     } else if (key === 'required reputation') {
@@ -116,13 +139,23 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
       // from -1000 to 500 in map planets.txt.
       const n = Number(child.tokenOr(1));
       if (Number.isFinite(n)) planet.requiredReputation = n;
-    } else if (key === 'spaceport' || key === 'security' || key === 'tribute' || key === 'to' || key === 'display name') {
-      // The spaceport description itself is not shown by the planet menu; its
-      // presence still marks the planet as having services (see below).
-      if (key === 'spaceport') {
-        hasSpaceportKey = true;
-        planet.inhabited = true;
+    } else if (key === 'spaceport') {
+      // The default spaceport (Planet.cpp:271-275 → Port::
+      // LoadDefaultSpaceport, Port.cpp:193-198): the display name
+      // "Space_port", every service (the grant below), and the node's own
+      // text as a description paragraph (Port::LoadDescription →
+      // Paragraphs::Load reads the node's last token). A bare node carries
+      // no text (measured: every `spaceport` in the served map planets.txt
+      // carries one).
+      hasSpaceportKey = true;
+      planet.inhabited = true;
+      planet.portName = 'Space_port';
+      if (child.getSize() > 1) {
+        const paragraph = loadDescription(child, conditions, onWarn);
+        if (paragraph) planet.portDescription.push(paragraph);
       }
+    } else if (key === 'security' || key === 'tribute' || key === 'to' || key === 'display name') {
+      // Not shown by the planet menu; their presence marks nothing here.
       continue;
     } else {
       onWarn?.(`planet "${planet.name}": unrecognized key "${key}" (line ${child.lineNumber})`);
@@ -141,6 +174,12 @@ export function parsePlanet(node: DataNode, conditions: ConditionsStore, onWarn?
       planet.services = new Set(['offers missions']);
     }
   }
+
+  // A custom port node that carries a description but no name takes the
+  // default spaceport's name (Port.cpp:100-105 — "If we have a description
+  // but no name then use the default spaceport name").
+  if (!planet.portName && planet.portDescription.length > 0)
+    planet.portName = 'Space_port';
 
   return planet;
 }

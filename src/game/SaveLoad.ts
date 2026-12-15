@@ -101,6 +101,10 @@ export interface SaveShip {
   // at accept), so the blob carries them per ship. Optional: a blob without
   // it loads empty holds (the missionDeadlines pattern).
   hold?: { missionCargo: [string, number][]; passengers: [string, number][] };
+  // The hired crew count (the reference's Ship::Save writes "crew",
+  // Ship.cpp:1356). Optional: a blob without it loads the required-crew
+  // default (SPEC-0043's starting state — the same pattern as hold).
+  crew?: number;
 }
 
 // One available job in the blob — the name plus the instantiated values
@@ -699,6 +703,9 @@ export function serializePlayer(player: PlayerInfo, scene: SaveScene, economy?: 
       givenName: s.givenName,
       boughtDay: s.boughtDay,
       outfits: s.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: o.boughtDay })),
+      // The hired crew count — the reference's Ship::Save writes it
+      // (Ship.cpp:1356).
+      crew: s.crew,
       // The ship hold's mission allocations — see SaveShip.hold. Omitted for
       // an empty hold (the reference skips the empty blocks, :5241-5244).
       hold: (() => {

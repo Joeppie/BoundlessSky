@@ -5585,3 +5585,117 @@ input, textarea {
   .options-footer { flex-wrap: wrap; }
   .options-status { order: 3; flex-basis: 100%; }
 }
+
+/* SPEC-0043 — the hiring and spaceport surfaces (the reference's
+   HiringPanel / SpaceportPanel): the same panel shell as the trading
+   screen's, the hiring table the "hiring" interface's rows. */
+.hiring-inner,
+.spaceport-inner {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.9rem;
+  width: min(760px, 100%);
+  height: min(620px, 100%);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.35), 0 20px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05);
+  backdrop-filter: blur(8px);
+  padding: clamp(0.9rem, 2vw, 1.4rem);
+  overflow: hidden;
+}
+
+.hiring-header,
+.spaceport-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.hiring-table {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.hiring-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr 1fr;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.hiring-row--head {
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  letter-spacing: 0.1em;
+  font-size: 0.8rem;
+}
+
+.hiring-cell {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+}
+
+.hiring-row--head .hiring-cell { font-size: 0.8rem; }
+
+.hiring-note {
+  margin-top: 0.8rem;
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.hiring-empty {
+  color: var(--muted-foreground, #9ab);
+  font-size: 0.9rem;
+  padding: 0.6rem 0.2rem;
+}
+
+.hiring-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.hiring-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.hiring-button {
+  padding: 0.55rem 1.1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(127, 212, 255,0.2), rgba(6, 16, 28,0.85));
+  color: var(--accent-bright);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.hiring-button.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.spaceport-description {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.spaceport-footer {
+  display: flex;
+  justify-content: flex-end;
+}

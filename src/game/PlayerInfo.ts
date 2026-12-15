@@ -137,12 +137,18 @@ export interface OwnedShip {
   boughtDay: number;
   // The ship's hold (the reference's Ship::cargo — every Ship has one,
   // Ship.h): sized to the ship's "cargo space" (Ship.cpp:1136) with bunks −
-  // required crew (DistributeCargo's SetBunks, PlayerInfo.cpp:2133/:2147 —
-  // no hired-crew model here, so the crew is the required crew). Carries the
-  // mission cargo and passengers placed at accept (takeOff's distribution
-  // retries the unplaced shares); commodities and spare outfits stay
-  // fleet-level (PlayerInfo's maps and cargo hold — the #2 reduction).
+  // required crew (DistributeCargo's SetBunks, PlayerInfo.cpp:2133/:2147).
+  // Carries the mission cargo and passengers placed at accept (takeOff's
+  // distribution retries the unplaced shares); commodities and spare outfits
+  // stay fleet-level (PlayerInfo's maps and cargo hold — the #2 reduction).
   hold: CargoHold;
+  // The hired crew count (the reference's Ship::crew, Ship.h:820 — Ship::
+  // AddCrew, Ship.cpp:3711-3714, clamps it to the bunks). The reduction:
+  // the crew starts at the required crew — the reference's Ship::Recharge
+  // tops it up to RequiredCrew on every landing (Ship.cpp:3264-3266) and the
+  // hiring panel only opens landed, so the landed state IS the starting
+  // state (SPEC-0043). No in-flight crew loss to rehire.
+  crew: number;
 }
 
 // The per-ship hold factory: the size is the ship's "cargo space" (the
@@ -1136,6 +1142,9 @@ export class PlayerInfo {
       outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
       boughtDay: day,
       hold: createShipHold(model),
+      // The crew starts at the required crew — the reference's Recharge
+      // state at landing (Ship.cpp:3264-3266; SPEC-0043).
+      crew: Math.max(1, model.requiredCrew),
     });
     return true;
   }
@@ -1233,6 +1242,9 @@ export class PlayerInfo {
       outfits: model.outfits.map(o => ({ name: o.name, count: o.count, boughtDay: day })),
       boughtDay: day,
       hold: createShipHold(model),
+      // The crew starts at the required crew — the reference's Recharge
+      // state at landing (Ship.cpp:3264-3266; SPEC-0043).
+      crew: Math.max(1, model.requiredCrew),
     };
     this.ships.push(owned);
     return owned;

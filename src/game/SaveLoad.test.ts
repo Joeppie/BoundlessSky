@@ -195,6 +195,7 @@ function restore(player: PlayerInfo, blob: SaveBlob): void {
       // The ship hold's mission allocations re-attach the way the app's
       // loadSlot does it (PlayerInfo.cpp:587-588's distribution).
       hold: createShipHold(model, entry.hold),
+      crew: entry.crew ?? Math.max(1, model.requiredCrew),
     });
   }
   const starts = [loadDefaultScenario()];
