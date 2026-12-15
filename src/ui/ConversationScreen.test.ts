@@ -211,7 +211,7 @@ describe('the flight check presentation (SPEC-0042)', () => {
     const player = new PlayerInfo();
     const model = new Ship();
     model.name = 'Model A';
-    player.ships = [{ model, givenName: 'Boss', outfits: [], boughtDay: 0, hold: createShipHold(model) }];
+    player.ships = [{ model, givenName: 'Boss', outfits: [], boughtDay: 0, hold: createShipHold(model), crew: Math.max(1, model.requiredCrew) }];
     player.firstName = 'Joep';
 
     const build = (shipOverride?: { givenName: string; modelName: string }): Map<string, string> => {

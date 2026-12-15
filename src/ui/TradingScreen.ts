@@ -24,7 +24,10 @@
 //     stock, the account), each behind the reference's confirm dialog (the
 //     "Confirm selling minables/outfits" preferences default true,
 //     Preferences.cpp:245-246; the confirm here is the screen's own overlay
-//     with the reference's OutfitSalesMessage text, :360-408);
+//     with the reference's OutfitSalesMessage text, :360-408). The split,
+//     the sell execution and the message are pure functions in
+//     src/game/OutfitSales.ts (SPEC-0043's extraction — the screen renders
+//     and keys them);
 //   - 'r' stores the hold's non-minable outfits in the planet's storage
 //     (StoreOutfitsFromCargo, :421-433 — minables stay for the sell path).
 // The button visibility conditions are the reference's (:197-208): sell
@@ -44,8 +47,12 @@ import type { PlayerInfo } from '../game/PlayerInfo';
 import type { Economy } from '../game/Economy';
 import type { Commodity } from '../data/CommoditiesData';
 import type { HarvestOutfit } from '../data/MinablesData';
-import { CreditString, MassString } from '../util/Format';
-import { sellValue } from '../game/Depreciation';
+import { MassString } from '../util/Format';
+import {
+  outfitCargoSplit as cargoSplitOf,
+  sellOutfitsOrMinables as sellCarriedOutfits,
+  salesMessage as salesMessageOf,
+} from '../game/OutfitSales';
 
 export interface TradingScreenOptions {
   audio: Audio;
@@ -160,45 +167,18 @@ export class TradingScreen implements Panel {
   }
 
   // The hold's minable / non-minable outfit totals (the reference's
-  // MinablesSizePrecise / OutfitsSizePrecise split, TradingPanel.cpp:126-127).
+  // MinablesSizePrecise / OutfitsSizePrecise split, TradingPanel.cpp:126-127
+  // — src/game/OutfitSales.ts).
   private cargoOutfitSplit(): { minables: number; outfits: number } {
-    let minables = 0;
-    let outfits = 0;
-    for (const [name, entries] of this.player.cargo.serialize()) {
-      const count = entries.reduce((sum, e) => sum + e.count, 0);
-      if (!count) continue;
-      const mass = this.player.outfitMassOf?.(name) ?? this.harvestOutfits.get(name)?.mass ?? 0;
-      if (this.harvestOutfits.get(name)?.minable) minables += count * mass;
-      else outfits += count * mass;
-    }
-    return { minables, outfits };
+    return cargoSplitOf(this.player, this.harvestOutfits);
   }
 
   // SellOutfitsOrMinables (TradingPanel.cpp:344-358): every carried outfit
   // of the chosen kind goes — the depreciated value lands in the account,
   // the units move to the buy-back stock with their record days, and the
-  // hold loses them. The reference prices through FleetDepreciation().Value;
-  // our cargo entries carry the acquisition day (CargoHold.ts), so each
-  // entry prices at its own day (src/game/Depreciation.ts).
+  // hold loses them (src/game/OutfitSales.ts).
   private sellOutfitsOrMinables(sellMinables: boolean): void {
-    const day = this.player.today();
-    const manifest = this.player.cargo.serialize();
-    for (const [name, entries] of manifest) {
-      const isMinable = this.harvestOutfits.get(name)?.minable ?? false;
-      if (sellMinables !== isMinable) continue;
-      const count = entries.reduce((sum, e) => sum + e.count, 0);
-      if (!count) continue;
-      const outfit = this.harvestOutfits.get(name);
-      const cost = outfit?.cost ?? 0;
-      let value = 0;
-      for (const entry of entries) {
-        if (!entry.count) continue;
-        value += sellValue(cost, entry.boughtDay, day) * entry.count;
-        this.player.addStock(name, entry.count, entry.boughtDay);
-      }
-      this.player.cargo.remove(name, count);
-      this.player.account.credits += value;
-    }
+    sellCarriedOutfits(this.player, this.harvestOutfits, sellMinables);
     this.render();
   }
 
@@ -231,38 +211,10 @@ export class TradingScreen implements Panel {
     this.render();
   }
 
-  // OutfitSalesMessage (TradingPanel.cpp:360-408), reduced to plain text:
-  // one kind of item reads "Sell N units of <name> for <credits>?"; several
-  // kinds read the tons line plus one line per kind (the reference lists at
-  // most 15 and folds the rest).
+  // OutfitSalesMessage (TradingPanel.cpp:360-408), reduced to plain text —
+  // src/game/OutfitSales.ts.
   private salesMessage(sellMinables: boolean): string | null {
-    const day = this.player.today();
-    const kinds: { name: string; count: number; value: number; tons: number }[] = [];
-    for (const [name, entries] of this.player.cargo.serialize()) {
-      const isMinable = this.harvestOutfits.get(name)?.minable ?? false;
-      if (sellMinables !== isMinable) continue;
-      const count = entries.reduce((sum, e) => sum + e.count, 0);
-      if (!count) continue;
-      const cost = this.harvestOutfits.get(name)?.cost ?? 0;
-      let value = 0;
-      for (const entry of entries) value += sellValue(cost, entry.boughtDay, day) * entry.count;
-      const mass = this.player.outfitMassOf?.(name) ?? this.harvestOutfits.get(name)?.mass ?? 0;
-      kinds.push({ name, count, value, tons: count * mass });
-    }
-    if (!kinds.length) return null;
-    let total = 0;
-    let tons = 0;
-    for (const kind of kinds) { total += kind.value; tons += kind.tons; }
-    if (kinds.length === 1) {
-      const kind = kinds[0];
-      return `Sell ${kind.count} ${kind.count === 1 ? 'unit' : 'units'} of ${kind.name} for ${CreditString(kind.value)}?`;
-    }
-    const lines = [`Sell ${MassString(tons)} of ${sellMinables ? 'special commodities' : 'outfits'} for ${CreditString(total)}?`];
-    kinds.sort((a, b) => b.value - a.value);
-    for (const kind of kinds.slice(0, 15))
-      lines.push(`${kind.count} ${kind.name}`);
-    if (kinds.length > 15) lines.push(`and ${kinds.length - 15} more.`);
-    return lines.join('\n');
+    return salesMessageOf(this.player, this.harvestOutfits, sellMinables);
   }
 
   // --- rendering -------------------------------------------------------------

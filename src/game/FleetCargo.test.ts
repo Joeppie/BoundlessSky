@@ -330,6 +330,7 @@ describe('ship-hold save/load (the reference\'s off-world allocations, PlayerInf
       outfits: entry.outfits.map(o => ({ ...o })),
       boughtDay: entry.boughtDay,
       hold: createShipHold(entry.model === 'Clipper' ? CLIPPER : SHUTTLE, entry.hold),
+      crew: entry.crew ?? Math.max(1, (entry.model === 'Clipper' ? CLIPPER : SHUTTLE).requiredCrew),
     }));
     applySaveBlob(restored, decoded!, { ships, start: player.startData });
     const reAccepted = mission(restored, 'Test Persist', '\tcargo "iron" 80\n\tpassengers 2\n');
@@ -355,6 +356,7 @@ describe('ship-hold save/load (the reference\'s off-world allocations, PlayerInf
       ships: blob.ships.map(s => ({
         model: SHUTTLE, givenName: s.givenName, outfits: [], boughtDay: s.boughtDay,
         hold: createShipHold(SHUTTLE),
+        crew: s.crew ?? Math.max(1, SHUTTLE.requiredCrew),
       })),
       start: player.startData,
     });

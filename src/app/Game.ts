@@ -61,6 +61,8 @@ import { Economy, type EconomySnapshot } from '../game/Economy';
 import type { OutfitMassLookup } from '../game/CargoHold';
 import { TradingScreen } from '../ui/TradingScreen';
 import { CargoScreen } from '../ui/CargoScreen';
+import { HiringScreen } from '../ui/HiringScreen';
+import { SpaceportScreen } from '../ui/SpaceportScreen';
 import { planetHasOutfitter } from '../game/Planet';
 import type { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, createShipHold, type MissionLandingEvent, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
@@ -483,11 +485,58 @@ export class Game {
       onTrade: (planet) => { void this.openTrading(planet); },
       onPlayerInfo: () => this.showScreen(this.playerInfoScreen()),
       onMissions: () => this.openMissionScreen(),
+      // The spaceport and hire crew surfaces (SPEC-0043 — the reference's
+      // planet-panel buttons at PlanetPanel.cpp:295-303 / :320-322), behind
+      // the same service gate as the shops.
+      onSpaceport: (planet) => { void this.openSpaceport(planet); },
+      onHireCrew: (planet) => { void this.openHiring(planet); },
       // Depart runs the reference's TakeOffIfReady gate (PlanetPanel.cpp:
       // 358-436) — the flight check of SPEC-0042 — and only a fleet that can
       // fly reaches the takeoff itself (handleDepart below).
       onDepart: () => { void this.handleDepart(); },
     });
+  }
+
+  // The spaceport surface (SPEC-0043 — the reference's SpaceportPanel, a
+  // panel of the planet menu opened by the port-name button / 'p' key):
+  // the same service gate as the shops — a refusal reads as a dialog back to
+  // the planet menu.
+  private async openSpaceport(planet: Planet): Promise<void> {
+    const denied = await this.serviceAccessDenied(planet);
+    if (denied) {
+      this.showScreen(new DialogScreen({
+        title: 'Spaceport',
+        text: denied,
+        onOk: () => this.enterPlanetMenu(),
+      }));
+      return;
+    }
+    this.showScreen(new SpaceportScreen({
+      audio: this.audio,
+      player: this.player,
+      planet,
+      onBack: () => this.enterPlanetMenu(),
+    }));
+  }
+
+  // The hiring surface (SPEC-0043 — the reference's HiringPanel, an overlay
+  // on the planet panel opened by the Hire Crew button / 'h' key): the same
+  // service gate as the shops.
+  private async openHiring(planet: Planet): Promise<void> {
+    const denied = await this.serviceAccessDenied(planet);
+    if (denied) {
+      this.showScreen(new DialogScreen({
+        title: 'Hire Crew',
+        text: denied,
+        onOk: () => this.enterPlanetMenu(),
+      }));
+      return;
+    }
+    this.showScreen(new HiringScreen({
+      audio: this.audio,
+      player: this.player,
+      onBack: () => this.enterPlanetMenu(),
+    }));
   }
 
   // Depart — the reference's TakeOffIfReady (PlanetPanel.cpp:358-436): the
@@ -2651,6 +2700,9 @@ export class Game {
         // restored mission list right after (syncMissionCargo, below), which
         // prunes any allocation the restored missions do not carry.
         hold: createShipHold(model, entry.hold),
+        // The hired crew count; a blob without it loads the required-crew
+        // default (SPEC-0043's starting state).
+        crew: entry.crew ?? Math.max(1, model.requiredCrew),
       });
     }
 

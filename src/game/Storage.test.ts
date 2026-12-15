@@ -291,6 +291,7 @@ describe('Sell Hull (ShipyardPanel.cpp:404-469, SellShip storeOutfits :1396-1402
     const stranger = {
       model, givenName: 'Other', outfits: [], boughtDay: 0,
       hold: createShipHold(model),
+      crew: Math.max(1, model.requiredCrew),
     };
     expect(player.sellShipHull(stranger)).toBeNull();
     expect(player.ships).toHaveLength(1);

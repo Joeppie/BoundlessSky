@@ -5,15 +5,18 @@
 // Faithful to the reference's PlanetPanel (endless-sky/source/PlanetPanel.cpp +
 // the "planet" interface): landscape image on top, the description in the
 // center, a left column of service buttons and a right column of buttons —
-// Trading, Job Board, Player Info, Shipyard, Outfitter and Depart — with the
-// same visibility rules (Depart active only when the player has a ship;
-// Shipyard/Outfitter shown for the planet's named shops; Job Board shown for
-// the planet's JobBoard port service; Trading shown for the planet's Trading
-// port service AND a system that trades — PlanetPanel.cpp:222/:295, the
-// interfaces.txt:1643-1650 "has trade" condition). Tabs, the outfit details
-// and the shipyard remain honest: unimplemented panels (Spaceport, Bank, Hire
-// Crew) are omitted rather than faked; the mission panel opens from the Job
-// Board button (the reference's job-board key, j).
+// Trading, Job Board, Player Info, Spaceport, Shipyard, Outfitter, Hire Crew
+// and Depart — with the same visibility rules (Depart active only when the
+// player has a ship; Shipyard/Outfitter shown for the planet's named shops;
+// Job Board shown for the planet's JobBoard port service; Trading shown for
+// the planet's Trading port service AND a system that trades — PlanetPanel.
+// cpp:222/:295, the interfaces.txt:1643-1650 "has trade" condition; Hire
+// Crew on the port's HireCrew service, :220-221; the spaceport's dynamic
+// "port name" button on Planet::HasNamedPort, Planet.cpp:352-355). Tabs, the
+// outfit details and the shipyard remain honest: unimplemented panels (Bank)
+// are omitted rather than faked; the mission panel opens from the Job Board
+// button (the reference's job-board key, j); the spaceport and hire crew
+// surfaces open from their buttons (SPEC-0043).
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -36,6 +39,10 @@ export interface PlanetMenuScreenOptions {
   onTrade: (planet: Planet) => void;
   onPlayerInfo: () => void;
   onMissions: () => void;
+  // The spaceport and hire crew surfaces (SPEC-0043 — the reference's
+  // SpaceportPanel / HiringPanel, opened from the planet panel).
+  onSpaceport: (planet: Planet) => void;
+  onHireCrew: (planet: Planet) => void;
   onDepart: () => void;
 }
 
@@ -50,6 +57,8 @@ export class PlanetMenuScreen {
   private onTrade: (planet: Planet) => void;
   private onPlayerInfo: () => void;
   private onMissions: () => void;
+  private onSpaceport: (planet: Planet) => void;
+  private onHireCrew: (planet: Planet) => void;
   private onDepart: () => void;
 
   private planet: Planet | null = null;
@@ -66,8 +75,10 @@ export class PlanetMenuScreen {
   private tradeButton: HTMLButtonElement;
   private playerInfoButton: HTMLButtonElement;
   private missionsButton: HTMLButtonElement;
+  private spaceportButton: HTMLButtonElement;
   private shipyardButton: HTMLButtonElement;
   private outfitterButton: HTMLButtonElement;
+  private hireCrewButton: HTMLButtonElement;
   private departButton: HTMLButtonElement;
 
   constructor(options: PlanetMenuScreenOptions) {
@@ -80,6 +91,8 @@ export class PlanetMenuScreen {
     this.onTrade = options.onTrade;
     this.onPlayerInfo = options.onPlayerInfo;
     this.onMissions = options.onMissions;
+    this.onSpaceport = options.onSpaceport;
+    this.onHireCrew = options.onHireCrew;
     this.onDepart = options.onDepart;
 
     this.element = createScreen('planet-menu-screen');
@@ -141,6 +154,23 @@ export class PlanetMenuScreen {
     this.missionsButton.addEventListener('mouseenter', () => this.audio.play('soft'));
     this.missionsButton.addEventListener('click', () => { this.audio.play('normal'); this.onMissions(); });
 
+    // The spaceport button — the reference's planet panel's dynamic "port
+    // name" button (interfaces.txt: planet, visible if "has port"; the key
+    // at PlanetPanel.cpp:295-303), shown under the planet's port display
+    // name (Planet::HasNamedPort, Planet.cpp:352-355 — SPEC-0043). The
+    // reputation half of the gate (hasAccess) is the app's service-access
+    // check, applied when the surface opens.
+    this.spaceportButton = document.createElement('button');
+    this.spaceportButton.type = 'button';
+    this.spaceportButton.className = 'planet-menu-button planet-menu-button--left planet-menu-spaceport';
+    this.spaceportButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    this.spaceportButton.addEventListener('click', () => {
+      const planet = this.planet;
+      if (!planet) return;
+      this.audio.play('normal');
+      this.onSpaceport(planet);
+    });
+
     this.shipyardButton = document.createElement('button');
     this.shipyardButton.type = 'button';
     this.shipyardButton.className = 'planet-menu-button planet-menu-button--primary planet-menu-shipyard';
@@ -165,6 +195,23 @@ export class PlanetMenuScreen {
       this.onOutfitter(planet);
     });
 
+    // The hire crew button — the reference's planet panel's "_Hire Crew"
+    // (interfaces.txt: planet, visible if "can hire crew" — the port's
+    // HireCrew service, PlanetPanel.cpp:220-221; the key at :322, SPEC-
+    // 0043). The reputation half of the gate is the app's service-access
+    // check, applied when the surface opens.
+    this.hireCrewButton = document.createElement('button');
+    this.hireCrewButton.type = 'button';
+    this.hireCrewButton.className = 'planet-menu-button planet-menu-button--depart planet-menu-hire';
+    this.hireCrewButton.innerHTML = '<span class="menu-key">H</span> Hire Crew';
+    this.hireCrewButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    this.hireCrewButton.addEventListener('click', () => {
+      const planet = this.planet;
+      if (!planet) return;
+      this.audio.play('normal');
+      this.onHireCrew(planet);
+    });
+
     this.departButton = document.createElement('button');
     this.departButton.type = 'button';
     this.departButton.className = 'planet-menu-button planet-menu-button--depart planet-menu-depart';
@@ -179,17 +226,21 @@ export class PlanetMenuScreen {
     leftCol.className = 'planet-menu-col planet-menu-col--left';
     // The reference's planet panel stacks the trade and job-board buttons
     // above Player Info (interfaces.txt:1643-1665 — the same x, Trading over
-    // Job Board over Player Info).
+    // Job Board over Player Info), and the port-name button under it (the
+    // reference stacks Bank between them — no bank here, SPEC-0043).
     leftCol.appendChild(this.tradeButton);
     leftCol.appendChild(this.missionsButton);
     leftCol.appendChild(this.playerInfoButton);
+    leftCol.appendChild(this.spaceportButton);
 
     this.descriptionEl = document.createElement('div');
     this.descriptionEl.className = 'planet-menu-center';
 
     const rightCol = document.createElement('div');
     rightCol.className = 'planet-menu-col planet-menu-col--right';
-    rightCol.append(this.shipyardButton, this.outfitterButton, this.departButton);
+    // The reference's right column: Shipyard (90), Outfitter (145), Hire
+    // Crew (200), Depart (310 — interfaces.txt: planet).
+    rightCol.append(this.shipyardButton, this.outfitterButton, this.hireCrewButton, this.departButton);
 
     const grid = document.createElement('div');
     grid.className = 'planet-menu-grid';
@@ -256,8 +307,10 @@ export class PlanetMenuScreen {
       this.tradeButton.style.display = 'none';
       this.playerInfoButton.style.display = 'none';
       this.missionsButton.style.display = 'none';
+      this.spaceportButton.style.display = 'none';
       this.shipyardButton.style.display = 'none';
       this.outfitterButton.style.display = 'none';
+      this.hireCrewButton.style.display = 'none';
       this.departButton.style.display = 'none';
       return;
     }
@@ -313,10 +366,25 @@ export class PlanetMenuScreen {
     // The job-board button gates on the planet's JobBoard service
     // (PlanetPanel.cpp:317 — the "has job board" condition, :218-219).
     this.missionsButton.style.display = planet.services.has('job board') ? '' : 'none';
+    // The spaceport button gates on the planet's named port (the reference's
+    // "has port" condition — Planet::HasNamedPort, Planet.cpp:352-355) and
+    // carries the port's display name as its label (interfaces.txt: planet,
+    // the dynamic "port name" button).
+    this.spaceportButton.style.display = planet.portName ? '' : 'none';
+    if (planet.portName) {
+      this.spaceportButton.innerHTML = '';
+      const key = document.createElement('span');
+      key.className = 'menu-key';
+      key.textContent = 'P';
+      this.spaceportButton.append(key, document.createTextNode(` ${planet.portName}`));
+    }
     this.shipyardButton.style.display = planet.shipyards.length > 0 ? '' : 'none';
     this.shipyardButton.disabled = false;
     this.outfitterButton.style.display = planet.outfitters.length > 0 ? '' : 'none';
     this.outfitterButton.disabled = false;
+    // The hire crew button gates on the port's HireCrew service (the
+    // reference's "can hire crew" condition, PlanetPanel.cpp:220-221).
+    this.hireCrewButton.style.display = planet.services.has('hire crew') ? '' : 'none';
     this.departButton.style.display = '';
     this.departButton.disabled = !hasShip;
     this.departButton.classList.toggle('is-disabled', !hasShip);
@@ -362,6 +430,23 @@ export class PlanetMenuScreen {
       && this.planet?.services.has('trading') && this.systemTrades) {
       this.audio.play('normal');
       this.onTrade(this.planet);
+      return true;
+    }
+    // The reference's planet-panel spaceport key (PlanetPanel.cpp:295-303:
+    // 'p' selects the SpaceportPanel where hasAccess and the planet has a
+    // named port; the port-name gate is here, the reputation half is the
+    // app's service-access check on open — SPEC-0043).
+    if (canonical === 'p' && !this.loading && !this.failure && this.planet?.portName) {
+      this.audio.play('normal');
+      this.onSpaceport(this.planet);
+      return true;
+    }
+    // The reference's planet-panel hire-crew key (PlanetPanel.cpp:320-322:
+    // 'h' selects the HiringPanel where hasAccess and the port's HireCrew
+    // service hold; the halves gate as the button does — SPEC-0043).
+    if (canonical === 'h' && !this.loading && !this.failure && this.planet?.services.has('hire crew')) {
+      this.audio.play('normal');
+      this.onHireCrew(this.planet);
       return true;
     }
     if (canonical === 's' && this.planet && this.planet.shipyards.length > 0) {
