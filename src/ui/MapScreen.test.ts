@@ -13,7 +13,10 @@ import { PlayerInfo } from '../game/PlayerInfo.ts';
 import { PilotProfile } from '../game/PilotProfile.ts';
 import { StartConditions } from '../game/StartConditions.ts';
 import type { MapMissionMarker } from '../game/MissionMap.ts';
-import { pointerOffsets, trianglePath, markersToDraw } from './MapScreen.ts';
+import {
+  pointerOffsets, trianglePath, markersToDraw,
+  searchIndex, findMapTarget, systemDetailRows,
+} from './MapScreen.ts';
 
 const STARTS_FILE = 'endless-sky/data/starts.txt';
 
@@ -144,5 +147,135 @@ describe('markersToDraw — the chart selection (SPEC-0040.4)', () => {
   it('drops a marker on a system off the chart — no position to draw at', () => {
     const kept = markersToDraw(universe, [marker('Off The Chart')]);
     expect(kept).toHaveLength(0);
+  });
+});
+
+// The Find facility and the service listing (SPEC-0049 — MapPanel::Find,
+// MapPanel.cpp:1075-1116, and the MapPlanetCard reads). The matching is the
+// reference's Format::Search (text/Format.cpp:1019-1026): case-insensitive
+// substring, the first hit's index.
+describe('findMapTarget — the reference MapPanel::Find', () => {
+  function entry(name: string, planetNames: string[] = []): UniverseEntry {
+    return { name, pos: { x: 0, y: 0 }, links: [], government: '', trade: [], planetNames };
+  }
+  const universe = new Map<string, UniverseEntry>([
+    ['Rutilicus', entry('Rutilicus', ['New Boston'])],
+    ['Arcturus', entry('Arcturus', ['New Greenland'])],
+    ['Menkent', entry('Menkent', ['New Austria'])],
+  ]);
+  const charted = ['Rutilicus', 'Arcturus', 'Menkent'];
+
+  it('matches a system name, case-insensitively (REQ-0049.1)', () => {
+    expect(findMapTarget('arcturus', charted, universe)).toEqual({
+      system: 'Arcturus', planet: null, index: 0,
+    });
+    // A mid-name match: "util" starts at index 1 of "Rutilicus".
+    expect(findMapTarget('util', charted, universe)).toEqual({
+      system: 'Rutilicus', planet: null, index: 1,
+    });
+  });
+
+  it('matches a planet name and selects its system (REQ-0049.1)', () => {
+    expect(findMapTarget('new boston', charted, universe)).toEqual({
+      system: 'Rutilicus', planet: 'New Boston', index: 0,
+    });
+    // "austria" starts at index 4 of "New Austria".
+    expect(findMapTarget('austria', charted, universe)).toEqual({
+      system: 'Menkent', planet: 'New Austria', index: 4,
+    });
+  });
+
+  it('the smallest match index wins across systems and planets (REQ-0049.1)', () => {
+    // "new" is a prefix of all three planets (index 0 each) — the
+    // alphabetically first planet name wins at once (the reference iterates
+    // GameData::Planets() alphabetically, :1094).
+    const match = findMapTarget('new', charted, universe);
+    expect(match).toEqual({ system: 'Menkent', planet: 'New Austria', index: 0 });
+    // A system at an equal index beats a planet (a planet only wins on a
+    // strictly smaller index — the reference's `index < bestIndex`).
+    const tie = new Map<string, UniverseEntry>([
+      ['Zeta', entry('Zeta', ['Zeta Minus'])],
+    ]);
+    expect(findMapTarget('eta', ['Zeta'], tie)).toEqual({
+      system: 'Zeta', planet: null, index: 1,
+    });
+  });
+
+  it('a prefix match wins at once — the scan stops (REQ-0049.1)', () => {
+    // "del" prefixes the system "Delta" at index 0; the planet "Delta Force"
+    // in another system never gets its turn (the reference's `if(!index)`
+    // early return, :1088).
+    const uni = new Map<string, UniverseEntry>([
+      ['Zulu', entry('Zulu', ['Delta Force'])],
+      ['Delta', entry('Delta')],
+    ]);
+    expect(findMapTarget('del', ['Zulu', 'Delta'], uni)).toEqual({
+      system: 'Delta', planet: null, index: 0,
+    });
+  });
+
+  it('an uncharted system is not a candidate — seen or revealed decides (REQ-0049.2)', () => {
+    // Offmap carries the only "offmap" match; the charted set excludes it.
+    const uni = new Map<string, UniverseEntry>([
+      ['Rutilicus', entry('Rutilicus', ['New Boston'])],
+      ['Offmap', entry('Offmap', ['Hidden World'])],
+    ]);
+    expect(findMapTarget('offmap', ['Rutilicus'], uni)).toBeNull();
+    // The planet of an uncharted system is not a candidate either.
+    expect(findMapTarget('hidden', ['Rutilicus'], uni)).toBeNull();
+    // Under the debug reveal the whole universe is charted (chartedSystems
+    // with revealAll) — the match then resolves.
+    expect(findMapTarget('offmap', ['Rutilicus', 'Offmap'], uni)).toEqual({
+      system: 'Offmap', planet: null, index: 0,
+    });
+  });
+
+  it('no match changes nothing; an empty query matches nothing (REQ-0049.3)', () => {
+    expect(findMapTarget('xyzzy', charted, universe)).toBeNull();
+    expect(findMapTarget('', charted, universe)).toBeNull();
+    expect(findMapTarget('   ', charted, universe)).toBeNull();
+  });
+
+  it('searchIndex is the reference Format::Search (REQ-0049.1)', () => {
+    expect(searchIndex('Menkent', 'menk')).toBe(0);
+    expect(searchIndex('Menkent', 'ENT')).toBe(4);
+    expect(searchIndex('Menkent', 'zk')).toBe(-1);
+  });
+});
+
+describe('systemDetailRows — the planet-service listing (REQ-0049.4)', () => {
+  const entry: UniverseEntry = {
+    name: 'Rutilicus', pos: { x: 0, y: 0 }, links: [], government: '', trade: [],
+    planetNames: ['New Boston', 'Alta Hai', 'Alta Hai'],
+  };
+
+  it('lists the system planets once each — the ringworld dedupe', () => {
+    // The reference's GeneratePlanetCards skips a planet already shown
+    // (MapDetailPanel.cpp:545/:556 — a ringworld's repeated landing points).
+    const rows = systemDetailRows(entry, null);
+    expect(rows.map(r => r.planet)).toEqual(['New Boston', 'Alta Hai']);
+  });
+
+  it('carries the shipyard/outfitter presence from the services index', () => {
+    const services = new Map([
+      ['New Boston', { hasShipyard: true, hasOutfitter: true }],
+      ['Alta Hai', { hasShipyard: false, hasOutfitter: true }],
+    ]);
+    expect(systemDetailRows(entry, services)).toEqual([
+      { planet: 'New Boston', hasShipyard: true, hasOutfitter: true },
+      { planet: 'Alta Hai', hasShipyard: false, hasOutfitter: true },
+    ]);
+  });
+
+  it('an unresolved index (null) or an unknown planet leaves the flags false', () => {
+    expect(systemDetailRows(entry, null)[0]).toEqual({
+      planet: 'New Boston', hasShipyard: false, hasOutfitter: false,
+    });
+    const rows = systemDetailRows(entry, new Map());
+    expect(rows.every(r => !r.hasShipyard && !r.hasOutfitter)).toBe(true);
+  });
+
+  it('a system the index does not carry lists nothing', () => {
+    expect(systemDetailRows(undefined, null)).toEqual([]);
   });
 });

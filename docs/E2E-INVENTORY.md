@@ -34,6 +34,7 @@ Reading the columns:
 | flight-info.spec.ts | fast | 2 | 4 | 2 | keep e2e |
 | flight.spec.ts | fast | 10 | 14 | 0 | keep e2e |
 | key-bindings.spec.ts | fast | 4 | 2 | 0 | keep e2e |
+| map-find.spec.ts | fast | 1 | 1 | 0 | keep e2e |
 | mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
 | nearest-click.spec.ts | fast | 2 | 2 | 0 | keep e2e |
 | new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
@@ -49,7 +50,7 @@ Reading the columns:
 | target-status.spec.ts | full | 1 | 5 | 0 | keep e2e |
 | traffic-combat.spec.ts | full | 1 | 5 | 0 | keep e2e |
 
-19 spec files, 55 tests: 11 fast (36 tests), 8 full (19 tests).
+20 spec files, 56 tests: 12 fast (37 tests), 8 full (19 tests).
 
 ## Per-test laws
 
@@ -119,6 +120,14 @@ Rebind → honoured in flight → persists across reload → reset restores defa
 | rebind J → K: the flight view honours K, J no longer jumps; it persists across reload; reset restores | real key input honoured in the flight view, and the rebind persists across a page reload. | keep e2e |
 | the defaults fire their commands; the freed and unmodeled keys do nothing (SPEC-0029) | real key input — the reference's default binding set under pressed and held keys in the live flight view. | keep e2e |
 | the board command flies the ship to a locked rock and opens its panel (SPEC-0030) | real key input and the real autopilot flight over the live view — a rock clicked from the field, 'b' pressed, the panel opening on arrival inside the board band. | keep e2e |
+
+#### map-find.spec.ts
+
+The star map's Find facility and the planet-service listing (SPEC-0049): the search field's key routing and the find → select → listing flow.
+
+| test | binding | verdict |
+| --- | --- | --- |
+| star map find: search a planet, see its system and its ships and outfits (SPEC-0049) | key routing into the map's search field — the map's close key must not fire while the field holds focus — real keyboard input through the app's window keydown router. | keep e2e |
 
 #### mobile.spec.ts
 

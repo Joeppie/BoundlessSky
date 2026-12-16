@@ -151,6 +151,52 @@ export function buildPlanetFacts(root: DataNode, planetSystem: Map<string, strin
   return facts;
 }
 
+// The star map's service listing (SPEC-0049): which planets sell ships and
+// which sell outfits — the reference's MapPlanetCard reads (MapPlanetCard.cpp:
+// 51-52, HasShipyard/HasOutfitter, Planet.cpp:566-570/:599-602). The
+// reference gates on a non-empty sales list AND the access condition; the
+// port's reduction is the named-key test alone — the same one the Planet
+// carries (planetHasOutfitter, src/game/Planet.ts:222-231 — no planet at this
+// pin sets an access condition), and the shop screens read the stock.
+export interface PlanetServices {
+  hasShipyard: boolean;
+  hasOutfitter: boolean;
+}
+
+// Pure build: the shipyard/outfitter presence per named planet of a parsed
+// map planets.txt root. Extracted so the loader and the tests share one
+// parse, the way buildPlanetFacts above is.
+export function buildPlanetServices(root: DataNode): Map<string, PlanetServices> {
+  const services = new Map<string, PlanetServices>();
+  for (const node of root.children) {
+    if (node.tokenOr(0) !== 'planet') continue;
+    const name = node.tokenOr(1);
+    if (!name || services.has(name)) continue;
+    let hasShipyard = false;
+    let hasOutfitter = false;
+    for (const child of node.children) {
+      const key = child.tokenOr(0);
+      if (key === 'shipyard') hasShipyard = true;
+      else if (key === 'outfitter') hasOutfitter = true;
+    }
+    services.set(name, { hasShipyard, hasOutfitter });
+  }
+  return services;
+}
+
+let planetServicesPromise: Promise<Map<string, PlanetServices>> | null = null;
+
+// The memoized services index over the same fetch as the planet facts above.
+export function loadPlanetServices(onWarn?: (message: string) => void): Promise<Map<string, PlanetServices>> {
+  if (!planetServicesPromise) {
+    const promise = loadPlanetsFile(onWarn).then(buildPlanetServices);
+    planetServicesPromise = promise;
+    // A failed attempt must not poison later attempts — the next call refetches.
+    planetServicesPromise.catch(() => { planetServicesPromise = null; });
+  }
+  return planetServicesPromise;
+}
+
 let planetFactsPromise: Promise<Map<string, PlanetFacts>> | null = null;
 
 export function loadPlanetFacts(onWarn?: (message: string) => void): Promise<Map<string, PlanetFacts>> {

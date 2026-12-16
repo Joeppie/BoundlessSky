@@ -14,8 +14,16 @@
 //     (MapPanel.cpp:733-736) with the reference's precedence;
 //   - 'm' / Escape / 'd' close it; +/- (and the wheel) zoom, drag pans — the
 //     reference's zoom ladder is 1.5^steps clamped to ±2.
-// Not modeled (docs/LIMITS.md): planet cards / orbit radar / trade prices, the
-// star-icon mode, Find, shift+click plan appending, fuel-weighted routing and
+// The discovery surface (SPEC-0049, the owner's ask 2026-12-16 — "see where
+// a ship can be bought, or an outfit"): the reference's Find facility
+// (MapPanel::Find, MapPanel.cpp:1075-1116 — name search over the charted
+// systems, then their planets, Format::Search matching, select + center, no
+// course planned) as an inline field, and the selected system's planet
+// listing with shipyard/outfitter presence (the MapPlanetCard reads,
+// MapPlanetCard.cpp:51-52, :215-219) as a text list.
+// Not modeled (docs/LIMITS.md): planet cards beyond that listing (sprites,
+// government/reputation/visited rows) / orbit radar / trade prices, the
+// star-icon mode, shift+click plan appending, fuel-weighted routing and
 // fog of war; rings draw at a fixed screen size rather than scaling with zoom.
 // The debug view (SPEC-0044, a testing tool): while the session-scoped reveal
 // flag in game/Cheats.ts holds, the map charts the ENTIRE universe — every
@@ -33,6 +41,7 @@ import { blinkMissionIndicator, type MapMissionMarker } from '../game/MissionMap
 import { planRoute, type UniverseEntry } from '../data/UniverseData';
 import { bindingMatches, normalizeKey } from '../game/KeyBindings';
 import { isDebugMapRevealed } from '../game/Cheats';
+import { loadPlanetServices, type PlanetServices } from '../data/PlanetData';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -161,6 +170,112 @@ export function chartedSystems(
   return new Set([...seen].filter(name => universe.has(name)));
 }
 
+// The reference's Format::Search (text/Format.cpp:1019-1026): the
+// case-insensitive substring match — the index of the first hit, -1 when the
+// name carries none. Exported for tests.
+export function searchIndex(name: string, query: string): number {
+  return name.toLowerCase().indexOf(query.toLowerCase());
+}
+
+export interface MapFindMatch {
+  // The system Find selects and centers.
+  system: string;
+  // The planet the query matched; null when a system name matched.
+  planet: string | null;
+  // The match index (Format::Search) — the smaller one wins.
+  index: number;
+}
+
+// The reference's MapPanel::Find (MapPanel.cpp:1075-1116): the best match
+// over the charted systems by name, then the charted systems' planets by
+// name. The reference iterates GameData's std::maps alphabetically — the
+// charted systems and the planet candidates sort the same here, so equal
+// indices resolve the same way (the alphabetically first name, systems ahead
+// of planets — a planet only beats a system on a strictly smaller index); a
+// match at index 0 (the query is a prefix of the name) wins at once, the
+// reference's `if(!index)` early return (:1088, :1104). The charted set
+// carries the reference's CanView gate (SPEC-0049.2). No course is planned —
+// the reference's Find selects and centers only. Exported for tests.
+export function findMapTarget(
+  query: string,
+  charted: Iterable<string>,
+  universe: Map<string, UniverseEntry>,
+): MapFindMatch | null {
+  const q = query.trim();
+  if (!q) return null;
+  let best: MapFindMatch | null = null;
+  const systems = [...charted].filter(name => universe.has(name)).sort();
+  for (const name of systems) {
+    const index = searchIndex(name, q);
+    if (index >= 0 && (!best || index < best.index)) {
+      best = { system: name, planet: null, index };
+      if (index === 0) return best;
+    }
+  }
+  const planets: Array<{ planet: string; system: string }> = [];
+  for (const name of systems) {
+    for (const planet of universe.get(name)!.planetNames ?? []) {
+      planets.push({ planet, system: name });
+    }
+  }
+  // GameData::Planets() iterates alphabetically by planet name; the system
+  // breaks ties the reference's one-planet-one-system data never poses.
+  planets.sort((a, b) => (a.planet === b.planet
+    ? (a.system < b.system ? -1 : a.system > b.system ? 1 : 0)
+    : (a.planet < b.planet ? -1 : 1)));
+  for (const { planet, system } of planets) {
+    const index = searchIndex(planet, q);
+    if (index >= 0 && (!best || index < best.index)) {
+      best = { system, planet, index };
+      if (index === 0) return best;
+    }
+  }
+  return best;
+}
+
+export interface MapDetailRow {
+  planet: string;
+  hasShipyard: boolean;
+  hasOutfitter: boolean;
+}
+
+// The selected system's planet listing (SPEC-0049.4 — the reference's
+// GeneratePlanetCards, MapDetailPanel.cpp:542-566, reduced to text rows):
+// the system's named planets in document order, deduped by name (the
+// reference's `shown` set, :545/:556 — a ringworld's repeated planet lists
+// once), each carrying its shipyard/outfitter presence from the services
+// index (buildPlanetServices, src/data/PlanetData.ts). The index null (not
+// loaded yet, or the load failed) leaves the flags false — the render draws
+// the name alone until it resolves. Exported for tests.
+export function systemDetailRows(
+  entry: UniverseEntry | undefined,
+  services: Map<string, PlanetServices> | null,
+): MapDetailRow[] {
+  const rows: MapDetailRow[] = [];
+  const seen = new Set<string>();
+  for (const planet of entry?.planetNames ?? []) {
+    if (seen.has(planet)) continue;
+    seen.add(planet);
+    const svc = services?.get(planet);
+    rows.push({
+      planet,
+      hasShipyard: svc?.hasShipyard ?? false,
+      hasOutfitter: svc?.hasOutfitter ?? false,
+    });
+  }
+  return rows;
+}
+
+// One service row of the detail listing — the reference's card draws the
+// "Shipyard"/"Outfitter" labels (MapPlanetCard.cpp:215-219); the port tags
+// the planet's name with them when present.
+function serviceTag(label: string): HTMLElement {
+  const tag = document.createElement('span');
+  tag.className = 'map-detail-service';
+  tag.textContent = label;
+  return tag;
+}
+
 export interface MapScreenOptions {
   audio: Audio;
   player: PlayerInfo;
@@ -200,6 +315,14 @@ export class MapScreen {
   private bannerEl: HTMLElement | null = null;
   private errorEl: HTMLElement | null = null;
   private legendEl: HTMLElement | null = null;
+  // The Find field (SPEC-0049 — the reference's MapPanel::Find dialog as an
+  // inline field) and the selected system's planet-service listing.
+  private findInput: HTMLInputElement | null = null;
+  private detailEl: HTMLElement | null = null;
+  // The shipyard/outfitter presence per planet (buildPlanetServices) —
+  // resolved async like the mission markers; the listing draws the names
+  // alone until it arrives.
+  private services: Map<string, PlanetServices> | null = null;
   // The focused system (the "view on map" jump) — centered on open.
   private focusSystem: string | null;
 
@@ -287,6 +410,35 @@ export class MapScreen {
       legendRow(JOB_UNAVAILABLE_COLOR, 'Unavailable job; cannot accept'),
     );
 
+    // The Find field (SPEC-0049) — top-left; the reference's dialog asks
+    // "Search for:", the field carries it as its placeholder. 'f' focuses it
+    // (handleKey); Enter or the button submits.
+    const findBox = document.createElement('div');
+    findBox.className = 'map-find';
+    this.findInput = document.createElement('input');
+    this.findInput.type = 'text';
+    this.findInput.className = 'map-find-input';
+    this.findInput.placeholder = 'Search for:';
+    this.findInput.spellcheck = false;
+    this.findInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.runFind();
+      }
+    });
+    const findButton = document.createElement('button');
+    findButton.type = 'button';
+    findButton.className = 'map-button';
+    findButton.textContent = 'Find';
+    findButton.addEventListener('mouseenter', () => this.audio.play('soft'));
+    findButton.addEventListener('click', () => this.runFind());
+    findBox.append(this.findInput, findButton);
+
+    // The selected system's planet-service listing (SPEC-0049.4) — below the
+    // Find field; the legend keeps the bottom-left.
+    this.detailEl = document.createElement('div');
+    this.detailEl.className = 'map-detail';
+
     const buttons = document.createElement('div');
     buttons.className = 'map-buttons';
     const done = document.createElement('button');
@@ -309,12 +461,19 @@ export class MapScreen {
     zoomOut.addEventListener('click', () => this.zoomBy(1 / 1.5));
     buttons.append(done, zoomIn, zoomOut);
 
-    this.element.append(this.bannerEl, this.errorEl, buttons, this.legendEl);
+    this.element.append(this.bannerEl, this.errorEl, buttons, this.legendEl, findBox, this.detailEl);
 
     this.checkDrive().then((has) => {
       this.hasDrive = has;
       if (!this.destroyed) this.refreshError();
     });
+    // The service listing's presence index (SPEC-0049.4) — resolved async;
+    // the listing re-renders when it arrives, names alone until then.
+    loadPlanetServices((message) => console.warn(message)).then((services) => {
+      if (this.destroyed) return;
+      this.services = services;
+      this.render();
+    }).catch((err) => console.warn('the planet services index failed to load', err));
     if (options.missionMarkers) {
       Promise.resolve(options.missionMarkers()).then((markers) => {
         if (this.destroyed) return;
@@ -486,6 +645,12 @@ export class MapScreen {
   }
 
   handleKey(event: KeyboardEvent): boolean {
+    // The Find field takes the keyboard while it holds focus (SPEC-0049.5):
+    // the map's close/zoom keys do not act on keys typed into it — the same
+    // typing guard the cheats menu's fields carry (CheatMenuScreen.handleKey).
+    const typing = event.target instanceof HTMLInputElement
+      || event.target instanceof HTMLTextAreaElement;
+    if (typing) return false;
     // The map's keys read the live bindings (SPEC-0012): the close set is
     // the MAP and ABORT bindings plus the reference's hardcoded 'd'
     // (MapPanel.cpp:775 — the port's Escape role is Abort, so the close
@@ -505,7 +670,37 @@ export class MapScreen {
       this.zoomBy(1 / 1.5);
       return true;
     }
+    // 'f' — the reference's Find key (MapPanel.cpp:808, hardcoded in KeyDown
+    // as 'd' is at :775): focus the search field (SPEC-0049.6).
+    if (canonical === 'f') {
+      this.audio.play('soft');
+      this.findInput?.focus();
+      this.findInput?.select();
+      return true;
+    }
     return false;
+  }
+
+  // The Find submission (SPEC-0049.1/.3): the best match over the charted
+  // set (findMapTarget), selected and centered without a course plotted —
+  // the reference's Find never plans (MapPanel.cpp:1075-1116 carries no
+  // distance.Plan). No match: nothing changes, as in the reference.
+  private runFind(): void {
+    const charted = chartedSystems(
+      this.universe, this.player.seenSystems, isDebugMapRevealed());
+    const match = findMapTarget(this.findInput?.value ?? '', charted, this.universe);
+    if (!match) return;
+    this.audio.play('normal');
+    this.selected = match.system;
+    const entry = this.universe.get(match.system);
+    if (entry) {
+      // The reference's CenterOnSystem (:1176-1184) — the port centers at
+      // once, as the focusSystem jump does (mountMap).
+      this.centerX = entry.pos.x;
+      this.centerY = entry.pos.y;
+    }
+    this.refreshError();
+    this.render();
   }
 
   // --- rendering ────────────────────────────────────────────────────────────
@@ -685,6 +880,7 @@ export class MapScreen {
     this.syncBlinkLoop();
 
     this.refreshBanner();
+    this.refreshDetail();
     if (this.errorEl) this.errorEl.textContent = this.routeError ?? '';
   }
 
@@ -723,6 +919,36 @@ export class MapScreen {
       if (jumps > 0) text += jumps === 1 ? ' (1 jump away)' : ` (${jumps} jumps away)`;
     }
     this.bannerEl.textContent = text;
+  }
+
+  // The selected system's planet-service listing (SPEC-0049.4 — the
+  // reference's MapPlanetCard reads as text rows, systemDetailRows above):
+  // the system name over its planets, each planet carrying its Shipyard /
+  // Outfitter rows when the services index has resolved. A selection the
+  // universe index does not carry (the debug Eden system) lists nothing.
+  private refreshDetail(): void {
+    if (!this.detailEl) return;
+    this.detailEl.innerHTML = '';
+    const entry = this.universe.get(this.selected);
+    if (!entry) {
+      this.detailEl.hidden = true;
+      return;
+    }
+    this.detailEl.hidden = false;
+    const title = document.createElement('div');
+    title.className = 'map-detail-title';
+    title.textContent = entry.name;
+    this.detailEl.append(title);
+    for (const row of systemDetailRows(entry, this.services)) {
+      const line = document.createElement('div');
+      line.className = 'map-detail-planet';
+      line.append(document.createTextNode(row.planet));
+      if (this.services) {
+        if (row.hasShipyard) line.append(serviceTag('Shipyard'));
+        if (row.hasOutfitter) line.append(serviceTag('Outfitter'));
+      }
+      this.detailEl.append(line);
+    }
   }
 
   mount(): void {
