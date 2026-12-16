@@ -325,6 +325,7 @@ describe('PlayerInfo', () => {
       attributes: {},
       weapon: {},
       licenses: [],
+      flareSprites: [], reverseFlareSprites: [], steeringFlareSprites: [],
     };
     expect(player.conditions.has('license: Navy')).toBe(false);
     expect(player.buyLicense(license)).toBe(true);

@@ -45,16 +45,18 @@
 // click surfaces, never steering. Asteroid clicks select the rock (the
 // reference's NEAREST_ASTEROID command has no player-side consumer in this
 // build — no mining).
-// The thruster flames (defect 5 — the owner: "no thruster flame behind my
-// ship", then "the flame on my scout doesnt sem properly centered"): the
+// The thruster flares (defect 5 — the owner: "no thruster flame behind my
+// ship", then "the flame on my scout doesnt sem properly centered"; the
+// owner's 2026-12-16 ask: the side thrusters go, alien effects differ): the
 // reference's engine flares (DrawFlareSprites, Ship.cpp:174-195, scaled by
 // ScaledFlareCurve's ThrustHeldFraction) at the hull's ENGINE POINTS — the
 // ship files' "engine"/"reverse engine"/"steering engine" lines (Ship.cpp:
-// 547-586, parsed in src/game/Ship.ts). The Scout declares two stern engines
-// (human/ships.txt:3591-3592) and the reference flares at both; a hull that
-// declares no engine points draws nothing in the reference (Ship.cpp:2206-
-// 2220), so this build keeps the old generic per-kind flame as a fallback
-// for the kinds a hull does not declare (documented at the flame block).
+// 547-586, parsed in src/game/Ship.ts) — drawn with the installed engines'
+// own flare sprites (SPEC-0050): human ion/plasma, pug, avgi and friends.
+// The Scout declares two stern engines (human/ships.txt:3591-3592) and the
+// reference flares at both; a hull that declares no engine points, or engines
+// stating no flare sprite for a kind, draws nothing for it (Ship.cpp:2206-
+// 2220) — no generic fallback (SPEC-0050 REQ-0050.3/.5).
 // The HUD's new pieces (the owner's UI batch): the bottom bar is restyled
 // into game-HUD segments with the status as bars (shields/hull meters, the
 // armament chips) and the long hint collapsed behind a help toggle; the
@@ -132,7 +134,8 @@ import {
 } from '../game/MissionMap';
 import type { Planet } from '../game/Planet';
 import type { System, SystemPlanet } from '../game/System';
-import type { EnginePoint } from '../game/Ship';
+import type { EnginePoint, Ship } from '../game/Ship';
+import { aggregateFlareSprites, type FlareEntry, type FlareSpriteLists } from '../game/Outfit';
 import { PLAYER_GOVERNMENT } from '../game/Politics';
 import {
   WeaponSystem,
@@ -293,7 +296,7 @@ import {
   type FlotsamItem,
 } from '../game/Harvest';
 import type { MinableInfo, HarvestOutfit } from '../data/MinablesData';
-import { asteroidSpriteFrame0, contentUrl, planetSpriteFrame0, shipSpriteFrame0, starSpriteFrame0 } from '../util/content';
+import { asteroidSpriteFrame0, contentUrl, flareSpriteFrame0, naturalSpriteSize, planetSpriteFrame0, shipSpriteFrame0, starSpriteFrame0 } from '../util/content';
 import { MassString } from '../util/Format';
 
 // A fired mission action awaiting its display panel — a timer fire (the
@@ -309,27 +312,76 @@ export interface LandableTarget {
   spec: Planet | null;
 }
 
-// One thruster flame slot — an engine point's outer (+ core, for the thrust
-// kinds) path pair, or the generic fallback anchor for a kind the hull
-// declares no points for (buildFlames).
+// One flare copy the hull draws: the kind's point × the merged flare entry ×
+// the copy index. Pure — buildFlames turns each into an <image>; the pin in
+// FlightScreen.test.ts reads the plan without the DOM.
+export interface FlareSlotPlan {
+  kind: 'forward' | 'reverse' | 'steering';
+  steeringSide: 'left' | 'right' | 'none';
+  point: EnginePoint;
+  entry: FlareEntry;
+  copy: number;
+}
+
+// The reference's DrawFlareSprites loop, pure (Ship.cpp:182-207): every
+// declared engine point of every kind draws every aggregated flare entry of
+// that kind — min(count, 3) copies per entry (Ship.cpp:190-196) — the side-
+// gated steering copy scaling by its turn's held frames (refreshFlames).
+// A kind the hull declares no points for, or whose engines state no flare
+// sprite, yields no copies (Ship.cpp:2206-2220 — SPEC-0050 REQ-0050.3/.5).
+export function flareSlotPlan(
+  model: Ship | null,
+  lists: FlareSpriteLists,
+): FlareSlotPlan[] {
+  const plan: FlareSlotPlan[] = [];
+  const addKind = (
+    kind: FlareSlotPlan['kind'],
+    points: EnginePoint[],
+    entries: FlareEntry[],
+  ): void => {
+    for (const point of points) {
+      for (const entry of entries) {
+        for (let copy = 0; copy < Math.min(entry.count, 3); ++copy) {
+          plan.push({
+            kind,
+            steeringSide: kind === 'steering'
+              && (point.steering === 'left' || point.steering === 'right')
+              ? point.steering : 'none',
+            point,
+            entry,
+            copy,
+          });
+        }
+      }
+    }
+  };
+  addKind('forward', model?.enginePoints ?? [], lists.forward);
+  // The reverse engines aim 180 at parse (Ship.cpp:562-563) — the bow flame.
+  addKind('reverse', model?.reverseEnginePoints ?? [], lists.reverse);
+  addKind('steering', model?.steeringEnginePoints ?? [], lists.steering);
+  return plan;
+}
+
+// One thruster flare slot — ONE copy of one merged flare-sprite entry drawn
+// at one declared engine point (buildFlames): the reference draws min(count,
+// 3) copies of each aggregated flare sprite at every point of the kind
+// (Ship.cpp:173-207), so a slot is one <image> element. A slot exists only
+// for a point the hull declares (Ship.cpp:2206-2220 — a kind the hull
+// declares no points for, or engines stating no flare sprite for, draws
+// nothing: SPEC-0050 REQ-0050.3/.5).
 interface FlameSlot {
   kind: 'forward' | 'reverse' | 'steering';
   steeringSide: 'left' | 'right' | 'none';
-  outer: SVGPathElement;
-  core: SVGPathElement | null;
-  // The parsed engine point (world units — halved at parse, Ship.cpp:559-
-  // 560), or null for the generic fallback.
-  point: EnginePoint | null;
-  fallback: 'stern' | 'bow' | 'side-left' | 'side-right';
-  fallbackFacing: number;
-  fallbackGimbal: number;
-  // The flare's max length/half-width in world units (the reference's flare
-  // sprite sizes; the per-point zoom multiplies them). The core rides a
-  // smaller pair (the old generic sizes, kept).
-  maxLen: number;
-  maxWid: number;
-  coreMaxLen: number | null;
-  coreMaxWid: number | null;
+  // The flare image — hidden until the kind's thrust is held.
+  img: SVGImageElement;
+  // The engine point this copy rides (world units — halved at parse,
+  // Ship.cpp:559-560). Never null.
+  point: EnginePoint;
+  // The flare node's scale (the sprite line's "scale" child, Outfit.cpp:
+  // 316-330 + Drawable.cpp:170-175) — multiplied into the base size; the
+  // per-point zoom (Ship.cpp:194) rides in point.zoom.
+  scaleX: number;
+  scaleY: number;
 }
 
 // One planet's label — the reference's PlanetLabel layer (PlanetLabel.cpp):
@@ -1521,8 +1573,9 @@ export class FlightScreen {
     this.touchButtonThrust = false;
   };
 
-  // --- the thruster flames (defect 5 — the owner: "no thruster flame behind
-  // my ship", then "the flame on my scout doesnt sem properly centered") ---
+  // --- the thruster flares (defect 5 — the owner: "no thruster flame behind
+  // my ship", then "the flame on my scout doesnt sem properly centered"; the
+  // owner's 2026-12-16 ask: no side thrusters, alien effects differ) ---
   // The reference draws engine flares at the ship's ENGINE POINTS (the ship
   // files' "engine"/"reverse engine"/"steering engine" lines, parsed in
   // src/game/Ship.ts), scaled by ScaledFlareCurve(ThrustHeldFraction(kind))
@@ -1530,23 +1583,19 @@ export class FlightScreen {
   // commanded step up to MAX_THRUST_HELD_FRAMES = 12 (Ship.cpp:99,
   // :5882-5886), -1 per step of decay (:2094-2096), fraction = held / 12
   // (ThrustHeldFraction, Ship.cpp:3812-3816), and FlareCurve's (x², x³) pair
-  // as (length, width) (Ship.cpp:159-163). Each flame slot is one engine
-  // point's outer (+ core, for the thrust kinds) path pair; a kind the hull
-  // declares no points for falls back to the generic centered flame — the
-  // reference draws nothing there (Ship.cpp:2206-2220), but the owner's feel
-  // requirement keeps every hull's thruster feedback (see buildFlames).
+  // as (width, height) (Ship.cpp:159-163, BatchDrawList.cpp:70-81). Each
+  // flame slot is one copy of one aggregated flare sprite (the installed
+  // engines' own sprites, SPEC-0050 REQ-0050.4) at one declared engine point;
+  // a kind the hull declares no points for, or whose engines state no flare
+  // sprite, draws nothing (Ship.cpp:2206-2220 — REQ-0050.3/.5: no generic
+  // stern/bow/side fallback).
   private thrustHeld = { forward: 0, reverse: 0, left: 0, right: 0 };
   // The turn command of the step that last fed the flames — the gimbal's
   // input (DrawFlareSprites: gimbalDirection = (FORWARD || BACK) × -Turn,
   // Ship.cpp:180-181).
   private flameGimbalTurn = 0;
-  // One flame path (or outer+core pair). `point` is the parsed engine point
-  // (world units, halved at parse — Ship.cpp:559-560); null = the generic
-  // fallback anchor, derived from the loaded sprite's half-height.
+  // One flare-sprite copy at one engine point (buildFlames).
   private flameSlots: FlameSlot[] = [];
-  // The ship sprite's drawn half-height in world units — the fallback flame
-  // anchors ride the loaded sprite size (buildView's load listener).
-  private shipHalfH = 17.5;
 
   // --- the mini-map (the reference's MiniMap.cpp) ----------------------------
   // The screen-space overlay group (the hud's "mini-map" point: anchor top,
@@ -2415,16 +2464,18 @@ export class FlightScreen {
       const disc = this.placeholderDisc(placement.x, placement.y, 'star');
       star.addEventListener('load', () => {
         disc.remove();
-        const w = (star as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
-        const h = (star as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
-        if (w > 0 && h > 0) {
-          const sw = w * SPRITE_WORLD_SCALE;
-          const sh = h * SPRITE_WORLD_SCALE;
-          star.setAttribute('x', String(-sw / 2));
-          star.setAttribute('y', String(-sh / 2));
-          star.setAttribute('width', String(sw));
-          star.setAttribute('height', String(sh));
-        }
+        // The natural size reads through an HTMLImageElement (SPEC-0050
+        // REQ-0050.1/.2): an SVG <image> carries no naturalWidth.
+        void naturalSpriteSize(star.getAttribute('href') ?? '').then(({ w, h }) => {
+          if (w > 0 && h > 0) {
+            const sw = w * SPRITE_WORLD_SCALE;
+            const sh = h * SPRITE_WORLD_SCALE;
+            star.setAttribute('x', String(-sw / 2));
+            star.setAttribute('y', String(-sh / 2));
+            star.setAttribute('width', String(sw));
+            star.setAttribute('height', String(sh));
+          }
+        });
       });
       this.worldGroup.append(disc, star);
     }
@@ -2506,20 +2557,24 @@ export class FlightScreen {
       const disc = this.placeholderDisc(pos.x, pos.y, 'planet');
       spriteEl.addEventListener('load', () => {
         disc.remove();
-        const w = (spriteEl as unknown as { naturalWidth?: number }).naturalWidth ?? 180;
-        const h = (spriteEl as unknown as { naturalHeight?: number }).naturalHeight ?? 180;
-        entry.sw = w * SPRITE_WORLD_SCALE;
-        entry.sh = h * SPRITE_WORLD_SCALE;
-        // Named planets are landable — record the radius for the landing gate
-        // (the reference's StellarObject::Radius: half the sprite's smaller
-        // dimension, in world units — one sprite pixel is two world units).
-        if (planet.name) {
-          const radius = (Math.min(w, h) / 2) * SPRITE_WORLD_SCALE;
-          if (radius > 0) {
-            this.planetRadii.set(planet, radius);
-            this.refreshControls();
+        // The natural size reads through an HTMLImageElement (SPEC-0050
+        // REQ-0050.2): an SVG <image> carries no naturalWidth — the old read
+        // fell back to 180 and every planet kept the nominal box's radius.
+        void naturalSpriteSize(spriteEl.getAttribute('href') ?? '').then(({ w, h }) => {
+          if (w <= 0 || h <= 0) return;
+          entry.sw = w * SPRITE_WORLD_SCALE;
+          entry.sh = h * SPRITE_WORLD_SCALE;
+          // Named planets are landable — record the radius for the landing gate
+          // (the reference's StellarObject::Radius: half the sprite's smaller
+          // dimension, in world units — one sprite pixel is two world units).
+          if (planet.name) {
+            const radius = (Math.min(w, h) / 2) * SPRITE_WORLD_SCALE;
+            if (radius > 0) {
+              this.planetRadii.set(planet, radius);
+              this.refreshControls();
+            }
           }
-        }
+        });
       });
       spriteEl.addEventListener('error', () => {
         if (planet.name) this.planetRadii.set(planet, PLANET_BOX / 2);
@@ -2544,10 +2599,14 @@ export class FlightScreen {
       const disc = this.placeholderDisc(placement.x, placement.y, 'moon');
       moon.addEventListener('load', () => {
         disc.remove();
-        const w = (moon as unknown as { naturalWidth?: number }).naturalWidth ?? 100;
-        const h = (moon as unknown as { naturalHeight?: number }).naturalHeight ?? 100;
-        moonEntry.sw = w * SPRITE_WORLD_SCALE;
-        moonEntry.sh = h * SPRITE_WORLD_SCALE;
+        // The natural size reads through an HTMLImageElement (SPEC-0050
+        // REQ-0050.2), as for the stars and planets.
+        void naturalSpriteSize(moon.getAttribute('href') ?? '').then(({ w, h }) => {
+          if (w > 0 && h > 0) {
+            moonEntry.sw = w * SPRITE_WORLD_SCALE;
+            moonEntry.sh = h * SPRITE_WORLD_SCALE;
+          }
+        });
       });
       this.worldGroup.append(disc, moon);
     }
@@ -2582,26 +2641,27 @@ export class FlightScreen {
       flagshipGlow.remove();
       // The reference draws ship sprites at half their natural size at the
       // default view zoom (Drawable.h) — one sprite pixel is two world units.
-      const w = (shipImg as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
-      const h = (shipImg as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
-      if (w > 0 && h > 0) {
-        const sw = w * SPRITE_WORLD_SCALE;
-        const sh = h * SPRITE_WORLD_SCALE;
-        shipImg.setAttribute('x', String(-sw / 2));
-        shipImg.setAttribute('y', String(-sh / 2));
-        shipImg.setAttribute('width', String(sw));
-        shipImg.setAttribute('height', String(sh));
-        // The flame attachment points ride the loaded hull size.
-        this.shipHalfH = sh / 2;
-        // The radar's flagship dot reads the drawn dimensions
-        // (Engine.cpp:2880).
-        this.flagshipSpriteSize = { w: sw, h: sh };
-        if (this.radarPlayerDot) {
-          const disc = radarDotDisc(radarDotSize(sw, sh));
-          this.radarPlayerDot.core.setAttribute('r', String(Math.max(0.4, disc.core)));
-          this.radarPlayerDot.halo.setAttribute('r', String(Math.max(0.4, disc.halo)));
+      // The natural size reads through an HTMLImageElement (SPEC-0050
+      // REQ-0050.1): an SVG <image> carries no naturalWidth — the old read
+      // left every ship at its 25×35 nominal box, stretched to it.
+      void naturalSpriteSize(shipImg.getAttribute('href') ?? '').then(({ w, h }) => {
+        if (w > 0 && h > 0) {
+          const sw = w * SPRITE_WORLD_SCALE;
+          const sh = h * SPRITE_WORLD_SCALE;
+          shipImg.setAttribute('x', String(-sw / 2));
+          shipImg.setAttribute('y', String(-sh / 2));
+          shipImg.setAttribute('width', String(sw));
+          shipImg.setAttribute('height', String(sh));
+          // The radar's flagship dot reads the drawn dimensions
+          // (Engine.cpp:2880).
+          this.flagshipSpriteSize = { w: sw, h: sh };
+          if (this.radarPlayerDot) {
+            const disc = radarDotDisc(radarDotSize(sw, sh));
+            this.radarPlayerDot.core.setAttribute('r', String(Math.max(0.4, disc.core)));
+            this.radarPlayerDot.halo.setAttribute('r', String(Math.max(0.4, disc.halo)));
+          }
         }
-      }
+      });
     });
     this.shipsGroup.append(flagshipGlow, shipImg);
     // The thruster flames — one slot per engine point, the generic fallback
@@ -2685,93 +2745,35 @@ export class FlightScreen {
   private buildFlames(): void {
     if (!this.shipsGroup) return;
     this.flameSlots = [];
-    const model = this.shipInfo?.ship ?? null;
-    const flame = (className: string): SVGPathElement => {
-      const path = document.createElementNS(SVG_NS, 'path');
-      path.setAttribute('d', 'M -1 0 Q -0.55 0.5 0 1 Q 0.55 0.5 1 0 Z');
-      path.setAttribute('class', className);
-      path.style.display = 'none';
-      return path;
-    };
-    const addSlot = (slot: Omit<FlameSlot, 'outer' | 'core'>, withCore: boolean): void => {
-      // The steering puffs keep their own class (the lighter puff colour);
-      // the thrust flames share the forward pair.
-      const outerClass = slot.kind === 'steering'
-        ? 'flight-flame flight-flame-steering'
-        : 'flight-flame flight-flame-forward';
-      const outer = flame(outerClass);
-      const core = withCore ? flame('flight-flame flight-flame-core') : null;
-      this.shipsGroup!.append(outer, ...(core ? [core] : []));
-      this.flameSlots.push({ ...slot, outer, core });
-    };
-    // The forward engines — the stern flames (the reference draws up to three
-    // copies per flare when several engines share one, Ship.cpp:190-196; one
-    // path per point here).
-    const forwardPoints = model?.enginePoints ?? [];
-    if (forwardPoints.length > 0) {
-      for (const point of forwardPoints) {
-        addSlot({
-          kind: 'forward', steeringSide: 'none', point,
-          fallback: 'stern', fallbackFacing: 0, fallbackGimbal: 0,
-          maxLen: 14, maxWid: 3.5, coreMaxLen: 9, coreMaxWid: 2,
-        }, true);
-      }
-    } else {
-      // The generic fallback — the pre-engine-point placement.
-      addSlot({
-        kind: 'forward', steeringSide: 'none', point: null,
-        fallback: 'stern', fallbackFacing: 0, fallbackGimbal: 14,
-        maxLen: 14, maxWid: 3.5, coreMaxLen: 9, coreMaxWid: 2,
-      }, true);
-    }
-    // The reverse engines — the bow flames (facing 180 at parse, Ship.cpp:
-    // 562-563).
-    const reversePoints = model?.reverseEnginePoints ?? [];
-    if (reversePoints.length > 0) {
-      for (const point of reversePoints) {
-        addSlot({
-          kind: 'reverse', steeringSide: 'none', point,
-          fallback: 'bow', fallbackFacing: 180, fallbackGimbal: -14,
-          maxLen: 10, maxWid: 3, coreMaxLen: 6.5, coreMaxWid: 1.7,
-        }, true);
-      }
-    } else {
-      addSlot({
-        kind: 'reverse', steeringSide: 'none', point: null,
-        fallback: 'bow', fallbackFacing: 180, fallbackGimbal: -14,
-        maxLen: 10, maxWid: 3, coreMaxLen: 6.5, coreMaxWid: 1.7,
-      }, true);
-    }
-    // The steering engines — the turn puffs, gated per side (Ship.cpp:200-
-    // 207: LEFT scales by the left turn's held frames, RIGHT by the right's,
-    // NONE by the forward thrust's).
-    const steeringPoints = model?.steeringEnginePoints ?? [];
-    if (steeringPoints.length > 0) {
-      for (const point of steeringPoints) {
-        addSlot({
-          kind: 'steering',
-          steeringSide: point.steering === 'left' || point.steering === 'right'
-            ? point.steering : 'none',
-          point,
-          fallback: point.x < 0 ? 'side-left' : 'side-right',
-          // The generic puffs' facing (the reference's data aims theirs).
-          fallbackFacing: point.steering === 'right' ? -90 : 90,
-          fallbackGimbal: 0,
-          maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
-        }, false);
-      }
-    } else {
-      // The generic side puffs (the turn feedback the owner tested).
-      addSlot({
-        kind: 'steering', steeringSide: 'left', point: null,
-        fallback: 'side-left', fallbackFacing: 90, fallbackGimbal: 0,
-        maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
-      }, false);
-      addSlot({
-        kind: 'steering', steeringSide: 'right', point: null,
-        fallback: 'side-right', fallbackFacing: -90, fallbackGimbal: 0,
-        maxLen: 5, maxWid: 2, coreMaxLen: null, coreMaxWid: null,
-      }, false);
+    // The installed engines' stated flare sprites, aggregated per installed
+    // count (the reference's Outfit::Add, Outfit.cpp:694-700) — the effects
+    // each race's engines draw (SPEC-0050 REQ-0050.4): human ion/plasma,
+    // pug, avgi (scaled), and friends.
+    const lists = aggregateFlareSprites(this.shipInfo?.outfits ?? []);
+    for (const { kind, steeringSide, point, entry } of flareSlotPlan(this.shipInfo?.ship ?? null, lists)) {
+      const img = document.createElementNS(SVG_NS, 'image');
+      img.setAttribute('class', 'flight-flare');
+      img.style.display = 'none';
+      this.setSpriteFrame0(img, flareSpriteFrame0(entry.sprite));
+      // The base size: half the natural pixels (Drawable.h:88-90) × the
+      // point's zoom (Ship.cpp:194) × the node's scale (the sprite line's
+      // "scale" child, Drawable.cpp:170-175). The per-frame curve rides the
+      // transform (refreshFlames). The natural size reads through an
+      // HTMLImageElement on whichever candidate loaded (SPEC-0050
+      // REQ-0050.1).
+      img.addEventListener('load', () => {
+        void naturalSpriteSize(img.getAttribute('href') ?? '').then(({ w, h }) => {
+          if (w <= 0 || h <= 0) return;
+          const bw = w * SPRITE_WORLD_SCALE * point.zoom * entry.scaleX;
+          const bh = h * SPRITE_WORLD_SCALE * point.zoom * entry.scaleY;
+          img.setAttribute('x', String(-bw / 2));
+          img.setAttribute('y', String(-bh / 2));
+          img.setAttribute('width', String(bw));
+          img.setAttribute('height', String(bh));
+        });
+      });
+      this.shipsGroup!.append(img);
+      this.flameSlots.push({ kind, steeringSide, img, point, scaleX: entry.scaleX, scaleY: entry.scaleY });
     }
   }
 
@@ -4556,19 +4558,20 @@ export class FlightScreen {
       glow.remove();
       // The reference draws ship sprites at half their natural size at the
       // default view zoom (Drawable.h) — one sprite pixel is two world
-      // units, the same as the player's ship.
-      const w = (img as unknown as { naturalWidth?: number }).naturalWidth ?? 0;
-      const h = (img as unknown as { naturalHeight?: number }).naturalHeight ?? 0;
-      if (w > 0 && h > 0) {
-        const sw = w * SPRITE_WORLD_SCALE;
-        const sh = h * SPRITE_WORLD_SCALE;
-        img.setAttribute('x', String(-sw / 2));
-        img.setAttribute('y', String(-sh / 2));
-        img.setAttribute('width', String(sw));
-        img.setAttribute('height', String(sh));
-        // The radar's dot size reads the drawn dimensions (Engine.cpp:2880).
-        this.trafficSpriteSizes.set(ship, { w: sw, h: sh });
-      }
+      // units, the same as the player's ship. The natural size reads through
+      // an HTMLImageElement (SPEC-0050 REQ-0050.1), as for the flagship.
+      void naturalSpriteSize(img.getAttribute('href') ?? '').then(({ w, h }) => {
+        if (w > 0 && h > 0) {
+          const sw = w * SPRITE_WORLD_SCALE;
+          const sh = h * SPRITE_WORLD_SCALE;
+          img.setAttribute('x', String(-sw / 2));
+          img.setAttribute('y', String(-sh / 2));
+          img.setAttribute('width', String(sw));
+          img.setAttribute('height', String(sh));
+          // The radar's dot size reads the drawn dimensions (Engine.cpp:2880).
+          this.trafficSpriteSizes.set(ship, { w: sw, h: sh });
+        }
+      });
     });
     group.append(glow, img);
     this.trafficGroup?.appendChild(group);
@@ -8179,23 +8182,26 @@ export class FlightScreen {
     const slots = this.flameSlots;
     if (slots.length === 0) return;
     const held = this.thrustHeld;
-    const key = `${held.forward},${held.reverse},${held.left},${held.right},${this.flameGimbalTurn},${this.shipHalfH.toFixed(2)}`;
+    const key = `${held.forward},${held.reverse},${held.left},${held.right},${this.flameGimbalTurn}`;
     if (key === this.lastFlameKey) return;
     this.lastFlameKey = key;
-    const curve = (frames: number): { len: number; wid: number } | null => {
+    // The reference's FlareCurve (Ship.cpp:160-165): the held fraction
+    // squared scales the flare's width, cubed its height (the sprite's
+    // HEIGHT axis runs along the flare direction, BatchDrawList.cpp:132-
+    // 133 — the image's local y).
+    const curve = (frames: number): { wid: number; len: number } | null => {
       if (frames <= 0) return null;
       const x = frames / MAX_THRUST_HELD;
-      return { len: x * x, wid: x * x * x };
+      return { wid: x * x, len: x * x * x };
     };
     const thrusting = held.forward > 0 || held.reverse > 0;
     // The gimbal's direction (Ship.cpp:180-181): -Turn while thrusting.
     const gimbalDir = thrusting ? -this.flameGimbalTurn : 0;
-    const halfH = this.shipHalfH;
     // The reference's exclusivity: the forward branch wins while its frames
     // are held (Ship.cpp:2210-2215).
     const forwardActive = held.forward > 0;
     for (const slot of slots) {
-      let scale: { len: number; wid: number } | null = null;
+      let scale: { wid: number; len: number } | null = null;
       if (slot.kind === 'forward') scale = forwardActive ? curve(held.forward) : null;
       else if (slot.kind === 'reverse') scale = (!forwardActive && held.reverse > 0) ? curve(held.reverse) : null;
       else if (slot.steeringSide === 'left') scale = curve(held.left);
@@ -8203,34 +8209,21 @@ export class FlightScreen {
       // A steering point with no side scales by the forward thrust's frames
       // (Ship.cpp:200-202 — the NONE arm draws thrustScale).
       else scale = curve(held.forward);
-      // The anchor: the engine point (world units), or the generic fallback
-      // derived from the loaded sprite's half-height.
       const point = slot.point;
-      const tx = point ? point.x : slot.fallback === 'side-left' ? -8 : slot.fallback === 'side-right' ? 8 : 0;
-      const ty = point ? point.y
-        : slot.fallback === 'stern' ? halfH - 2
-        : slot.fallback === 'bow' ? -(halfH - 2)
-        : halfH * 0.4;
-      const facing = point ? point.facing : slot.fallbackFacing;
-      const gimbalDeg = point ? point.gimbal : slot.fallbackGimbal;
-      const zoom = point ? point.zoom : 1;
-      const rot = facing + gimbalDir * gimbalDeg;
-      const place = (el: SVGPathElement, maxLen: number, maxWid: number): void => {
-        if (!scale) {
-          el.style.display = 'none';
-          return;
-        }
-        el.style.display = '';
-        const len = (maxLen * scale.len * zoom).toFixed(2);
-        const wid = (maxWid * scale.wid * zoom).toFixed(2);
-        el.setAttribute(
-          'transform',
-          `translate(${tx.toFixed(2)}, ${ty.toFixed(2)}) rotate(${rot.toFixed(1)}) scale(${wid}, ${len})`,
-        );
-      };
-      place(slot.outer, slot.maxLen, slot.maxWid);
-      if (slot.core && slot.coreMaxLen !== null && slot.coreMaxWid !== null)
-        place(slot.core, slot.coreMaxLen, slot.coreMaxWid);
+      // The flare's aim: the point's facing plus the gimbal swing
+      // (Ship.cpp:182-184). The centered image's local +y is the tail
+      // direction at rot 0 — the teardrop's tip direction was.
+      const rot = point.facing + gimbalDir * point.gimbal;
+      if (!scale) {
+        slot.img.style.display = 'none';
+        continue;
+      }
+      slot.img.style.display = '';
+      slot.img.setAttribute(
+        'transform',
+        `translate(${point.x.toFixed(2)}, ${point.y.toFixed(2)}) rotate(${rot.toFixed(1)}) `
+          + `scale(${scale.wid.toFixed(4)}, ${scale.len.toFixed(4)})`,
+      );
     }
   }
 

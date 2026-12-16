@@ -26,6 +26,25 @@ export interface Outfit {
   // on them. (No human-faction outfit requires one at the pin — the avgi and
   // coalition files do; the parse is the reference's regardless.)
   licenses: string[];
+  // The thruster flare sprites the engine states — the reference's "flare
+  // sprite" / "reverse flare sprite" / "steering flare sprite" keys
+  // (Outfit.cpp:316-330), each a sprite family plus the sprite node's optional
+  // "scale" child (Drawable.cpp:170-175: one value for both axes, a second
+  // positive value for Y). The flight view draws them at the hull's engine
+  // points (DrawFlareSprites, Ship.cpp:173-207); the engines the reference
+  // aggregates per installed count are these (Outfit.cpp:694-700).
+  flareSprites: FlareSprite[];
+  reverseFlareSprites: FlareSprite[];
+  steeringFlareSprites: FlareSprite[];
+}
+
+// One stated flare sprite: the family name (content-relative under images/)
+// and the node's scale (1,1 when unstated — the avgi engines scale theirs,
+// avgi outfits.txt:362-594).
+export interface FlareSprite {
+  sprite: string;
+  scaleX: number;
+  scaleY: number;
 }
 
 // Pure parse: read an outfit node into an Outfit. Exported so tests can feed
@@ -40,6 +59,9 @@ export function parseOutfit(node: DataNode, onWarn?: (message: string) => void):
     attributes: {},
     weapon: {},
     licenses: [],
+    flareSprites: [],
+    reverseFlareSprites: [],
+    steeringFlareSprites: [],
   };
 
   for (const child of node.children) {
@@ -65,6 +87,25 @@ export function parseOutfit(node: DataNode, onWarn?: (message: string) => void):
         const n = Number(wChild.tokenOr(1));
         if (Number.isFinite(n)) outfit.weapon[wk] = n;
       }
+    } else if (
+      key === 'flare sprite' || key === 'reverse flare sprite' || key === 'steering flare sprite'
+    ) {
+      // The reference's flare-sprite keys (Outfit.cpp:316-330): the value is
+      // the sprite family; the indented children carry the animation's frame
+      // rate (not run — SPEC-0050 Deviations) and the optional "scale"
+      // (Drawable.cpp:170-175: one value for both axes, a second positive
+      // value for Y).
+      const flare: FlareSprite = { sprite: child.tokenOr(1), scaleX: 1, scaleY: 1 };
+      for (const grand of child.children) {
+        if (grand.tokenOr(0) === 'scale' && grand.getSize() >= 2) {
+          const sx = grand.value(1);
+          flare.scaleX = sx;
+          flare.scaleY = grand.getSize() >= 3 && grand.value(2) > 0 ? grand.value(2) : sx;
+        }
+      }
+      if (key === 'flare sprite') outfit.flareSprites.push(flare);
+      else if (key === 'reverse flare sprite') outfit.reverseFlareSprites.push(flare);
+      else outfit.steeringFlareSprites.push(flare);
     } else if (key === 'licenses') {
       // Inline values after the key, then the indented list — the reference's
       // Outfit license parsing (Outfit.cpp:385-396). Dedupe, like
@@ -84,6 +125,45 @@ export function parseOutfit(node: DataNode, onWarn?: (message: string) => void):
   // The weapon child's attributes are already stored flat; the weapons file's
   // "weapon" sub-block wraps numeric attributes in quotes — handled above.
   return outfit;
+}
+
+// One merged flare entry: the family + scale with the installed counts that
+// state it (the reference's pair<Drawable, int> — AddFlareSprites
+// Outfit.cpp:189-199 merges by sprite + scale, summing the counts).
+export interface FlareEntry {
+  sprite: string;
+  scaleX: number;
+  scaleY: number;
+  count: number;
+}
+
+// The reference's flare-sprite aggregation (Outfit::Add, Outfit.cpp:694-700:
+// every installed outfit's stated sprites go through AddFlareSprites): the
+// three lists the flight view draws per engine kind (Ship.cpp:2206-2220).
+export interface FlareSpriteLists {
+  forward: FlareEntry[];
+  reverse: FlareEntry[];
+  steering: FlareEntry[];
+}
+
+const flareKey = (e: { sprite: string; scaleX: number; scaleY: number }): string =>
+  `${e.sprite}|${e.scaleX}|${e.scaleY}`;
+
+export function aggregateFlareSprites(
+  installed: readonly { outfit: Outfit; count: number }[],
+): FlareSpriteLists {
+  const lists: FlareSpriteLists = { forward: [], reverse: [], steering: [] };
+  const add = (list: FlareEntry[], flare: FlareSprite, count: number): void => {
+    const existing = list.find(e => flareKey(e) === flareKey(flare));
+    if (existing) existing.count += count;
+    else list.push({ sprite: flare.sprite, scaleX: flare.scaleX, scaleY: flare.scaleY, count });
+  };
+  for (const { outfit, count } of installed) {
+    for (const flare of outfit.flareSprites) add(lists.forward, flare, count);
+    for (const flare of outfit.reverseFlareSprites) add(lists.reverse, flare, count);
+    for (const flare of outfit.steeringFlareSprites) add(lists.steering, flare, count);
+  }
+  return lists;
 }
 
 // Read a fresh list of outfits from one parsed file's root node.

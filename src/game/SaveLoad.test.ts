@@ -155,6 +155,7 @@ function buildPlayer(): PlayerInfo {
     attributes: {},
     weapon: {},
     licenses: [],
+    flareSprites: [], reverseFlareSprites: [], steeringFlareSprites: [],
   };
   player.buyLicense(license);
 

@@ -3078,10 +3078,9 @@ button { font-family: inherit; }
    The flames are children of the ship group, so they rotate and
    landing-scale with the hull; the per-frame transform places, rotates and
    scales them. */
-.flight-flame { pointer-events: none; }
-.flight-flame-forward { fill: #ff8a2a; opacity: 0.8; }
-.flight-flame-core { fill: #ffd76a; opacity: 0.95; }
-.flight-flame-steering { fill: #ffb35c; opacity: 0.7; }
+/* The thruster flares are the engines' own flare sprites (SPEC-0050): image
+   elements at the hull's engine points, pointer-transparent. */
+.flight-flare { pointer-events: none; }
 
 .flight-hud {
   grid-row: 3;
