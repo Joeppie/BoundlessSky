@@ -16,7 +16,7 @@ are public domain or under permissive Creative Commons licenses.
 
 ## Repo layout
 
-- `endless-sky/` — the EndlessSky source tree, as a git submodule (pinned to the latest stable release). Do not edit it in place; our changes live in this repo. See [docs/DESIGN.md](docs/DESIGN.md).
+- `endless-sky/` — the EndlessSky source tree, as a git submodule, pinned explicitly to the **v0.11.4 release tag** (commit `406661ebc`) — release tags only, never upstream `master`. Do not edit it in place; our changes live in this repo. See [docs/DESIGN.md](docs/DESIGN.md) §7.
 - `docs/` — the design document, the scaffold (implementation list), the parity
   matrix, the honest limits, the fidelity-audit backlog ([docs/AUDIT.md](docs/AUDIT.md))
   and project notes.
