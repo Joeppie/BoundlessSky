@@ -1,4 +1,5 @@
-// Eden — the debug test system (SPEC-0045). Headless: the real data files are
+// Eden — the debug test system (SPEC-0045) and its test-world upgrades
+// (SPEC-0047: the outfitter). Headless: the real data files are
 // read from the served tree and parsed with the loaders' pure functions (the
 // SystemData.test.ts pattern); the loader hooks ride a mocked fetch layer (the
 // GovernmentData.test.ts pattern).
@@ -10,11 +11,13 @@ import { parseMinables, parseHarvestOutfits } from '../data/MinablesData.ts';
 import { buildShipCatalog, SHIP_FILES } from '../data/FleetData.ts';
 import { indexUniverse, indexPlanetsToSystems } from '../data/UniverseData.ts';
 import { parseStarMasses } from '../data/StarsData.ts';
+import { parseOutfit, type Outfit } from './Outfit.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
 import { buildScene } from './SystemScene.ts';
 import { Date } from '../util/Date.ts';
 import {
   EDEN_DEPARTURE_DISTANCE,
+  EDEN_OUTFITTER_NAME,
   EDEN_PLANET_DISTANCE,
   EDEN_PLANET_LANDSCAPE,
   EDEN_PLANET_NAME,
@@ -30,6 +33,7 @@ import {
   buildEdenShipyardStock,
   buildEdenSystem,
   edenRings,
+  isEdenOutfitter,
   isEdenPlanet,
   isEdenShipyard,
   isEdenSystem,
@@ -49,6 +53,21 @@ const outfits = parseHarvestOutfits(harvestRoot);
 const minerals = [...outfits.values()].filter(o => o.minable).map(o => o.name);
 const rings = edenRings(minables, outfits);
 const eden = buildEdenSystem(minables, outfits);
+
+// The outfit catalog the outfitter loader reads (the four files), parsed
+// headless with the pure parser (the ship-file pattern below).
+const OUTFIT_FILES = ['human/outfits.txt', 'human/weapons.txt', 'human/engines.txt', 'human/power.txt'];
+const buildOutfitCatalog = (): Map<string, Outfit> => {
+  const catalog = new Map<string, Outfit>();
+  for (const file of OUTFIT_FILES) {
+    for (const node of parseData(read(file)).children) {
+      if (node.tokenOr(0) !== 'outfit') continue;
+      const outfit = parseOutfit(node);
+      if (outfit.name) catalog.set(outfit.name, outfit);
+    }
+  }
+  return catalog;
+};
 
 describe('Eden rings (the real harvesting.txt)', () => {
   it('carries one ring per mineral, each ring\'s minable dropping it', () => {
@@ -139,16 +158,19 @@ describe('Eden system shape (REQ-0045.1/.5/.6)', () => {
     expect(isEdenPlanet('New Boston')).toBe(false);
     expect(isEdenShipyard(EDEN_SHIPYARD_NAME)).toBe(true);
     expect(isEdenShipyard('Basic Ships')).toBe(false);
+    expect(isEdenOutfitter(EDEN_OUTFITTER_NAME)).toBe(true);
+    expect(isEdenOutfitter('Basic Outfits')).toBe(false);
   });
 });
 
-describe('Eden planet spec (REQ-0045.3)', () => {
+describe('Eden planet spec (REQ-0045.3, REQ-0047.3)', () => {
   const planet = buildEdenPlanet(new ConditionsStore());
 
-  it('is landable with a spaceport and the Eden shipyard', () => {
+  it('is landable with a spaceport, the Eden shipyard and the Eden outfitter', () => {
     expect(planet.name).toBe(EDEN_PLANET_NAME);
     expect(planet.inhabited).toBe(true);
     expect(planet.shipyards).toEqual([EDEN_SHIPYARD_NAME]);
+    expect(planet.outfitters).toEqual([EDEN_OUTFITTER_NAME]);
     expect(planet.landscape).toBe(EDEN_PLANET_LANDSCAPE);
     // A bare `spaceport` key grants every service (Port.cpp:193-198).
     expect([...planet.services].sort()).toEqual(
@@ -202,10 +224,13 @@ describe('Eden is off the chart (REQ-0045.4)', () => {
     )).toBe(false);
   });
 
-  it('never names a shipyard in sales.txt', () => {
+  it('never names a shipyard or an outfitter in sales.txt', () => {
     const salesRoot = parseData(read('human/sales.txt'));
     expect(salesRoot.children.some(
       n => n.tokenOr(0) === 'shipyard' && n.tokenOr(1) === EDEN_SHIPYARD_NAME,
+    )).toBe(false);
+    expect(salesRoot.children.some(
+      n => n.tokenOr(0) === 'outfitter' && n.tokenOr(1) === EDEN_OUTFITTER_NAME,
     )).toBe(false);
   });
 });
@@ -271,6 +296,7 @@ describe('the loaders resolve Eden', () => {
     const planet = await loadPlanet('Eden Prime', new ConditionsStore());
     expect(planet.name).toBe(EDEN_PLANET_NAME);
     expect(planet.shipyards).toEqual([EDEN_SHIPYARD_NAME]);
+    expect(planet.outfitters).toEqual([EDEN_OUTFITTER_NAME]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -284,6 +310,27 @@ describe('the loaders resolve Eden', () => {
     const urls = fetchMock.mock.calls.map(c => c[0] as string);
     expect(urls).not.toContain('data/human/sales.txt');
     expect(urls.every(u => SHIP_FILES.includes(u))).toBe(true);
+  });
+
+  it('loadOutfitterStock(["Eden Outfitter"]) sells the full catalog without sales.txt', async () => {
+    vi.resetModules();
+    const { loadOutfitterStock, loadOutfitCategories } = await import('../data/OutfitterData.ts');
+    const stock = await loadOutfitterStock([EDEN_OUTFITTER_NAME]);
+    const catalog = buildOutfitCatalog();
+    // The stock IS the catalog: every outfit, once each.
+    const names = [...stock.values()].flat().map(o => o.name);
+    expect(names).toHaveLength(catalog.size);
+    expect(new Set(names)).toEqual(new Set(catalog.keys()));
+    // Grouped in the loaded category order; a category categories.txt does
+    // not list (an empty category reads as 'Other') rides after, as
+    // groupStockByCategory orders it.
+    const categories = await loadOutfitCategories();
+    const keys = [...stock.keys()];
+    expect(keys.filter(c => categories.includes(c))).toEqual(categories.filter(c => stock.has(c)));
+    const listedCount = keys.filter(c => categories.includes(c)).length;
+    expect(keys.slice(listedCount).every(c => !categories.includes(c))).toBe(true);
+    const urls = fetchMock.mock.calls.map(c => c[0] as string);
+    expect(urls).not.toContain('data/human/sales.txt');
   });
 
   it('the hook payloads build the same Eden the pure builders build', async () => {
