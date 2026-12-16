@@ -1,6 +1,8 @@
 # SPEC-0046 — Eden test scenario, cheats flag and the Eden wormhole
 
-Status: proposed
+Status: accepted — the owner approved the workstream in advance (dispatch
+2026-12-16); the reviewing session accepted the diff 2026-12-16 (PR #95 review
+comment) and drove the wormhole end-to-end headlessly (Eden → Holeb → Eden).
 
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
