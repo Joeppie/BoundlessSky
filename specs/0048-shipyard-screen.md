@@ -1,6 +1,8 @@
 # SPEC-0048 — Shipyard screen: ES-like selection, the flyability gate, double-click buy with confirmation, the Enter path, and the search filter
 
-Status: proposed
+Status: accepted — the owner approved the workstream in advance (dispatch
+2026-12-16); the reviewing session accepted the diff 2026-12-16 (PR #98 review
+comment).
 
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
