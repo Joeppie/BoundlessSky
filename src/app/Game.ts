@@ -231,11 +231,14 @@ export class Game {
       return;
     }
     this.starting = true;
-    this.ensureData().then(data => {
-      // The Eden test scenario (SPEC-0046) rides the picker as one more
+    this.ensureData().then(async data => {
+      // The Eden test scenario (SPEC-0046/0047) rides the picker as one more
       // unlocked scenario — clearly labelled a test. The file scenarios stay
       // untouched; the spread copy keeps the memoized LoadedGameData clean.
-      const starts = [...data.starts, buildEdenTestScenario(data.globalConditions, new ConditionsStore())];
+      // The outfit catalog (memoized) feeds the scenario's license grant:
+      // every license in the catalog is set at start (SPEC-0047).
+      const catalog = await loadOutfitCatalog((m) => console.warn(m));
+      const starts = [...data.starts, buildEdenTestScenario(data.globalConditions, new ConditionsStore(), catalog)];
       this.showScreen(new StartConditionsScreen(
         this.audio,
         { ...data, starts },

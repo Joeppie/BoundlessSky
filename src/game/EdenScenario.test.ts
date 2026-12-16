@@ -1,14 +1,16 @@
-// The Eden test scenario, the cheats flag and the Eden wormhole (SPEC-0046).
-// Headless: the real data files are read from the served tree and parsed with
-// the loaders' pure functions (the Eden.test.ts pattern); the loader hooks
-// ride a mocked fetch layer.
+// The Eden test scenario, the cheats flag and the Eden wormhole (SPEC-0046),
+// plus the scenario's test upgrades (SPEC-0047: 1B credits, every license
+// granted at start). Headless: the real data files are read from the served
+// tree and parsed with the loaders' pure functions (the Eden.test.ts
+// pattern); the loader hooks ride a mocked fetch layer.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from '../data/DataParser.ts';
 import { parseMinables, parseHarvestOutfits } from '../data/MinablesData.ts';
 import { ConditionsStore } from './ConditionsStore.ts';
-import { PlayerInfo } from './PlayerInfo.ts';
+import { PlayerInfo, licenseRoot } from './PlayerInfo.ts';
+import { parseOutfit, type Outfit } from './Outfit.ts';
 import { StartConditions } from './StartConditions.ts';
 import { cheatMenuAllowed } from './Cheats.ts';
 import { isDebugCheatsEnabled, setDebugCheatsEnabled } from './DebugCheats.ts';
@@ -30,6 +32,7 @@ import {
   buildEdenTestScenario,
   buildEdenTestStartNode,
   buildEdenWormholePlanet,
+  edenLicenseRoots,
   isEdenTestScenario,
 } from './Eden.ts';
 
@@ -41,6 +44,19 @@ const harvestRoot = parseData(read('harvesting.txt'));
 const minables = parseMinables(harvestRoot);
 const outfits = parseHarvestOutfits(harvestRoot);
 
+// The outfit catalog the outfitter loader reads (the four files), parsed
+// headless with the pure parser — the scenario fixture and the grant test run
+// over the real data (the ShipyardData ship-file pattern).
+const OUTFIT_FILES = ['human/outfits.txt', 'human/weapons.txt', 'human/engines.txt', 'human/power.txt'];
+const catalog = new Map<string, Outfit>();
+for (const file of OUTFIT_FILES) {
+  for (const node of parseData(read(file)).children) {
+    if (node.tokenOr(0) !== 'outfit') continue;
+    const outfit = parseOutfit(node);
+    if (outfit.name) catalog.set(outfit.name, outfit);
+  }
+}
+
 // The flag is session state (SPEC-0046 Interpretations) — every test that
 // flips it restores it, so the module-level fixtures above (built with the
 // flag off) never see a leak.
@@ -48,14 +64,15 @@ afterEach(() => {
   setDebugCheatsEnabled(false);
 });
 
-describe('the Eden test scenario (REQ-0046.1)', () => {
-  const start = buildEdenTestScenario(new ConditionsStore(), new ConditionsStore());
+describe('the Eden test scenario (REQ-0046.1, REQ-0047)', () => {
+  const start = buildEdenTestScenario(new ConditionsStore(), new ConditionsStore(), catalog);
 
   it('starts in Eden on Eden Prime with the test credits', () => {
     expect(start.getSystemName()).toBe(EDEN_SYSTEM_NAME);
     expect(start.getPlanetName()).toBe(EDEN_PLANET_NAME);
     expect(start.core.getAccounts().credits).toBe(EDEN_TEST_CREDITS);
-    expect(EDEN_TEST_CREDITS).toBe(10_000_000);
+    // SPEC-0047: 1B credits — "that way its all testable".
+    expect(EDEN_TEST_CREDITS).toBe(1_000_000_000);
   });
 
   it('is unlocked and visible like a file scenario', () => {
@@ -64,18 +81,23 @@ describe('the Eden test scenario (REQ-0046.1)', () => {
     expect(start.getIdentifier()).toBe(EDEN_TEST_IDENTIFIER);
   });
 
-  it('is clearly labelled a test', () => {
+  it('is clearly labelled a test and says what it carries', () => {
     expect(start.getDisplayName()).toBe(EDEN_TEST_DISPLAY_NAME);
     expect(start.getDisplayName().toLowerCase()).toContain('test');
     const description = start.getDescription();
     expect(description).toContain('debug test');
     expect(description).toContain('not a game scenario');
-    expect(EDEN_TEST_DESCRIPTION).toContain('10,000,000 credits');
+    // SPEC-0047 REQ-0047.4: the text says what the scenario now carries.
+    expect(description).toContain('1,000,000,000 credits');
+    expect(description).toContain('every license');
+    expect(description).toContain('outfitter');
+    expect(description).toContain('shipyard');
+    expect(EDEN_TEST_DESCRIPTION).toContain('1,000,000,000 credits');
   });
 
   it('the start node parses through StartConditions.load like the file scenarios', () => {
     // The synthetic node the scenario builder feeds the loader.
-    const node = buildEdenTestStartNode();
+    const node = buildEdenTestStartNode(edenLicenseRoots(catalog));
     expect(node.tokenOr(0)).toBe('start');
     expect(node.tokenOr(1)).toBe(EDEN_TEST_IDENTIFIER);
     // The starts.txt oracle: the first scenario loads through the same class.
@@ -87,6 +109,53 @@ describe('the Eden test scenario (REQ-0046.1)', () => {
     );
     expect(isEdenTestScenario(fileStart)).toBe(false);
     expect(isEdenTestScenario(start)).toBe(true);
+  });
+});
+
+describe('the scenario grants every license at start (REQ-0047.2)', () => {
+  const roots = edenLicenseRoots(catalog);
+  const start = buildEdenTestScenario(new ConditionsStore(), new ConditionsStore(), catalog);
+
+  it('enumerates exactly the catalog\'s " License"-suffixed outfits', () => {
+    // The enumeration is the catalog's, not a list: every outfit the
+    // reference's IsLicense rule reads as a license, no others.
+    const expected = [...catalog.values()]
+      .filter(o => licenseRoot(o.name) !== null)
+      .map(o => licenseRoot(o.name)!);
+    expect(roots).toEqual(expected);
+    expect(roots.length).toBeGreaterThan(0);
+    // The pin's seven human licenses, spot-checked.
+    for (const root of [
+      "Pilot's", 'Navy', 'Navy Auxiliary', 'Navy Cruiser', 'Navy Carrier',
+      'Militia', 'City-Ship',
+    ]) {
+      expect(roots).toContain(root);
+    }
+  });
+
+  it('carries one assignment per license and nothing else', () => {
+    const node = buildEdenTestStartNode(roots);
+    const sets = node.children.filter(c => c.tokenOr(0) === 'set');
+    expect(sets).toHaveLength(roots.length);
+    expect(start.conditions.assignments).toHaveLength(roots.length);
+    for (const root of roots) {
+      expect(
+        start.conditions.assignments.some(
+          a => a.condition === `license: ${root}` && a.op === 'ASSIGN',
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('applies through the condition assignments to a fresh player', () => {
+    // PlayerInfo.new applies start.conditions (PlayerInfo.ts:420-421) — the
+    // same line the scenario start runs; every license reads as held and no
+    // other condition is set.
+    const player = new PlayerInfo();
+    player.registerDerivedConditions();
+    start.conditions.apply(player.conditions);
+    for (const root of roots) expect(player.hasLicense(root)).toBe(true);
+    expect(player.conditions.has('license: Not a License')).toBe(false);
   });
 });
 

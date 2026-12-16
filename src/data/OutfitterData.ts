@@ -12,6 +12,7 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseOutfit, type Outfit } from '../game/Outfit';
+import { isEdenOutfitter } from '../game/Eden';
 
 // The pinned fallback order — the categories.txt "outfit" list at the pinned
 // reference (v0.11.4, data/categories.txt:41-53). The real source is the file
@@ -135,10 +136,15 @@ async function loadSales(onWarn?: (message: string) => void): Promise<DataNode> 
 
 // Resolve the outfitters named in `names` to their outfits (union, in
 // category order, deduped). Throws a clear error when a name is missing.
+//
+// Eden Outfitter (SPEC-0047) resolves ahead of the sales.txt lookup: the
+// debug test world's outfitter sells the entire outfit catalog, which no
+// sales.txt entry carries.
 export async function loadOutfitterStock(
   outfitterNames: string[],
   onWarn?: (message: string) => void,
 ): Promise<Map<string, Outfit[]>> {
+  if (outfitterNames.some(isEdenOutfitter)) return loadEdenOutfitStock(onWarn);
   const [catalog, salesNode, categories] = await Promise.all([
     loadCatalog(onWarn),
     loadSales(onWarn),
@@ -146,4 +152,20 @@ export async function loadOutfitterStock(
   ]);
   const stockSet = parseOutfitterStockSet(salesNode, outfitterNames);
   return groupStockByCategory(catalog, stockSet, categories);
+}
+
+// The Eden Outfitter's stock (SPEC-0047 REQ-0047.3): the entire outfit
+// catalog, in catalog order grouped by category — the stock IS the catalog,
+// mirroring the shipyard's full-catalog stock (buildEdenShipyardStock,
+// src/game/Eden.ts). The loader lives here, not in Eden.ts, because the stock
+// builds from this module's catalog and category machinery; the name and
+// predicate stay in Eden.ts.
+export async function loadEdenOutfitStock(
+  onWarn?: (message: string) => void,
+): Promise<Map<string, Outfit[]>> {
+  const [catalog, categories] = await Promise.all([
+    loadCatalog(onWarn),
+    loadOutfitCategories(onWarn),
+  ]);
+  return groupStockByCategory(catalog, new Set(catalog.keys()), categories);
 }

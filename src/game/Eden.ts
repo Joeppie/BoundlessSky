@@ -8,10 +8,13 @@
 //     outfit with the `minable` attribute, enumerated from harvesting.txt at
 //     runtime, never a hardcoded list — each ring's asteroids being the
 //     minables that drop that mineral;
-//   - one landable planet with a spaceport and a shipyard whose stock is the
+//   - one landable planet with a spaceport, a shipyard whose stock is the
 //     entire ship catalog of every race (the catalog the fleet layer builds,
-//     src/data/FleetData.ts — enumerated, not copied);
-//   - no traffic, no raid fleets, no hazards, no trade (REQ-0045.5/.6).
+//     src/data/FleetData.ts — enumerated, not copied) and an outfitter whose
+//     stock is the entire outfit catalog (SPEC-0047);
+//   - no traffic, no raid fleets, no hazards, no trade (REQ-0045.5/.6);
+//   - the test scenario (SPEC-0046/0047): 1,000,000,000 credits, every license
+//     in the outfit catalog granted at start, cheats on.
 //
 // The rings reuse the port's existing minable placement machinery
 // (SystemScene.buildScene's minable arm): the reference places minables on
@@ -27,18 +30,22 @@ import { loadHarvestOutfits, loadMinables } from '../data/MinablesData';
 import { loadShipCatalog } from '../data/FleetData';
 import type { Shipyard } from '../data/ShipyardData';
 import type { ConditionsStore } from './ConditionsStore';
+import { licenseRoot } from './PlayerInfo';
+import type { Outfit } from './Outfit';
 import { parsePlanet, type Planet } from './Planet';
 import type { Ship } from './Ship';
 import type { System, SystemAsteroid, SystemPlanet } from './System';
 import { StartConditions } from './StartConditions';
 import { isDebugCheatsEnabled } from './DebugCheats';
 
-// The names the three loaders resolve. None exists in the data tree: "Eden"
-// names no system in map systems.txt, "Eden Prime" no planet in map planets.
-// txt, "Eden Yards" no shipyard in sales.txt (checked at the pin).
+// The names the loaders resolve. None exists in the data tree: "Eden" names
+// no system in map systems.txt, "Eden Prime" no planet in map planets.txt,
+// "Eden Yards" no shipyard and "Eden Outfitter" no outfitter in sales.txt
+// (checked at the pin).
 export const EDEN_SYSTEM_NAME = 'Eden';
 export const EDEN_PLANET_NAME = 'Eden Prime';
 export const EDEN_SHIPYARD_NAME = 'Eden Yards';
+export const EDEN_OUTFITTER_NAME = 'Eden Outfitter';
 
 export function isEdenSystem(name: string): boolean {
   return name === EDEN_SYSTEM_NAME;
@@ -50,6 +57,10 @@ export function isEdenPlanet(name: string): boolean {
 
 export function isEdenShipyard(name: string): boolean {
   return name === EDEN_SHIPYARD_NAME;
+}
+
+export function isEdenOutfitter(name: string): boolean {
+  return name === EDEN_OUTFITTER_NAME;
 }
 
 // The ring layout (debug scale — SPEC-0045 Deviations): ring i sits at
@@ -84,14 +95,18 @@ export const EDEN_WORMHOLE_DISTANCE = 1150;
 export const EDEN_WORMHOLE_OFFSET = 180;
 
 // The Eden test scenario (SPEC-0046) — the start picker's debug-test option:
-// landed on Eden Prime with a large round credit amount.
+// landed on Eden Prime with a large round credit amount, every license in the
+// catalog granted at start, and the planet's outfitter and shipyard selling
+// the entire catalogs (SPEC-0047).
 export const EDEN_TEST_IDENTIFIER = 'Eden Test Scenario';
 export const EDEN_TEST_DISPLAY_NAME = 'Eden Test Scenario (debug)';
 export const EDEN_TEST_DESCRIPTION =
   'A debug test start, not a game scenario: you begin landed on Eden Prime in '
-  + 'the Eden test system with 10,000,000 credits. Cheats are on for the run: '
-  + 'the debug menu (F2) and the Eden wormhole are available.';
-export const EDEN_TEST_CREDITS = 10_000_000;
+  + 'the Eden test system with 1,000,000,000 credits and every license granted. '
+  + 'The planet carries an outfitter that sells the entire outfit catalog and a '
+  + 'shipyard that sells every ship model. Cheats are on for the run: the debug '
+  + 'menu (F2) and the Eden wormhole are available.';
+export const EDEN_TEST_CREDITS = 1_000_000_000;
 
 // One mineral's ring: the mineral (a harvest outfit with the `minable`
 // attribute), the minable whose sprite and hull the ring's asteroids use —
@@ -215,10 +230,11 @@ export function buildEdenPlanet(
     node.children.push(child);
   };
   add(['description',
-    'Eden Prime is a debug testing world: one asteroid ring per mineral and a shipyard that sells every ship model, for testing jumps, mining and purchases.']);
+    'Eden Prime is a debug testing world: one asteroid ring per mineral, a shipyard that sells every ship model and an outfitter that sells every outfit, for testing jumps, mining and purchases.']);
   add(['landscape', EDEN_PLANET_LANDSCAPE]);
   add(['spaceport']);
   add(['shipyard', EDEN_SHIPYARD_NAME]);
+  add(['outfitter', EDEN_OUTFITTER_NAME]);
   return parsePlanet(node, conditions, onWarn);
 }
 
@@ -242,13 +258,31 @@ export async function loadEdenStock(onWarn?: (message: string) => void): Promise
   return buildEdenShipyardStock(await loadShipCatalog(onWarn));
 }
 
-// --- the Eden test scenario (SPEC-0046 REQ-0046.1) --------------------------
+// --- the Eden test scenario (SPEC-0046 REQ-0046.1, SPEC-0047) --------------
+
+// The license roots of a catalog (SPEC-0047 REQ-0047.2): every outfit the
+// reference's IsLicense rule reads as a license (the name ends " License",
+// PlayerInfo.ts licenseRoot), the root being the name without the suffix —
+// the "license: <root>" condition key. Enumerated from the catalog data at
+// build time, never a hardcoded list: a data change moves the grant with it.
+export function edenLicenseRoots(catalog: Map<string, Outfit>): string[] {
+  const roots: string[] = [];
+  for (const outfit of catalog.values()) {
+    const root = licenseRoot(outfit.name);
+    if (root !== null) roots.push(root);
+  }
+  return roots;
+}
 
 // The scenario's start node (pure): the same synthetic-node pattern the planet
 // and shipyard builders use — StartConditions.load parses it like any starts.txt
 // scenario, so the picker shows it through its own machinery (name,
-// description, system/planet/credits details, UNLOCKED state).
-export function buildEdenTestStartNode(): DataNode {
+// description, system/planet/credits details, UNLOCKED state). The license
+// roots ride as condition assignments — the reference's own mechanism (a
+// starts scenario sets "license: ..." conditions; PlayerInfo.new applies
+// start.conditions, PlayerInfo.ts:420-421) — so every license is held from
+// the first moment (SPEC-0047 REQ-0047.2).
+export function buildEdenTestStartNode(licenseRoots: string[]): DataNode {
   const node = new DataNode(null, 0);
   node.tokens = ['start', EDEN_TEST_IDENTIFIER];
   const add = (tokens: string[]): DataNode => {
@@ -265,17 +299,26 @@ export function buildEdenTestStartNode(): DataNode {
   const credits = new DataNode(account, 0);
   credits.tokens = ['credits', String(EDEN_TEST_CREDITS)];
   account.children.push(credits);
+  for (const root of licenseRoots) add(['set', `license: ${root}`]);
   return node;
 }
 
 // The scenario itself: loaded, state-set and visible like the file scenarios
-// (GameData's loop). The date is left unset — the model's default start date.
+// (GameData's loop). The catalog is the caller's (Game.ts loads the memoized
+// outfit catalog and passes it in — the enumeration stays here). The date is
+// left unset — the model's default start date.
 export function buildEdenTestScenario(
   globalConditions: ConditionsStore,
   playerConditions: ConditionsStore,
+  catalog: Map<string, Outfit>,
   onWarn?: (message: string) => void,
 ): StartConditions {
-  const start = StartConditions.load(buildEdenTestStartNode(), globalConditions, playerConditions, onWarn);
+  const start = StartConditions.load(
+    buildEdenTestStartNode(edenLicenseRoots(catalog)),
+    globalConditions,
+    playerConditions,
+    onWarn,
+  );
   start.setState();
   return start;
 }
