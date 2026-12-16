@@ -1,11 +1,12 @@
 # SPEC-0041 — The override weapons fire: velocity and range override parsed
 
-Status: proposed — the owner's playtest report (2026-12-13, verbatim): "new
-bug: blaster that the shuttle starts with doesnt fire. In fact, go through all
-weapons and ensure they all can fire." The sweep below found the cause: the
-port dropped the weapon block's `velocity override` and `range override`, so
-every weapon that states only an override parsed at velocity 0 and its
-projectile died on the first step. Status flips at review per the template.
+Status: accepted — the owner's review on PR #89 records "lgtm" (2026-12-13);
+the merge session re-gated the rebased tip 2026-12-16. The owner's playtest
+report (2026-12-13, verbatim): "new bug: blaster that the shuttle starts with
+doesnt fire. In fact, go through all weapons and ensure they all can fire."
+The sweep below found the cause: the port dropped the weapon block's
+`velocity override` and `range override`, so every weapon that states only an
+override parsed at velocity 0 and its projectile died on the first step.
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: docs/PARITY.md line 23 (Weapons: beams + projectiles — the
