@@ -33,6 +33,8 @@ async function startPilotAndBuyShip(page: Page) {
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await page.locator('.shipyard-card').first().click();
   await page.locator('.shipyard-buy').click();
+  // The buy confirmation (SPEC-0048) — its OK steps into the name panel.
+  await page.locator('.shipyard-confirm-ok').click();
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.locator('.shipyard-name-confirm').click();

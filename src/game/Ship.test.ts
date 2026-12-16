@@ -357,14 +357,50 @@ describe('parse gaps (mutation debt pins, PR #55)', () => {
 
   it('an unrecognized key warns through the callback — the drift detector', () => {
     // The port's audit drift detector (the else arm): keys the parser does
-    // not know (Milestone 2+: leaks, descriptions) warn the way Planet.ts /
-    // Outfit.ts / System.ts warn on theirs.
+    // not know (Milestone 2+: leaks) warn the way Planet.ts / Outfit.ts /
+    // System.ts warn on theirs. (`description` left this arm in SPEC-0048 —
+    // it parses into the model now; the "leaks" key keeps the arm covered.)
     const warnings: string[] = [];
-    const root = parseData('ship "Odd"\n\tsprite "ship/odd"\n\tleaks 5\n\tdescription "hi"\n');
+    const root = parseData('ship "Odd"\n\tsprite "ship/odd"\n\tleaks 5\n');
     const ship = parseShip(root.children[0], m => warnings.push(m));
     expect(ship.sprite).toBe('ship/odd');
     expect(warnings).toContain('ship "Odd": unrecognized key "leaks"');
-    expect(warnings).toContain('ship "Odd": unrecognized key "description"');
+    expect(warnings).toEqual([expect.stringContaining('unrecognized key')]);
+  });
+
+  it('the description key parses as the reference\'s paragraphs', () => {
+    // Ship.cpp:873-880 feeds Paragraphs::Load per description line
+    // (Paragraphs.cpp:26-35): each quoted line appends its text
+    // newline-terminated, the model's description is the concatenation
+    // (Paragraphs::ToString, Paragraphs.cpp:63-70).
+    const root = parseData(
+      'ship "Desc"\n\tdescription "First paragraph."\n\tdescription "Second paragraph."\n',
+    );
+    const ship = parseShip(root.children[0]);
+    expect(ship.description).toBe('First paragraph.\nSecond paragraph.\n');
+  });
+
+  it('a description line without a value is skipped (the hasValue gate)', () => {
+    // Ship.cpp:873's `&& hasValue` — a bare `description` key carries no
+    // text to append.
+    const root = parseData('ship "Desc"\n\tdescription\n');
+    const ship = parseShip(root.children[0]);
+    expect(ship.description).toBe('');
+  });
+
+  it('a variant with no description inherits its base\'s (Ship.cpp:967-968)', () => {
+    const bases = parseData('ship "Base"\n\tdescription "Base text."\n');
+    const base = parseShip(bases.children[0]);
+    const variants = parseData('ship "Base" "Variant"\n\tcost 5\n');
+    const variant = parseShip(variants.children[0]);
+    inheritFromBase(variant, base);
+    expect(variant.description).toBe('Base text.\n');
+    // A variant that states its own keeps it — the inheritance fills only
+    // what the variant leaves unset (Ship.cpp:937).
+    const own = parseData('ship "Base" "Own"\n\tdescription "Own text."\n');
+    const ownShip = parseShip(own.children[0]);
+    inheritFromBase(ownShip, base);
+    expect(ownShip.description).toBe('Own text.\n');
   });
 
   it('parseShips reads only ship nodes', () => {

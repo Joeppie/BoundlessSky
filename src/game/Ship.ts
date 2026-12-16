@@ -57,6 +57,14 @@ export class Ship {
   name = '';
   sprite: string | null = null;
   thumbnail: string | null = null;
+  // The ship's description — the "description" key of ships.txt, each quoted
+  // line one paragraph newline-terminated, the paragraphs concatenated (the
+  // reference's Paragraphs::Load/ToString, Paragraphs.cpp:26-35,63-70, as
+  // Ship.cpp:873-880 feeds it; Ship::Description reads it at Ship.cpp:
+  // 1595-1598). A variant that states none inherits its base's (Ship.cpp:
+  // 967-968). The shipyard's detail pane shows it and its search filters
+  // over it (SPEC-0048).
+  description = '';
   category = '';
   cost = 0;
   shields = 0;
@@ -165,6 +173,9 @@ export function inheritFromBase(ship: Ship, base: Ship): Ship {
   }
   if (ship.sprite === null) ship.sprite = base.sprite;
   if (ship.thumbnail === null) ship.thumbnail = base.thumbnail;
+  // The description inheritance (Ship.cpp:967-968): a variant that states
+  // no description of its own takes its base's.
+  if (ship.description === '') ship.description = base.description;
   if (ship.category === '') ship.category = base.category;
   if (ship.outfits.length === 0) ship.outfits = base.outfits;
   // The reference's variant bay inheritance (Ship.cpp:949-950): a variant
@@ -320,11 +331,19 @@ export function parseShip(node: DataNode, onWarn?: (message: string) => void): S
         continue;
       }
       ship.bays.push(category);
+    } else if (key === 'description') {
+      // The reference's description parse (Ship.cpp:873-880): each
+      // `description` line feeds Paragraphs::Load (Paragraphs.cpp:26-35),
+      // which appends the line's quoted text newline-terminated; the model's
+      // description is the paragraphs concatenated (Paragraphs::ToString,
+      // Paragraphs.cpp:63-70). A line without a value is skipped (the
+      // reference's hasValue gate, Ship.cpp:873).
+      if (child.getSize() >= 2) ship.description += `${child.token(1)}\n`;
     } else {
       // Unrecognized keys warn instead of dropping silently — a pin bump
       // adding ship keys shows up here the way Planet.ts / Outfit.ts /
-      // System.ts warn on theirs (the audit's drift detector). The keys below
-      // are Milestone 2+: leaks, descriptions.
+      // System.ts warn on theirs (the audit's drift detector). The key below
+      // is a Milestone 2+ leak.
       onWarn?.(`ship "${ship.name}": unrecognized key "${key}"`);
     }
   }

@@ -70,8 +70,13 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   // stockDepreciation.Value overload), not the chassis alone.
   await expect(page.locator('.shipyard-card').first()).toContainText('338,000');
 
-  // Buy the Shuttle: Enter → name input → type the ship name → Enter.
+  // Buy the Shuttle: Enter → the buy confirmation (SPEC-0048) → Enter →
+  // name input → type the ship name → Enter. The keyboard path walks the
+  // confirmation and the naming panel end to end.
   await page.keyboard.press('Enter');
+  await expect(page.locator('.shipyard-confirm')).toBeVisible();
+  await expect(page.locator('.shipyard-confirm-text')).toContainText('Buy the Shuttle for 338,000 credits?');
+  await page.keyboard.press('Enter'); // OK → the name panel
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.keyboard.press('Enter');
@@ -148,10 +153,14 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
 
-  // Buy the Star Barge (press down once to select it → 190,000).
+  // Buy the Star Barge (press down twice to select it — 395,000 credits,
+  // chassis plus its default outfits): Enter → the buy confirmation
+  // (SPEC-0048) → Enter → name input.
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
+  await expect(page.locator('.shipyard-confirm-text')).toContainText('Buy the Star Barge for 395,000 credits?');
+  await page.keyboard.press('Enter'); // OK → the name panel
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Cargo Mule');
   await page.keyboard.press('Enter');
@@ -183,4 +192,63 @@ test('new pilot: decline path keeps the pilot at the menu without a quest', asyn
   expect(state.active).toBe(0);
   expect(state.declined).toBe(1);
   expect(state.acceptedMissions).toEqual([]);
+});
+
+// SPEC-0048: the double-click buy, the search field and the description pane
+// (the filter logic is unit-pinned in src/game/ShipyardFilter.test.ts).
+// e2e-tier because: the real double-click timing and the live search field's typing are browser-bound.
+test('new pilot: the shipyard double-clicks to confirm, searches, and shows the description', async ({ page }) => {
+  await page.goto('/');
+
+  await expect(page.locator('.menu-screen')).toBeVisible({ timeout: 30_000 });
+  await page.locator('.menu-screen .menu-button--primary').click();
+  await expect(page.locator('.startconditions-screen')).toBeVisible();
+  await page.locator('.startconditions-row').first().click();
+  await page.keyboard.press('Enter');
+
+  await expect(page.locator('.conversation-name-input').first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.conversation-name-input').first().fill('Elena');
+  await page.locator('.conversation-name-input').nth(1).fill('Voss');
+  await page.locator('.conversation-name-confirm').click();
+  await expect(page.locator('.conversation-done')).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Enter');
+
+  // The shipyard opens over the planet menu — the flyable stock, Shuttle first.
+  await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
+
+  // The detail pane carries the selected ship's description (the served
+  // Shuttle's opens on Betelgeuse Shipyards).
+  await expect(page.locator('.shipyard-detail-desc')).toContainText('Betelgeuse');
+
+  // The search filters the list by name/description — "barge" leaves the
+  // Star Barge alone. Enter in the field blurs it; the next Enter buys the
+  // match: the confirmation opens, Escape cancels it, the list stands.
+  await page.locator('.shipyard-search').fill('barge');
+  await expect(page.locator('.shipyard-card')).toHaveCount(1);
+  await expect(page.locator('.shipyard-card').first()).toContainText('Star Barge');
+  await page.keyboard.press('Enter'); // blur the search field
+  await page.keyboard.press('Enter'); // buy the match → the confirmation
+  await expect(page.locator('.shipyard-confirm-text')).toContainText('Buy the Star Barge for 395,000 credits?');
+  await page.keyboard.press('Escape'); // cancel
+  await expect(page.locator('.shipyard-confirm')).toBeHidden();
+  await expect(page.locator('.shipyard-card')).toHaveCount(1);
+
+  // Clear the search — the full flyable list returns.
+  await page.locator('.shipyard-search').fill('');
+  await expect(page.locator('.shipyard-card')).toHaveCount(3);
+
+  // The double-click buys behind the confirmation (the owner's ask): the
+  // Shuttle card, OK, then the name panel completes the purchase.
+  await page.locator('.shipyard-card').first().dblclick();
+  await expect(page.locator('.shipyard-confirm-text')).toContainText('Buy the Shuttle for 338,000 credits?');
+  await page.locator('.shipyard-confirm-ok').click();
+  await expect(page.locator('.shipyard-name-input')).toBeVisible();
+  await page.locator('.shipyard-name-input').fill('Watchful');
+  await page.keyboard.press('Enter');
+
+  // The purchase is silent; the fleet and the credits follow.
+  const state = await debugPlayer(page);
+  expect(state.credits).toBe(142000);
+  expect(state.ships).toEqual([{ givenName: 'Watchful', model: 'Shuttle' }]);
 });

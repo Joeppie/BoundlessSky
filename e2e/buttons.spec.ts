@@ -35,10 +35,14 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   // (StartConditionsPanel::OnConversationEnd) — no splash.
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
 
-  // Shipyard — click the Shuttle card, the Buy button, then the Name & buy button.
+  // Shipyard — click the Shuttle card, the Buy button, the confirmation's
+  // OK (SPEC-0048 — the buy confirmation steps into the name panel), then
+  // the Name & buy button.
   await expect(page.locator('.shipyard-card')).toHaveCount(3, { timeout: 15_000 });
   await page.locator('.shipyard-card').first().click();
   await page.locator('.shipyard-buy').click();
+  await expect(page.locator('.shipyard-confirm-text')).toContainText('Buy the Shuttle for 338,000 credits?');
+  await page.locator('.shipyard-confirm-ok').click();
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.locator('.shipyard-name-confirm').click();

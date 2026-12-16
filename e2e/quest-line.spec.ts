@@ -53,7 +53,8 @@ async function startPilotWithShuttle(page: Page) {
 
   await expect(page.locator('.shipyard-screen')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.shipyard-card').first()).toContainText('Shuttle');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter'); // buy → the confirmation (SPEC-0048)
+  await page.keyboard.press('Enter'); // OK → the name panel
   await expect(page.locator('.shipyard-name-input')).toBeVisible();
   await page.locator('.shipyard-name-input').fill('Watchful');
   await page.keyboard.press('Enter');
