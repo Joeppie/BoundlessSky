@@ -1,6 +1,8 @@
 # SPEC-0047 — Eden test upgrades: outfitter, every license free, 1B credits
 
-Status: proposed
+Status: accepted — the owner approved the workstream in advance (dispatch
+2026-12-16); the reviewing session accepted the diff 2026-12-16 (PR #96 review
+comment).
 Pin: agentic-stack@d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Owner ask (2026-12-16, verbatim): "eden prime needs an outfiter, and the ship
