@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseData } from './DataParser.ts';
 import { parsePlanet } from '../game/Planet.ts';
+import { buildPlanetServices } from './PlanetData.ts';
 import { ConditionsStore } from '../game/ConditionsStore.ts';
 
 // Tests mirror the reference's New Boston planet (map planets.txt) — the
@@ -61,5 +62,38 @@ describe('PlanetData (from map planets.txt)', () => {
     const planet = parsePlanet(root.children[0] as any, new ConditionsStore(), (m) => warnings.push(m));
     expect(planet.landscape).toBe('land/water2');
     expect(warnings.some(w => w.includes('bogus_key'))).toBe(true);
+  });
+});
+
+// The star map's service listing (SPEC-0049.4): the named shipyard/outfitter
+// keys per planet — the reference's MapPlanetCard reads (MapPlanetCard.cpp:
+// 51-52), reduced to the named-key test (the access condition and the
+// stock-level emptiness are not read here).
+describe('buildPlanetServices (from map planets.txt)', () => {
+  const root = parseData(readFileSync('endless-sky/data/map planets.txt', 'utf8'));
+  const services = buildPlanetServices(root);
+
+  it('reads the named shipyard and outfitter keys (New Boston)', () => {
+    // New Boston: shipyard "Basic Ships", outfitters "Basic Outfits" and
+    // "Ammo South" (parsePlanet reads the same keys into planet.shipyards /
+    // planet.outfitters above).
+    expect(services.get('New Boston')).toEqual({ hasShipyard: true, hasOutfitter: true });
+  });
+
+  it('marks a planet without the keys as carrying neither', () => {
+    // Aktina Cylinder: attributes, descriptions and a tribute — no shipyard,
+    // outfitter, spaceport or port node.
+    expect(services.get('Aktina Cylinder')).toEqual({ hasShipyard: false, hasOutfitter: false });
+  });
+
+  it('indexes every named planet exactly once', () => {
+    // The reference's GameData::Planets() is keyed by name (a std::map); the
+    // index carries one entry per distinct named planet of the file.
+    const names = new Set<string>();
+    for (const node of root.children) {
+      if (node.tokenOr(0) === 'planet' && node.tokenOr(1)) names.add(node.tokenOr(1));
+    }
+    expect(services.size).toBe(names.size);
+    expect(services.has('New Boston')).toBe(true);
   });
 });

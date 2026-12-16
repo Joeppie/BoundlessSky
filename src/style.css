@@ -3664,6 +3664,76 @@ button { font-family: inherit; }
 
 .map-button:hover { color: var(--text); border-color: var(--border); }
 
+/* The Find field + the selected system's planet-service listing (SPEC-0049)
+   — the top-left column; the legend keeps the bottom-left. */
+.map-find {
+  position: absolute;
+  top: 0.9rem;
+  left: 0.9rem;
+  display: flex;
+  gap: 0.4rem;
+}
+
+.map-find-input {
+  font-family: var(--font-ui);
+  letter-spacing: 0.08em;
+  font-size: 0.75rem;
+  color: var(--text);
+  background: rgba(10, 14, 24, 0.8);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 0.4rem 0.8rem;
+  width: 11rem;
+}
+
+.map-find-input:focus { outline: none; border-color: var(--border); }
+
+.map-detail {
+  position: absolute;
+  top: 3.4rem;
+  left: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  background: rgba(10, 14, 24, 0.8);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  max-width: 15rem;
+  pointer-events: none;
+}
+
+.map-detail[hidden] { display: none; }
+
+.map-detail-title {
+  font-family: var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  color: var(--text);
+  margin-bottom: 0.15rem;
+}
+
+.map-detail-planet {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.map-detail-service {
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 0 0.3rem;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+}
+
 .map-ring { cursor: pointer; }
 .map-ring--selected { fill: none; stroke: var(--accent-bright); stroke-width: 1.5; opacity: 0.7; pointer-events: none; }
 .map-link { pointer-events: none; }
