@@ -905,6 +905,19 @@ export class PlayerInfo {
     this.entry = 'hyperdrive';
   }
 
+  // The wormhole entry's records (SPEC-0046 REQ-0046.5, Engine.cpp:1824-1837):
+  // the system entry is recorded WORMHOLE — this build's entry strings carry
+  // the reference's names ('wormhole' reads under the "entered system by: "
+  // condition) — and the wormhole "planet" the player left through is marked
+  // visited, the reference's player.Visit(*it.GetPlanet()) on the wormhole in
+  // the system being left. `planetName` is the wormhole's name (the same in
+  // both systems — the reference's one named object appears in every linked
+  // system).
+  recordWormholeEntry(planetName: string | null): void {
+    this.entry = 'wormhole';
+    if (planetName) this.visitedPlanets.add(planetName);
+  }
+
   // The reference's PlayerInfo::UpdateMissionNPCs (PlayerInfo.cpp:2522-
   // 2526): every accepted mission re-evaluates its NPCs' spawning
   // conditions. Called at takeoff (above), at landing (checkLanded — the

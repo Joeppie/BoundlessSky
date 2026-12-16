@@ -425,6 +425,11 @@ export interface FlightScreenOptions {
   // screen's exit phase — the warp carries across the onWarp handover),
   // false when the exit completes. The handover itself does not clear it.
   onWarpStateChange?: (inWarp: boolean) => void;
+  // The Eden wormhole's approach trigger (SPEC-0046 REQ-0046.5): fires when
+  // the flagship comes within the wormhole object's radius — (the wormhole
+  // planet, the ship's facing and speed at the trigger). The app runs the
+  // travel. Absent: a system's wormhole object is scenery.
+  onWormhole?: (planet: SystemPlanet, facingDeg: number, speed: number) => void;
   onMenu: () => void;
   // Whether the ship is launching from a planet (the reference's takeoff:
   // velocity 1 u/step in a random heading).
@@ -1192,11 +1197,15 @@ export class FlightScreen {
   // The warp-state report (issue #30 / SPEC-0026) — optional; the app's save
   // gate reads it to refuse a save in warp.
   private onWarpStateChange: ((inWarp: boolean) => void) | undefined;
+  private onWormhole: ((planet: SystemPlanet, facingDeg: number, speed: number) => void) | undefined;
   private onMenu: () => void;
   private launchedFromPlanet: boolean;
   private arrival: { facingDeg: number; targetPlanetName: string | null; speed: number } | null;
 
   private destroyed = false;
+  // The Eden wormhole's one-shot trigger latch (SPEC-0046): the travel it
+  // fires replaces this view, so it can run once per screen.
+  private wormholeTriggered = false;
   private system: System | null = null;
   private scene: ScenePlacement | null = null;
   private spawnPlanet: LandableTarget | null = null;
@@ -1660,6 +1669,7 @@ export class FlightScreen {
     this.onLand = options.onLand;
     this.onWarp = options.onWarp;
     this.onWarpStateChange = options.onWarpStateChange;
+    this.onWormhole = options.onWormhole;
     this.onMenu = options.onMenu;
     this.launchedFromPlanet = options.launchedFromPlanet !== false;
     this.arrival = options.arrival ?? null;
@@ -6743,6 +6753,7 @@ export class FlightScreen {
     // the disabled state clears and control returns.
     this.stepCaptainRepair();
     this.trackTakeoffGrace();
+    this.stepWormholeEntry();
     if (this.scene) stepScene(this.scene);
     // The tether (SPEC-0030 REQ-0030.12): the boarded ship advances with
     // its rock — the rock's per-step displacement, the wrap jump included —
@@ -7114,6 +7125,31 @@ export class FlightScreen {
   }
 
   // --- the landing sequence (DoLandingLogic) ---------------------------------
+
+  // The Eden wormhole's approach trigger (SPEC-0046 REQ-0046.5): the
+  // reference travels a wormhole by landing on it (Ship.cpp:5428-5432); this
+  // port's wormhole carries no planet spec, so it never enters the landable
+  // list, and travel fires when the flagship comes within the wormhole
+  // object's radius — the approach half of the same gesture. The placements
+  // stand at their entry-date positions mid-flight (SystemScene's comment on
+  // the reference's SetDate), so the placement's own coordinates are the
+  // trigger point.
+  private stepWormholeEntry(): void {
+    if (this.wormholeTriggered || !this.onWormhole || !this.scene) return;
+    for (const placement of this.scene.planets) {
+      if (!placement.planet.wormhole) continue;
+      const radius = this.planetRadius(placement.planet);
+      if (Math.hypot(this.state.x - placement.x, this.state.y - placement.y) <= radius) {
+        this.wormholeTriggered = true;
+        this.onWormhole(
+          placement.planet,
+          stepsToDegrees(this.state.facing),
+          this.state.speed,
+        );
+        return;
+      }
+    }
+  }
 
   private beginLanding(): void {
     if (!this.targetPlanet || !this.physics || !this.shipInfo) return;

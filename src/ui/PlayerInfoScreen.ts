@@ -19,6 +19,7 @@ import {
   resolveOwnedOutfits,
 } from '../game/ShipInfo';
 import { contentUrl } from '../util/content';
+import { isDebugCheatsEnabled, setDebugCheatsEnabled } from '../game/DebugCheats';
 
 export interface PlayerInfoScreenOptions {
   audio: Audio;
@@ -198,8 +199,32 @@ export class PlayerInfoScreen {
     note.textContent = 'Not yet tracked: time played, combat rating, piracy threat, fleet ratings — Milestones 3–4. '
       + 'The fleet\'s holds: the Cargo button.';
 
-    column.append(table, note);
+    column.append(table, note, this.buildCheatsToggle());
     return column;
+  }
+
+  // The cheats checkbox (SPEC-0046 REQ-0046.2 — the owner's ask: "make a
+  // checkbox that says 'cheats' and that determines whether or not that
+  // wormhole or the other options appear, that should be in pilot info. label
+  // when mouseover that its for debug."). Session state (src/game/DebugCheats):
+  // off by default, never written into a save. The flag gates the F2 cheat
+  // menu and the Eden wormhole; it takes effect at the next system/scene load
+  // for the wormhole (SPEC-0046 Deviations).
+  private buildCheatsToggle(): HTMLElement {
+    const label = document.createElement('label');
+    label.className = 'playerinfo-cheats';
+    label.title = 'For debug testing — shows the debug menu (F2) and the Eden wormhole.';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = isDebugCheatsEnabled();
+    input.addEventListener('change', () => {
+      setDebugCheatsEnabled(input.checked);
+      this.audio.play('soft');
+    });
+    const text = document.createElement('span');
+    text.textContent = 'Cheats';
+    label.append(input, text);
+    return label;
   }
 
   // The fleet table — one row per ship we own (ships are mint: 100% shields/hull).

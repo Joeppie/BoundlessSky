@@ -29,7 +29,9 @@ import type { Shipyard } from '../data/ShipyardData';
 import type { ConditionsStore } from './ConditionsStore';
 import { parsePlanet, type Planet } from './Planet';
 import type { Ship } from './Ship';
-import type { System, SystemAsteroid } from './System';
+import type { System, SystemAsteroid, SystemPlanet } from './System';
+import { StartConditions } from './StartConditions';
+import { isDebugCheatsEnabled } from './DebugCheats';
 
 // The names the three loaders resolve. None exists in the data tree: "Eden"
 // names no system in map systems.txt, "Eden Prime" no planet in map planets.
@@ -66,6 +68,30 @@ export const EDEN_PLANET_LANDSCAPE = 'land/water2';
 export const EDEN_PLANET_DISTANCE = 800;
 // A normal system's departure distance (map systems.txt: "departure 1000").
 export const EDEN_DEPARTURE_DISTANCE = 1000;
+
+// The Eden wormhole (SPEC-0046) — debug-only, present while the cheats flag
+// is on. The look is the base game's wormhole object (data/map systems.txt's
+// "Ember Wormhole": sprite planet/wormhole-red); the placement is this port's:
+// distance 1150, offset 180 — between the planet (800) and the first mineral
+// ring (1500), on the far side of the star from the planet, clear of both.
+// The destination end lands in Holeb, the nearest of Rutilicus's four linked
+// neighbours by map position (SPEC-0046 Interpretations) — near New Boston,
+// the first starter planet.
+export const EDEN_WORMHOLE_NAME = 'Eden Wormhole';
+export const EDEN_WORMHOLE_DESTINATION = 'Holeb';
+export const EDEN_WORMHOLE_SPRITE = 'planet/wormhole-red';
+export const EDEN_WORMHOLE_DISTANCE = 1150;
+export const EDEN_WORMHOLE_OFFSET = 180;
+
+// The Eden test scenario (SPEC-0046) — the start picker's debug-test option:
+// landed on Eden Prime with a large round credit amount.
+export const EDEN_TEST_IDENTIFIER = 'Eden Test Scenario';
+export const EDEN_TEST_DISPLAY_NAME = 'Eden Test Scenario (debug)';
+export const EDEN_TEST_DESCRIPTION =
+  'A debug test start, not a game scenario: you begin landed on Eden Prime in '
+  + 'the Eden test system with 10,000,000 credits. Cheats are on for the run: '
+  + 'the debug menu (F2) and the Eden wormhole are available.';
+export const EDEN_TEST_CREDITS = 10_000_000;
 
 // One mineral's ring: the mineral (a harvest outfit with the `minable`
 // attribute), the minable whose sprite and hull the ring's asteroids use —
@@ -108,10 +134,28 @@ export function edenRings(
   return rings;
 }
 
+// One end of the Eden wormhole (SPEC-0046): the SystemPlanet the synthetic
+// Eden system carries (destination: the neighbour system) and the destination
+// end the Holeb load injects (destination: Eden). The marker rides
+// SystemPlanet.wormhole — debug-only, the file parser never sets it.
+export function buildEdenWormholePlanet(destination: string): SystemPlanet {
+  return {
+    name: EDEN_WORMHOLE_NAME,
+    sprite: EDEN_WORMHOLE_SPRITE,
+    distance: EDEN_WORMHOLE_DISTANCE,
+    offset: EDEN_WORMHOLE_OFFSET,
+    period: 0,
+    moons: [],
+    wormhole: { name: EDEN_WORMHOLE_NAME, destination },
+  };
+}
+
 // The synthetic system (pure — the loaders fetch the registries and call
 // this). No government, no fleet events, no raid fleets, no links, no trade:
 // the traffic spawner rolls nothing and the trading button stays hidden
-// (REQ-0045.5/.6).
+// (REQ-0045.5/.6). The wormhole end rides only while the cheats flag is on
+// (SPEC-0046 REQ-0046.4) — read at build time, so a system rebuilt after the
+// flag flips reflects it.
 export function buildEdenSystem(
   minables: Map<string, MinableInfo>,
   outfits: Map<string, HarvestOutfit>,
@@ -124,6 +168,15 @@ export function buildEdenSystem(
     minable: true,
     ringRadius: ring.radius,
   }));
+  const planets: SystemPlanet[] = [{
+    name: EDEN_PLANET_NAME,
+    sprite: EDEN_PLANET_SPRITE,
+    distance: EDEN_PLANET_DISTANCE,
+    offset: 0,
+    period: 0,
+    moons: [],
+  }];
+  if (isDebugCheatsEnabled()) planets.push(buildEdenWormholePlanet(EDEN_WORMHOLE_DESTINATION));
   return {
     name: EDEN_SYSTEM_NAME,
     government: '',
@@ -139,14 +192,7 @@ export function buildEdenSystem(
     extraJumpArrivalDistance: null,
     explicitHabitable: null,
     links: [],
-    planets: [{
-      name: EDEN_PLANET_NAME,
-      sprite: EDEN_PLANET_SPRITE,
-      distance: EDEN_PLANET_DISTANCE,
-      offset: 0,
-      period: 0,
-      moons: [],
-    }],
+    planets,
     belt: EDEN_RING_BASE_RADIUS,
     asteroids,
     trade: [],
@@ -194,4 +240,49 @@ export async function loadEdenSystem(onWarn?: (message: string) => void): Promis
 
 export async function loadEdenStock(onWarn?: (message: string) => void): Promise<Shipyard> {
   return buildEdenShipyardStock(await loadShipCatalog(onWarn));
+}
+
+// --- the Eden test scenario (SPEC-0046 REQ-0046.1) --------------------------
+
+// The scenario's start node (pure): the same synthetic-node pattern the planet
+// and shipyard builders use — StartConditions.load parses it like any starts.txt
+// scenario, so the picker shows it through its own machinery (name,
+// description, system/planet/credits details, UNLOCKED state).
+export function buildEdenTestStartNode(): DataNode {
+  const node = new DataNode(null, 0);
+  node.tokens = ['start', EDEN_TEST_IDENTIFIER];
+  const add = (tokens: string[]): DataNode => {
+    const child = new DataNode(node, 0);
+    child.tokens = tokens;
+    node.children.push(child);
+    return child;
+  };
+  add(['name', EDEN_TEST_DISPLAY_NAME]);
+  add(['description', EDEN_TEST_DESCRIPTION]);
+  add(['system', EDEN_SYSTEM_NAME]);
+  add(['planet', EDEN_PLANET_NAME]);
+  const account = add(['account']);
+  const credits = new DataNode(account, 0);
+  credits.tokens = ['credits', String(EDEN_TEST_CREDITS)];
+  account.children.push(credits);
+  return node;
+}
+
+// The scenario itself: loaded, state-set and visible like the file scenarios
+// (GameData's loop). The date is left unset — the model's default start date.
+export function buildEdenTestScenario(
+  globalConditions: ConditionsStore,
+  playerConditions: ConditionsStore,
+  onWarn?: (message: string) => void,
+): StartConditions {
+  const start = StartConditions.load(buildEdenTestStartNode(), globalConditions, playerConditions, onWarn);
+  start.setState();
+  return start;
+}
+
+// The scenario's marker the start flow reads (Game.startConversation): the
+// Eden test scenario turns the cheats flag on at start — the ask wants the
+// wormhole and the debug options there from the beginning.
+export function isEdenTestScenario(start: StartConditions): boolean {
+  return start.getIdentifier() === EDEN_TEST_IDENTIFIER;
 }
