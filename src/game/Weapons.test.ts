@@ -134,6 +134,26 @@ describe('weapon parsing (the real outfit files)', () => {
     expect(s.isBeam).toBe(false);
   });
 
+  it('folds the velocity and range overrides into the effective values', () => {
+    // Weapon.cpp:386-389, :411, :561-580 — "velocity override" replaces the
+    // muzzle velocity (WeightedVelocity); "range override" sets the range and
+    // the lifetime becomes rangeOverride / velocity (TotalLifetime). The twin
+    // blasters and the torpedo launcher/pod state only an override — without
+    // the fold they parsed at velocity 0 and could not fire.
+    const twin = infos.get('Twin Blaster')!.spec!;
+    expect(twin.velocity).toBeCloseTo(10.625, 6);  // the velocity override
+    expect(twin.lifetime).toBeCloseTo(48, 6);       // range override 510 / 10.625
+    expect(twin.range).toBeCloseTo(510, 6);         // the range override
+    const twinMod = infos.get('Twin Modified Blaster')!.spec!;
+    expect(twinMod.velocity).toBe(10);
+    expect(twinMod.lifetime).toBeCloseTo(48, 6);    // 480 / 10
+    expect(twinMod.range).toBe(480);
+    const torpedo = infos.get('Torpedo Launcher')!.spec!;
+    expect(torpedo.velocity).toBe(6);               // the override; stated velocity 0
+    expect(torpedo.lifetime).toBe(900);             // no range override — the stated lifetime
+    expect(torpedo.range).toBe(5400);               // 6 × 900
+  });
+
   it('keeps a stated minable damage over the hull-damage default', () => {
     // data/human/weapons.txt:399-405 — the Mining Laser states hull 1.4 and
     // minable 1.9; the stated line stands (Weapon.cpp:407-409 only fills
@@ -326,6 +346,34 @@ describe('the fire loop (Ship::Fire → Hardpoint::Fire)', () => {
     ]);
     const result = system.step(world({}));
     expect(result.projectiles).toHaveLength(3);
+  });
+});
+
+describe('the owner\'s sweep — every installable weapon fires', () => {
+  it('each weapon the outfitters sell spawns a live projectile at a nonzero speed', () => {
+    // The installable set is every weapon outfit with a stated category — the
+    // outfitter groups an outfit by its category, and the submunitions (the
+    // twin blasters' bolts, the proton fragments, the flamethrower's flame,
+    // the gatling's gbullet) state none and are fired by their parent, never
+    // installed. Each installable weapon must build a mount and the fire loop
+    // must spawn a projectile that moves (nonzero speed) and lives. The
+    // velocity/range-override weapons (the twin blasters, the torpedo
+    // launcher/pod) regressed to velocity 0 before the override fold.
+    const broken: string[] = [];
+    for (const [name, info] of infos) {
+      const s = info.spec;
+      if (!s || !s.category) continue;
+      const mounts = createWeaponMounts(infos, [{ name, count: 1 }]);
+      if (mounts.length !== 1) {
+        broken.push(`${name}: built ${mounts.length} mounts`);
+        continue;
+      }
+      const result = new WeaponSystem(mounts).step(world({}));
+      const p = result.projectiles[0];
+      if (!p || Math.hypot(p.vx, p.vy) === 0 || p.lifetime <= 0)
+        broken.push(`${name}: velocity=${s.velocity} lifetime=${s.lifetime}`);
+    }
+    expect(broken, 'installable weapons that fired no live projectile').toEqual([]);
   });
 });
 
