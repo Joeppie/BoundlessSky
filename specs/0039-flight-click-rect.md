@@ -1,6 +1,8 @@
 # SPEC-0039 — The click's inversion rides the rect the camera drew with
 
-Status: proposed — issue #86 (recorded by the owner lane from the PR #85
+Status: accepted — the reviewing session (ses_d8f93409, 2026-12-13) recorded
+an approve review; the merge session re-gated the rebased tip 2026-12-16
+(conformance:full fails=0). Issue #86 (recorded by the owner lane from the PR #85
 diagnosis, 2026-12-13): the flight screen's missed-click snap (SPEC-0036)
 inverted the click against the element's LIVE rect while the camera transform
 drew against the CACHED viewport rect (`mapRect`, cached at scene build and on
@@ -10,7 +12,7 @@ and clicks landed inconsistently against what the camera draws. The fix is
 mechanical — one consistent rect source. Whether the cache itself should be
 kept fresh against layout changes without a resize event is a design decision
 beyond that consistency, left to the owner (the PR comment on issue #86).
-Status flips at review per the template. Pin: agentic-stack@d384092
+Pin: agentic-stack@d384092
 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: docs/PARITY.md's "Flight movement + commands" row (the click-snap
