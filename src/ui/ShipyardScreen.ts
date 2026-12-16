@@ -34,6 +34,16 @@
 //
 // Milestone-scoped: no quantity stepper (the shipyard's buy moves one ship;
 // the reference's quantity dropdown applies to the ship lists too).
+//
+// SPEC-0048 (the owner's ask, 2026-12-16): the buy list hides every ship
+// that fails the departure flight check on its default outfits (ShipyardFilter
+// .ts — shipFlightCheck itself, one source of truth with the departure gate);
+// a search field filters the list by name/description; double-click, Enter
+// and the footer button all open the reference-shaped buy confirmation
+// ("Buy the {name} for {credits}?" — the sell dialog's shape, ShipyardPanel
+// ::Sell:461-469) whose OK steps into the reference's naming dialog
+// (DoBuyButton:384-399); the detail pane carries the ship's description
+// (DrawDetails:154-179, plain text). The spec records what stays reduced.
 
 import { createScreen } from './Panel';
 import type { Audio } from '../audio/Audio';
@@ -50,6 +60,7 @@ import {
   shipLicenseNote,
   shipLicenseTippingPointMessage,
 } from '../game/Licenses';
+import { buyConfirmMessage, filterShipyardStock } from '../game/ShipyardFilter';
 
 export interface ShipyardScreenOptions {
   audio: Audio;
@@ -121,6 +132,14 @@ export class ShipyardScreen {
   private sellSelected = 0;
   private naming = false;
   private confirmingSell = false;
+  // SPEC-0048: the buy confirmation (the reference's sell-dialog shape on
+  // the buy — "Buy the {name} for {credits}?", ShipyardPanel::Sell:461-469)
+  // and the buy list's search query (name/description substring, REQ-0048.5).
+  private confirmingBuy = false;
+  private searchQuery = '';
+  // The buy list's rows — the flyable ships matching the query, in stock
+  // order (filterShipyardStock; refreshed on load and on every search edit).
+  private buyListCache: Ship[] = [];
   // The confirmation is for the hull-only sale (the reference's Sell Hull):
   // the outfits move to planetary storage instead of selling with the hull.
   private sellHull = false;
@@ -133,6 +152,8 @@ export class ShipyardScreen {
   // DOM
   private listEl: HTMLElement;
   private detailEl: HTMLElement;
+  private searchRow: HTMLElement;
+  private searchInput: HTMLInputElement;
   private creditsEl: HTMLElement;
   private modesEl: HTMLElement;
   private buyModeButton: HTMLButtonElement;
@@ -198,8 +219,55 @@ export class ShipyardScreen {
     this.sellModeButton.addEventListener('click', () => this.setMode('sell'));
     this.modesEl.append(this.buyModeButton, this.sellModeButton);
 
+    // The search field (SPEC-0048, REQ-0048.5) — filters the buy list by
+    // name/description, plain case-insensitive substring. Buy mode only
+    // (render); the router hears nothing while it has focus (handleKey's
+    // target guard — the fields own their keys). Enter blurs, so the next
+    // Enter reaches the screen's own path (the keyboard stays end to end).
+    this.searchRow = document.createElement('div');
+    this.searchRow.className = 'shipyard-search-row';
+    const searchLabel = document.createElement('label');
+    searchLabel.className = 'shipyard-search-label';
+    searchLabel.textContent = 'Search';
+    this.searchInput = document.createElement('input');
+    this.searchInput.className = 'shipyard-search';
+    this.searchInput.type = 'text';
+    this.searchInput.autocomplete = 'off';
+    this.searchInput.spellcheck = false;
+    this.searchInput.placeholder = 'Filter by name or description';
+    this.searchInput.addEventListener('input', () => {
+      this.searchQuery = this.searchInput.value;
+      this.refreshBuyList();
+      this.selected = 0;
+      this.confirmingBuy = false;
+      this.audio.play('soft');
+      this.render();
+    });
+    this.searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        this.searchInput.blur();
+      }
+    });
+    searchLabel.append(this.searchInput);
+    this.searchRow.appendChild(searchLabel);
+
     this.listEl = document.createElement('div');
     this.listEl.className = 'shipyard-list';
+    // The double-click buy (SPEC-0048 REQ-0048.3) — delegated to the list,
+    // which survives the re-renders: a click replaces the cards between the
+    // two clicks, and a per-card listener would miss the second click's
+    // dblclick (its target node changed). The closest() lookup picks the
+    // row; the index is its position among the list's children.
+    this.listEl.addEventListener('dblclick', (e) => {
+      if (this.mode !== 'buy' || this.naming || this.confirmingBuy) return;
+      const card = (e.target as HTMLElement | null)?.closest('.shipyard-card');
+      if (!card) return;
+      const index = Array.prototype.indexOf.call(this.listEl.children, card);
+      if (index < 0 || index >= this.buyListCache.length) return;
+      this.selected = index;
+      this.buyFromList();
+    });
 
     this.detailEl = document.createElement('div');
     this.detailEl.className = 'shipyard-detail';
@@ -252,9 +320,13 @@ export class ShipyardScreen {
     nameActions.append(confirmButton, cancelButton);
     this.namePanel.append(nameKicker, this.nameHintEl, this.nameInput, this.nameErrorEl, nameActions);
 
-    // The sell confirmation — the reference's dialog: "Sell the {name} for
-    // {credits}?" with OK / Cancel (DialogPanel::CallFunctionIfOk; a
-    // non-mission dialog's buttons are OK / Cancel, DialogPanel.cpp:305-311).
+    // The confirmation dialog — the reference's DialogPanel shape: a message
+    // with OK / Cancel (a non-mission dialog's buttons are OK / Cancel,
+    // DialogPanel.cpp:305-311). Sell: "Sell the {name} for {credits}?"
+    // (ShipyardPanel::Sell:461-469). Buy (SPEC-0048, the owner's ask): the
+    // same shape turned on the buy — "Buy the {name} for {credits}?" — the
+    // reference's sell-dialog pattern; the reference's own buy gate is the
+    // name dialog (DoBuyButton:376-400), which this steps into on OK.
     // The buttons carry their own classes — the e2e suite selects the name
     // panel's `.shipyard-name-confirm` and relies on it being unique.
     this.confirmPanel = document.createElement('div');
@@ -269,13 +341,13 @@ export class ShipyardScreen {
     sellOkButton.className = 'shipyard-confirm-ok';
     sellOkButton.innerHTML = '<span class="menu-key">Enter</span> OK';
     sellOkButton.addEventListener('mouseenter', () => this.audio.play('soft'));
-    sellOkButton.addEventListener('click', () => this.confirmSell());
+    sellOkButton.addEventListener('click', () => this.confirmPrimary());
     const sellCancelButton = document.createElement('button');
     sellCancelButton.type = 'button';
     sellCancelButton.className = 'shipyard-confirm-cancel';
     sellCancelButton.innerHTML = '<span class="menu-key">Esc</span> Cancel';
     sellCancelButton.addEventListener('mouseenter', () => this.audio.play('soft'));
-    sellCancelButton.addEventListener('click', () => this.cancelSell());
+    sellCancelButton.addEventListener('click', () => this.cancelPrimary());
     confirmActions.append(sellOkButton, sellCancelButton);
     this.confirmPanel.append(this.confirmTextEl, confirmActions);
 
@@ -310,7 +382,7 @@ export class ShipyardScreen {
     leaveButton.addEventListener('click', () => { this.audio.play('normal'); this.onLeave(); });
     footer.append(this.buyButton, this.sellHullButton, leaveButton);
 
-    inner.append(header, this.modesEl, this.listEl, this.detailEl, this.namePanel, this.confirmPanel, footer);
+    inner.append(header, this.modesEl, this.searchRow, this.listEl, this.detailEl, this.namePanel, this.confirmPanel, footer);
     this.element.appendChild(inner);
 
     // The stock loads lazily; render the skeleton first, then resolve it. The
@@ -328,6 +400,7 @@ export class ShipyardScreen {
     // The Buy/Sell toggle has nothing to act on here.
     this.buyModeButton.style.display = 'none';
     this.sellModeButton.style.display = 'none';
+    this.searchRow.style.display = 'none';
     this.listEl.innerHTML = '';
     const denied = document.createElement('div');
     denied.className = 'shipyard-denied';
@@ -382,6 +455,8 @@ export class ShipyardScreen {
         for (const list of outfitterByCategory.values()) {
           for (const outfit of list) this.licenseStock.add(outfit.name);
         }
+        this.refreshBuyList();
+        this.selected = Math.min(this.selected, Math.max(0, this.buyListCache.length - 1));
         this.loading = false;
         this.render();
       })
@@ -412,9 +487,10 @@ export class ShipyardScreen {
     this.creditsEl.title = `Credits: ${this.player.account.credits.toLocaleString('en-US')}`;
   }
 
-  private current(): Ship {
-    if (!this.stock) throw new Error('shipyard stock not loaded');
-    return this.stock.ships[this.selected];
+  // The selected buy-list row — null when the filtered list is empty (the
+  // render paths guard; the buy paths return early).
+  private current(): Ship | null {
+    return this.buyListCache[this.selected] ?? null;
   }
 
   private currentOwned() {
@@ -426,15 +502,35 @@ export class ShipyardScreen {
     this.mode = mode;
     this.naming = false;
     this.confirmingSell = false;
+    this.confirmingBuy = false;
     this.sellHull = false;
     this.nameInputValue = '';
     this.audio.play('soft');
     this.render();
   }
 
+  // The buy list's rows — the flyable ships matching the search (SPEC-0048
+  // REQ-0048.2/.5): filterShipyardStock over the stock, refreshed on load
+  // and on every search edit.
+  private refreshBuyList(): void {
+    this.buyListCache = (this.stock && this.catalog)
+      ? filterShipyardStock(this.stock.ships, this.catalog, this.searchQuery)
+      : [];
+  }
+
+  private confirmPrimary(): void {
+    if (this.confirmingBuy) this.confirmBuy();
+    else this.confirmSell();
+  }
+
+  private cancelPrimary(): void {
+    if (this.confirmingBuy) this.cancelBuy();
+    else this.cancelSell();
+  }
+
   // The footer button's action per mode.
   private primaryAction(): void {
-    if (this.mode === 'buy') this.buySelected();
+    if (this.mode === 'buy') this.buyFromList();
     else this.sellSelectedShip();
   }
 
@@ -472,6 +568,7 @@ export class ShipyardScreen {
       this.buyButton.classList.add('is-disabled');
       this.namePanel.style.display = 'none';
       this.confirmPanel.style.display = 'none';
+      this.searchRow.style.display = 'none';
       return;
     }
 
@@ -481,19 +578,33 @@ export class ShipyardScreen {
     this.namePanel.style.display = this.naming ? '' : 'none';
     if (this.naming) {
       this.nameInput.value = this.nameInputValue;
-      // The reference's license note (ShipyardPanel.cpp:385-388) when the
-      // licenses join the price; the plain hint otherwise.
-      const ship = this.stock ? this.current() : null;
+      // The reference's name-dialog wording (ShipyardPanel::DoBuyButton:
+      // 384-395): the license note when the licenses join the price, and
+      // the "(Or leave it blank...)" parenthetical on both branches.
+      const ship = this.current();
       const licCost = ship ? this.shipLicenseCost(ship) : 0;
-      this.nameHintEl.textContent = (licCost > 0 && ship)
-        ? shipLicenseNote(licCost, ship.name)
-        : 'Leave blank for a default name';
+      this.nameHintEl.textContent = ship
+        ? ((licCost > 0 ? shipLicenseNote(licCost, ship.name) : `Enter a name for your brand new ${ship.name}!`)
+            + ' (Or leave it blank to use a randomly chosen name.)')
+        : '';
       this.nameErrorEl.style.display = this.failure ? '' : 'none';
       this.nameErrorEl.textContent = this.failure ?? '';
       requestAnimationFrame(() => this.nameInput.focus());
     }
-    this.confirmPanel.style.display = this.confirmingSell ? '' : 'none';
-    if (this.confirmingSell) {
+    const confirming = this.confirmingBuy || this.confirmingSell;
+    this.confirmPanel.style.display = confirming ? '' : 'none';
+    if (this.confirmingBuy) {
+      // The buy confirmation (SPEC-0048): the reference's sell-dialog
+      // shape turned on the buy — the full price the purchase pays (chassis
+      // + default outfits + any buyable licenses).
+      const ship = this.current();
+      const licCost = ship ? this.shipLicenseCost(ship) : 0;
+      const cost = (ship && this.catalog)
+        ? this.player.shipCost(ship, this.catalog) + Math.max(0, licCost)
+        : 0;
+      this.confirmTextEl.textContent = ship ? buyConfirmMessage(ship, cost) : '';
+      requestAnimationFrame(() => this.confirmPanel.scrollIntoView({ block: 'nearest' }));
+    } else if (this.confirmingSell) {
       const owned = this.currentOwned();
       if (this.sellHull && owned && planetHasOutfitter(this.planet)) {
         // The reference's Sell-Hull confirmation (ShipyardPanel::Sell:421-435,
@@ -512,22 +623,46 @@ export class ShipyardScreen {
       requestAnimationFrame(() => this.confirmPanel.scrollIntoView({ block: 'nearest' }));
     }
     // The Sell Hull button belongs to sell mode (the reference's third
-    // shipyard button, ShipyardPanel.cpp:203).
+    // shipyard button, ShipyardPanel.cpp:203); the search field to buy mode
+    // (the sell list is the pilot's own fleet — the owner's ask filters the
+    // buy list).
     this.sellHullButton.style.display = this.mode === 'sell' ? '' : 'none';
+    this.searchRow.style.display = this.mode === 'buy' ? '' : 'none';
   }
 
-  // --- buy mode (unchanged flow) --------------------------------------------
+  // --- buy mode (SPEC-0048: the flyable + search-filtered list, the
+  // double-click / Enter / footer buy path, the description in the pane) ---
 
   private renderBuyMode(): void {
     this.listEl.innerHTML = '';
-    this.stock!.ships.forEach((ship, i) => {
+    const ships = this.buyListCache;
+    if (ships.length === 0) {
+      // The list's own empty state: a search that matches nothing, or a
+      // stock whose every ship fails the flight check (REQ-0048.2 — the
+      // served data never hits it; the FlightCheck.test.ts sweep proves
+      // every default-outfit ship flies).
+      const empty = document.createElement('div');
+      empty.className = 'shipyard-loading';
+      empty.textContent = this.searchQuery.trim()
+        ? 'No ships match your search.'
+        : 'This shipyard sells no ship that can fly.';
+      this.listEl.appendChild(empty);
+    }
+    ships.forEach((ship, i) => {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'shipyard-card';
       if (i === this.selected) card.classList.add('is-selected');
       if (this.naming && i !== this.selected) card.classList.add('is-dimmed');
+      // A single click selects; the buy opens on the double-click (the
+      // delegated listener below), on Enter and on the footer button. A
+      // click that changes nothing does not re-render — the cards stay put
+      // between the two clicks of a double-click (a replaced node between
+      // the clicks is the classic dblclick killer).
       card.addEventListener('click', () => {
+        if (this.selected === i && !this.confirmingBuy) return;
         this.selected = i;
+        this.confirmingBuy = false;
         this.render();
       });
 
@@ -562,15 +697,28 @@ export class ShipyardScreen {
       this.listEl.appendChild(card);
     });
 
+    this.detailEl.innerHTML = '';
     const ship = this.current();
-    // The reference's license gate (CanDoBuyButton, ShipyardPanel.cpp:340-344):
-    // a ship whose licenses cannot be obtained here is refused; buyable
-    // licenses join the price.
+    if (!ship) {
+      const hint = document.createElement('div');
+      hint.className = 'shipyard-detail-meta';
+      hint.textContent = this.searchQuery.trim()
+        ? 'Nothing to buy — widen the search.'
+        : 'Nothing to buy here.';
+      this.detailEl.appendChild(hint);
+      this.buyButton.textContent = 'Unavailable';
+      this.buyButton.disabled = true;
+      this.buyButton.classList.add('is-disabled');
+      return;
+    }
+
+    // The reference's license gate (CanDoBuyButton, ShipyardPanel.cpp:
+    // 340-344): a ship whose licenses cannot be obtained here is refused;
+    // buyable licenses join the price.
     const licCost = this.shipLicenseCost(ship);
     const licenseBlocked = licCost < 0;
     const cost = this.player.shipCost(ship, this.catalog!) + Math.max(0, licCost);
     const afford = this.player.account.credits >= cost;
-    this.detailEl.innerHTML = '';
     const detailName = document.createElement('div');
     detailName.className = 'shipyard-detail-name';
     detailName.textContent = ship.name;
@@ -584,10 +732,20 @@ export class ShipyardScreen {
           : `${ship.category} — ${cost.toLocaleString('en-US')} credits, leaves ${(this.player.account.credits - cost).toLocaleString('en-US')}`)
         : `Not enough credits — you have ${this.player.account.credits.toLocaleString('en-US')} but need ${cost.toLocaleString('en-US')}`;
     detailMeta.classList.toggle('is-denied', licenseBlocked || !afford);
+    this.detailEl.append(detailName, detailMeta);
+    // The description (REQ-0048.7 — the reference's DrawDetails description
+    // field, ShipyardPanel.cpp:154-179, reduced to plain text: no collapse).
+    const description = ship.description.trim();
+    if (description) {
+      const detailDesc = document.createElement('div');
+      detailDesc.className = 'shipyard-detail-desc';
+      detailDesc.textContent = description;
+      this.detailEl.appendChild(detailDesc);
+    }
     const shipLine = document.createElement('div');
     shipLine.className = 'shipyard-detail-ship';
     shipLine.textContent = `${ship.name} — ${ship.category}`;
-    this.detailEl.append(detailName, detailMeta, shipLine);
+    this.detailEl.appendChild(shipLine);
 
     // Footer button label.
     this.buyButton.textContent = licenseBlocked ? 'License required' : afford ? 'Buy — Enter' : 'Not affordable';
@@ -678,9 +836,16 @@ export class ShipyardScreen {
 
   // --- interactions ───────────────────────────────────────────────────────
 
-  private buySelected(): void {
-    if (this.naming || !this.stock || !this.catalog) return;
+  // The buy path from the list — the footer button, Enter and the
+  // double-click all ride it (SPEC-0048 REQ-0048.1/.3/.4): the reference's
+  // CanDoBuyButton gates first (ShipyardPanel.cpp:333-372 — the license
+  // refusal and the credit messages verbatim), then the confirmation dialog
+  // opens; its OK steps into the naming panel (the reference's
+  // ShipNameDialogPanel, DoBuyButton:397-399).
+  private buyFromList(): void {
+    if (this.naming || this.confirmingBuy || !this.stock || !this.catalog) return;
     const ship = this.current();
+    if (!ship) return;
     const licCost = this.shipLicenseCost(ship);
     if (licCost < 0) {
       // The reference's refusal (ShipyardPanel.cpp:342-344), verbatim.
@@ -700,9 +865,28 @@ export class ShipyardScreen {
       this.render();
       return;
     }
+    this.confirmingBuy = true;
+    this.failure = null;
+    this.audio.play('soft');
+    this.render();
+  }
+
+  // The buy confirmation's buttons (SPEC-0048): OK steps into the naming
+  // panel; Cancel returns to the list. (confirmPrimary/cancelPrimary dispatch
+  // on the open dialog — the guards here re-check the state, not the flag
+  // the dispatcher already read.)
+  private confirmBuy(): void {
+    if (this.destroyed || !this.stock || !this.catalog) return;
+    this.confirmingBuy = false;
     this.naming = true;
     this.nameInputValue = '';
-    this.failure = null;
+    this.audio.play('soft');
+    this.render();
+  }
+
+  private cancelBuy(): void {
+    if (!this.confirmingBuy) return;
+    this.confirmingBuy = false;
     this.audio.play('soft');
     this.render();
   }
@@ -723,6 +907,14 @@ export class ShipyardScreen {
     this.confirmed = true;
     if (!this.stock || !this.catalog) return;
     const ship = this.current();
+    // The one-shot guard re-arms when there is nothing to buy — the filtered
+    // list emptied under an open name panel (a search edit cannot happen
+    // while the name field holds focus, but the guard costs nothing).
+    if (!ship) {
+      this.confirmed = false;
+      this.naming = false;
+      return;
+    }
     // A blank name draws the reference's default: the "civilian" phrase
     // (ShipyardPanel.cpp:487-491 — GameData::Phrases().Get("civilian")->Get(),
     // drawn at purchase). The registry loads the whole tree
@@ -828,10 +1020,10 @@ export class ShipyardScreen {
 
   private cycle(delta: number): void {
     if (this.mode === 'buy') {
-      if (!this.stock) return;
-      const count = this.stock.ships.length;
+      const count = this.buyListCache.length;
       if (count === 0) return;
       this.selected = (this.selected + delta + count) % count;
+      this.confirmingBuy = false;
     } else {
       const count = this.player.ships.length;
       if (count === 0) return;
@@ -857,6 +1049,24 @@ export class ShipyardScreen {
     }
     if (this.naming) {
       // The name input handles Enter/Escape itself — let those through.
+      return false;
+    }
+    // The search field owns its keys (SPEC-0048): the window router hears
+    // the keystrokes too, and typing must never trip the screen's
+    // shortcuts ('s' would switch mode, 'l' would leave the shipyard).
+    if (event.target === this.searchInput) return true;
+    if (this.confirmingBuy) {
+      // The buy confirmation takes Enter (OK → the naming panel) and
+      // Escape (Cancel) — the same dialog shape as the sell one.
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        this.confirmBuy();
+        return true;
+      }
+      if (event.key === 'Escape') {
+        this.cancelBuy();
+        return true;
+      }
       return false;
     }
     if (this.confirmingSell) {
@@ -930,6 +1140,7 @@ export class ShipyardScreen {
     this.destroyed = true;
     this.naming = false;
     this.confirmingSell = false;
+    this.confirmingBuy = false;
     this.sellHull = false;
     this.element.classList.remove('is-visible');
   }

@@ -25,6 +25,8 @@ async function reachShipyard(page): Promise<void> {
 async function buyFirstShip(page): Promise<void> {
   await page.locator('.shipyard-card').first().click();
   await page.locator('.shipyard-buy').click();
+  // The buy confirmation (SPEC-0048) — its OK steps into the name panel.
+  await page.locator('.shipyard-confirm-ok').click();
   await page.locator('.shipyard-name-input').fill('Mule');
   await page.locator('.shipyard-name-confirm').click();
 }

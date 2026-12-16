@@ -1691,6 +1691,51 @@ button { font-family: inherit; }
   color: var(--accent-bright);
 }
 
+/* The buy list's search field (SPEC-0048) — buy mode only; the label wraps
+   the input, so clicking the label focuses it. */
+.shipyard-search-row {
+  display: flex;
+}
+
+.shipyard-search-label {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  font-family: var(--font-ui);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.shipyard-search {
+  flex: 1;
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  color: var(--text);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 0.45rem 0.7rem;
+  outline: none;
+}
+
+.shipyard-search:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-dim);
+}
+
+/* The detail pane's description (SPEC-0048 — the reference's DrawDetails
+   description field, plain text: the paragraphs keep their line breaks). */
+.shipyard-detail-desc {
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
 .shipyard-list {
   display: flex;
   flex-direction: column;

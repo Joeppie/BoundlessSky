@@ -18,6 +18,8 @@ async function bootToFlight(page: Page): Promise<void> {
   await page.locator('.shipyard-screen').waitFor({ timeout: 30_000 });
   await page.locator('.shipyard-card', { hasText: 'Sparrow' }).click();
   await page.locator('.shipyard-buy').click();
+  // The buy confirmation (SPEC-0048) — its OK steps into the name panel.
+  await page.locator('.shipyard-confirm-ok').click();
   await page.locator('.shipyard-name-input').fill('Verity');
   await page.locator('.shipyard-name-confirm').click();
   await page.locator('.shipyard-leave').click();

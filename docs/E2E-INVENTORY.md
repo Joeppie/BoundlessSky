@@ -37,7 +37,7 @@ Reading the columns:
 | map-find.spec.ts | fast | 1 | 1 | 0 | keep e2e |
 | mobile.spec.ts | fast | 6 | 8 | 5 | keep e2e |
 | nearest-click.spec.ts | fast | 2 | 2 | 0 | keep e2e |
-| new-pilot-flow.spec.ts | fast | 2 | 0 | 0 | keep e2e |
+| new-pilot-flow.spec.ts | fast | 3 | 0 | 0 | keep e2e |
 | planet-screens.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | shipyard-hang.spec.ts | fast | 1 | 0 | 0 | keep e2e |
 | stray-space.spec.ts | fast | 2 | 2 | 0 | keep e2e |
@@ -153,12 +153,13 @@ A missed click snaps to the nearest ship or asteroid (SPEC-0036 REQ-0036.1).
 
 #### new-pilot-flow.spec.ts
 
-The full new-pilot flow: boot → scenario → intro → buy → first quest; the decline branch.
+The full new-pilot flow: boot → scenario → intro → buy → first quest; the decline branch; the shipyard's double-click buy, search and description pane (SPEC-0048).
 
 | test | binding | verdict |
 | --- | --- | --- |
 | new pilot: start a scenario, buy a ship, accept the first quest | the full pilot-start ritual — menu, conversation, shipyard, quest — driven by real clicks. | keep e2e |
 | new pilot: decline path keeps the pilot at the menu without a quest | the pilot-start ritual decline branch, driven by real clicks across the same screens. | keep e2e |
+| new pilot: the shipyard double-clicks to confirm, searches, and shows the description | the real double-click timing and the live search field's typing — browser-bound (SPEC-0048; the filter logic itself is unit-pinned in src/game/ShipyardFilter.test.ts, the flyability gate is FlightCheck.test.ts's). | keep e2e |
 
 #### planet-screens.spec.ts
 
