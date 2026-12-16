@@ -157,3 +157,78 @@ test('a click just off a ship targets it', async ({ page }) => {
     .toBe(true);
   await expect(page.locator('.flight-target-status-name')).toHaveText(name);
 });
+
+// e2e-tier because: the defect lives in the browser's layout — the handler reads the live rect, the camera the cached one (issue #86 / SPEC-0039); the mismatch is created in the page's layout.
+test('the click inversion follows the rect the camera drew, not the live rect', async ({ page }) => {
+  await bootToFlight(page);
+  // Stop before probing: the camera transform tracks the flagship
+  // (updateCamera), so a coasting ship rewrites it every frame — the stop
+  // freezes the geometry the premise compares (the nearest-click test
+  // above stops for the same reason).
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('.flight-status')).toHaveText('stopped', { timeout: 20_000 });
+
+  // The probe: the world point the snap handler's inversion computes for a
+  // client point — debugClickWorldPoint runs the handler's own path
+  // (clickWorldPoint, SPEC-0039).
+  const invert = (dx: number, dy: number) =>
+    page.evaluate(
+      ([dx, dy]) => {
+        const svg = document.querySelector('.flight-map') as SVGSVGElement;
+        const rect = svg.getBoundingClientRect();
+        return (window as never as {
+          __boundlessSky: { debugClickWorldPoint(x: number, y: number): { x: number; y: number } | null };
+        }).__boundlessSky.debugClickWorldPoint(rect.left + dx, rect.top + dy);
+      },
+      [dx, dy] as const,
+    );
+  // The camera transform's centre — the rect-derived part of the drawn
+  // transform (translate(mapRect/2) …); the flagship's translate trails it
+  // with micro-drift even stopped, so the premise compares the centre only.
+  const cameraCenter = () =>
+    page.evaluate(() => {
+      const t = document.querySelector('.flight-world')?.getAttribute('transform') ?? '';
+      const m = t.match(/^translate\(([^,]+), ([^)]+)\)/);
+      return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+    });
+  const liveSize = () =>
+    page.evaluate(() => {
+      const r = (document.querySelector('.flight-map') as SVGSVGElement).getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+
+  const before = await invert(300, 200);
+  expect(before, 'the probe answers on the live flight view').not.toBeNull();
+  const centerBefore = await cameraCenter();
+  const sizeBefore = await liveSize();
+
+  // The mismatch: inline styles shrink the element's live rect WITHOUT a
+  // window resize — the camera's cached rect has only two update paths (the
+  // scene build, the resize listener), so it stays stale. This is the issue
+  // #86 premise: the two rects disagree.
+  await page.evaluate(() => {
+    const svg = document.querySelector('.flight-map') as SVGSVGElement;
+    const r = svg.getBoundingClientRect();
+    svg.style.width = `${r.width - 120}px`;
+    svg.style.height = `${r.height - 60}px`;
+  });
+  // One real frame between the shrink and the premise reads — the wait is
+  // the browser's own frame event, never a fixed timeout (REQ-0028.5).
+  await page.evaluate(() => new Promise<boolean>((r) => requestAnimationFrame(() => r(true))));
+
+  // The premises, measured: the live rect moved, and after a frame the
+  // camera still draws the same cached centre.
+  expect(await liveSize(), 'the premise: the live rect moved').not.toEqual(sizeBefore);
+  expect(await cameraCenter(), 'the premise: the camera still draws against the cache').toEqual(centerBefore);
+
+  // The inversion rides the camera's rect: the same client point inverts to
+  // the same world point — the live-rect inversion (the defect) shifts it by
+  // the rect delta over the zoom (~86 units at this zoom), while the stopped
+  // ship's micro-drift between the two reads stays ~1e-5. Precision 3
+  // separates the two by four orders of magnitude.
+  const after = await invert(300, 200);
+  expect(after!.x, 'the inversion follows the camera rect, not the live rect').toBeCloseTo(before!.x, 3);
+  expect(after!.y, 'the inversion follows the camera rect, not the live rect').toBeCloseTo(before!.y, 3);
+});

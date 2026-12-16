@@ -898,6 +898,12 @@ export class Game {
     return this.flightView?.debugShipScreenPosition(name) ?? null;
   }
 
+  // The click inversion probe (SPEC-0039 / issue #86 — FlightScreen's debug
+  // surface, no game-facing feature).
+  debugClickWorldPoint(clientX: number, clientY: number): { x: number; y: number } | null {
+    return this.flightView?.debugClickWorldPoint(clientX, clientY) ?? null;
+  }
+
   orderState(): ReturnType<import('../ui/FlightScreen').FlightScreen['orderState']> | null {
     return this.flightView?.orderState() ?? null;
   }
