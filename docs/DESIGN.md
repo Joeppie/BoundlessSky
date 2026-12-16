@@ -131,9 +131,15 @@ BoundlessSky/
 ## 7. Submodule workflow
 
 - `endless-sky/` is a git submodule of
-  `https://github.com/endless-sky/endless-sky.git`, pinned to the latest stable release.
-- **Pinned at v0.11.4** (2026-10-31; commit `406661ebc4920816d02ac66e7e89e18554cfe0c8`),
-  the latest stable release as of 2026-11-23.
+  `https://github.com/endless-sky/endless-sky.git`, pinned to **release tags only** —
+  never to upstream `master`.
+- **Pinned at v0.11.4** — tag `v0.11.4`, commit `406661ebc4920816d02ac66e7e89e18554cfe0c8`
+  (2026-10-31), the latest stable release as of 2026-11-23 and still the latest as of
+  2026-12-16. The pin is the tag commit itself, recorded in the outer repo's gitlink.
+- **Upstream `master` runs ahead of the pin between releases — that is expected and
+  fine** (owner ruling 2026-12-16, after a drift scan found master 108 commits ahead of
+  the tag with no new release). Drift is not a discrepancy to chase; the pin moves only
+  at release boundaries.
 - **Never edit the submodule in place.** The reference is read-only: it is the comparison
   baseline and the source of all content. Our changes live in this repo.
 - **Update cadence**: when a new stable release lands we want, checkout the new tag
