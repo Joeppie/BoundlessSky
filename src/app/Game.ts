@@ -928,6 +928,15 @@ export class Game {
     return this.flightView?.debugCredits() ?? null;
   }
 
+  // The cheats flag's debug setter (SPEC-0046): the e2e specs that open the
+  // cheat menu turn the flag on through the same window.__boundlessSky
+  // surface as the other debug hooks — F2 itself stays gated by the flag (the
+  // owner's checkbox ask). The setter is the flag's only writer outside the
+  // Player Info checkbox and the Eden test scenario's start.
+  debugSetCheats(on: boolean): void {
+    setDebugCheatsEnabled(on);
+  }
+
   // The self-repair debug hook (e2e self-repair.spec.ts, issue #33 /
   // SPEC-0023): latch the player's disabled state the way the damage path
   // produces it (FlightScreen's debug surface — no game-facing feature).

@@ -13,8 +13,9 @@ test('the whole new-pilot flow is drivable with clicks', async ({ page }) => {
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
 
-  // Picker — click the first scenario row, then the Start Game button.
-  await expect(page.locator('.startconditions-row')).toHaveCount(5);
+  // Picker — click the first scenario row, then the Start Game button. Six
+  // rows: the file scenarios plus the Eden test scenario (SPEC-0046).
+  await expect(page.locator('.startconditions-row')).toHaveCount(6);
   await page.locator('.startconditions-row').first().click();
   await expect(page.locator('.startconditions-row.is-selected')).toHaveCount(1);
   await page.locator('.startconditions-button--start').click();
