@@ -46,6 +46,11 @@ export interface SystemPlanet {
   // Nested moon objects (scenery, never landable — the reference does not treat
   // them as landable either).
   moons: MoonObject[];
+  // Debug-only wormhole marker (SPEC-0046): the wormhole's name and the system
+  // this end links to. Only the synthetic Eden system and the Holeb
+  // destination-end injection set it; the file parser never does (the
+  // reference's own wormhole objects parse as plain named objects here).
+  wormhole?: { name: string; destination: string };
 }
 
 export interface SystemStar {

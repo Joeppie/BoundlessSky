@@ -36,7 +36,10 @@ test('new pilot: start a scenario, buy a ship, accept the first quest', async ({
   // NEW PILOT → scenario picker.
   await page.locator('.menu-screen .menu-button--primary').click();
   await expect(page.locator('.startconditions-screen')).toBeVisible();
-  await expect(page.locator('.startconditions-row')).toHaveCount(5);
+  await expect(page.locator('.startconditions-row')).toHaveCount(6);
+  // The sixth row is the Eden test scenario (SPEC-0046) — labelled a test,
+  // appended after the file scenarios.
+  await expect(page.locator('.startconditions-row').last()).toContainText('Eden Test Scenario (debug)');
   // The owner's requirement (2026-12-06): starting demands a deliberate pick —
   // Enter alone does nothing while no scenario is selected.
   await page.keyboard.press('Enter');

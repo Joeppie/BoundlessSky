@@ -44,7 +44,9 @@ import { loadShipCatalog } from '../data/FleetData';
 import { loadGovernments } from '../data/GovernmentData';
 import type { GovernmentInfo } from '../data/GovernmentData';
 import { Politics } from '../game/Politics';
-import type { CheatResult } from '../game/Cheats';
+import { cheatMenuAllowed, type CheatResult } from '../game/Cheats';
+import { buildEdenTestScenario, isEdenTestScenario } from '../game/Eden';
+import { setDebugCheatsEnabled } from '../game/DebugCheats';
 import { loadMissionPool, type MissionPool } from '../data/MissionData';
 import { loadFlightCheckConversations } from '../data/FlightCheckData';
 import { loadPhrases } from '../data/PhraseData';
@@ -64,7 +66,7 @@ import { CargoScreen } from '../ui/CargoScreen';
 import { HiringScreen } from '../ui/HiringScreen';
 import { SpaceportScreen } from '../ui/SpaceportScreen';
 import { planetHasOutfitter } from '../game/Planet';
-import type { ConditionsStore } from '../game/ConditionsStore';
+import { ConditionsStore } from '../game/ConditionsStore';
 import { PlayerInfo, createShipHold, type MissionLandingEvent, type OwnedShip, type TimerMissionFire } from '../game/PlayerInfo';
 import { PilotProfile, DEFAULT_GAMERULES } from '../game/PilotProfile';
 import {
@@ -230,9 +232,13 @@ export class Game {
     }
     this.starting = true;
     this.ensureData().then(data => {
+      // The Eden test scenario (SPEC-0046) rides the picker as one more
+      // unlocked scenario — clearly labelled a test. The file scenarios stay
+      // untouched; the spread copy keeps the memoized LoadedGameData clean.
+      const starts = [...data.starts, buildEdenTestScenario(data.globalConditions, new ConditionsStore())];
       this.showScreen(new StartConditionsScreen(
         this.audio,
-        data,
+        { ...data, starts },
         (start) => this.startConversation(start),
         () => {
           this.starting = false;
@@ -353,6 +359,10 @@ export class Game {
   }
 
   private startConversation(start: StartConditions): void {
+    // The Eden test scenario turns the cheats flag on at start (SPEC-0046
+    // REQ-0046.1 — the ask wants the wormhole and the debug options there
+    // from the beginning). Every other scenario leaves the flag as it is.
+    if (isEdenTestScenario(start)) setDebugCheatsEnabled(true);
     const pilot = new PilotProfile(DEFAULT_GAMERULES);
     pilot.new(DEFAULT_GAMERULES);
     this.player.new(start, pilot);
@@ -844,6 +854,11 @@ export class Game {
       onWarpStateChange: (inWarp) => {
         this.inWarp = inWarp;
       },
+      // The Eden wormhole's approach trigger (SPEC-0046 REQ-0046.5): the
+      // flight view reports the contact with the ship's facing and speed at
+      // the trigger; the travel runs below, on the debug warp's system-entry
+      // mechanism.
+      onWormhole: (planet, facingDeg, speed) => { void this.wormholeTravel(planet, facingDeg, speed); },
       // Esc in flight has no Game-level destination: FlightScreen opens the
       // paused ships-menu overlay itself (issue #28 / SPEC-0015).
       onMenu: () => this.showScreen(this.menuScreen()),
@@ -913,6 +928,15 @@ export class Game {
     return this.flightView?.debugCredits() ?? null;
   }
 
+  // The cheats flag's debug setter (SPEC-0046): the e2e specs that open the
+  // cheat menu turn the flag on through the same window.__boundlessSky
+  // surface as the other debug hooks — F2 itself stays gated by the flag (the
+  // owner's checkbox ask). The setter is the flag's only writer outside the
+  // Player Info checkbox and the Eden test scenario's start.
+  debugSetCheats(on: boolean): void {
+    setDebugCheatsEnabled(on);
+  }
+
   // The self-repair debug hook (e2e self-repair.spec.ts, issue #33 /
   // SPEC-0023): latch the player's disabled state the way the damage path
   // produces it (FlightScreen's debug surface — no game-facing feature).
@@ -947,6 +971,42 @@ export class Game {
     await this.visitCurrentSystem();
     this.showScreen(this.flightScreen(false, null));
     return { ok: true, message: `Warped to ${systemName}.` };
+  }
+
+  // The Eden wormhole's travel (SPEC-0046 REQ-0046.5) — the debug warp's
+  // system-entry mechanism (setSystem, the entry record, enterSystem, the
+  // travel-plan pop, visitCurrentSystem, a fresh flight view), plus the
+  // reference's wormhole records: the entry is 'wormhole' and the wormhole
+  // planet the player left through is marked visited (Engine.cpp:1824-1837).
+  // The arrival view spawns from the wormhole's position in the destination
+  // system (Engine.cpp:1523-1526), reduced to the standard hyperspace exit
+  // distance from that position, carrying the speed and facing at the trigger
+  // (SPEC-0046 Deviations). The date advances like every system entry
+  // (onWarp; Engine::EnterSystem → AdvanceDate) — unlike the debug warp's
+  // recorded no-advance reduction.
+  async wormholeTravel(planet: SystemPlanet, facingDeg: number, speed: number): Promise<void> {
+    const destination = planet.wormhole?.destination;
+    if (!destination) return;
+    this.advanceDateWithDeadlineCheck();
+    this.player.setSystem(destination);
+    this.player.recordWormholeEntry(planet.name);
+    // The wormhole is not a landing: the flagship arrives in space, not on the
+    // planet (the reference's wormhole travel lands nowhere).
+    this.player.planetName = '';
+    this.player.enterSystem(destination);
+    if (this.player.travelPlanNext() === destination) this.player.popTravel();
+    void this.visitCurrentSystem().then(() => {
+      const next = this.player.travelPlanNext();
+      if (next && !this.player.hasSeen(next)) this.player.clearTravelPlan();
+    });
+    // The arrival spawns at the wormhole's position in the destination system:
+    // the destination end carries the same name, and the arrival view reads
+    // its target planet by name.
+    this.showScreen(this.flightScreen(false, {
+      facingDeg,
+      targetPlanetName: planet.name,
+      speed,
+    }));
   }
 
   // --- quest-line debug hooks (window.__boundlessSky; the e2e and the
@@ -2883,7 +2943,12 @@ export class Game {
   // MenuScreen: Enter/s/l/q; the planet menu: i/s/o/d/r; the shops:
   // b/s/arrows/Enter/Escape/L). The overlay lives on the body beside the
   // corner HUD, so the game keeps running behind it.
+  //
+  // The gate (SPEC-0046 REQ-0046.3): the menu exists only while the cheats
+  // flag is on — the Player Info panel's checkbox. Flag off, F2 is inert: no
+  // open, no creation.
   private toggleCheatMenu(): void {
+    if (!cheatMenuAllowed()) return;
     if (!this.cheatMenu) {
       this.cheatMenu = new CheatMenuScreen({
         audio: this.audio,

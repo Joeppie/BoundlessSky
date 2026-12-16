@@ -37,6 +37,7 @@ import { loadFleetDefinitions } from '../data/FleetData';
 import { Date as GameDate } from '../util/Date';
 import { loadUniverse, type UniverseEntry } from '../data/UniverseData';
 import { isEdenSystem } from './Eden';
+import { isDebugCheatsEnabled } from './DebugCheats';
 
 export type CheatAction =
   | { kind: 'credits'; amount: number }
@@ -137,6 +138,14 @@ export function applyCheat(
 }
 
 // --- the debug menu's other two actions (SPEC-0044) --------------------------
+
+// The F2 gate (SPEC-0046 REQ-0046.3): the cheat menu exists only while the
+// cheats flag is on — the Player Info panel's checkbox. Game binds F2 through
+// this helper (Game.toggleCheatMenu), so the flag off makes F2 inert: the
+// menu neither opens nor is created.
+export function cheatMenuAllowed(): boolean {
+  return isDebugCheatsEnabled();
+}
 
 // The map-reveal flag — session-scoped module state: off by default, off
 // again on page reload ("temporarily", the owner's ask). MapScreen reads

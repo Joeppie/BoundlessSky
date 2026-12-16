@@ -217,6 +217,9 @@ test('a flagship without fuel capacity omits the fuel element (SPEC-0025)', asyn
   // fighter parsed without "fuel capacity" (endless-sky/data/human/
   // ships.txt:1436 — no hyperdrive), so the fleet's first ship — the
   // flagship — has fuelCapacity 0 (REQ-0025.5).
+  // F2 is gated by the cheats flag (SPEC-0046 — the owner's checkbox ask),
+  // so the test turns the flag on through the debug hook first.
+  await page.evaluate(() => (window as any).__boundlessSky.debugSetCheats(true));
   await page.keyboard.press('F2');
   await page.locator('input.cheat-menu-input[placeholder="Ship model, e.g. Shuttle"]').fill('Dagger');
   await page.locator('.cheat-menu-button', { hasText: 'Add ship' }).click();

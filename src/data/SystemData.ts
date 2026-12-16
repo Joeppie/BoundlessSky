@@ -11,7 +11,14 @@ import { parseData } from './DataParser';
 import type { DataNode } from './DataNode';
 import { fetchText } from './fetchText';
 import { parseSystem, type System } from '../game/System';
-import { isEdenSystem, loadEdenSystem } from '../game/Eden';
+import {
+  EDEN_SYSTEM_NAME,
+  EDEN_WORMHOLE_DESTINATION,
+  buildEdenWormholePlanet,
+  isEdenSystem,
+  loadEdenSystem,
+} from '../game/Eden';
+import { isDebugCheatsEnabled } from '../game/DebugCheats';
 
 const SYSTEMS_URL = 'data/map systems.txt';
 
@@ -68,11 +75,23 @@ export async function loadSystem(
 ): Promise<System> {
   if (isEdenSystem(name)) return loadEdenSystem(onWarn);
   const cached = systemCache.get(name);
-  if (cached) return cached;
+  if (cached) return injectEdenWormhole(cached);
   const node = await systemNode(name, onWarn);
   const system = parseSystem(node, { onWarn, resolveMinable });
   systemCache.set(name, system);
-  return system;
+  return injectEdenWormhole(system);
+}
+
+// The Eden wormhole's destination-end injection (SPEC-0046 REQ-0046.4): while
+// the cheats flag is on, Holeb — the wormhole's destination system — carries
+// the wormhole's other end, appended to the parsed system. The game files are
+// read-only; the injection is TypeScript at load time. The cached parsed
+// system is never mutated: the injected variant is a fresh shallow copy per
+// call, so toggling the flag off removes the end at the next load and the
+// cache stays clean for the file-faithful readers.
+function injectEdenWormhole(system: System): System {
+  if (!isDebugCheatsEnabled() || system.name !== EDEN_WORMHOLE_DESTINATION) return system;
+  return { ...system, planets: [...system.planets, buildEdenWormholePlanet(EDEN_SYSTEM_NAME)] };
 }
 
 // The neighbor systems of `system` (its `link` lines), in file order.
