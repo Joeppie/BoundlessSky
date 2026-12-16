@@ -20,7 +20,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseData } from '../data/DataParser.ts';
 import { parseShip } from '../game/Ship.ts';
-import { asteroidSpriteFrame0, planetSpriteFrame0, shipSpriteFrame0, starSpriteFrame0 } from '../util/content.ts';
+import { asteroidSpriteFrame0, flareSpriteFrame0, planetSpriteFrame0, shipSpriteFrame0, starSpriteFrame0 } from '../util/content.ts';
 
 // Vitest runs from the repo root (the other data tests read these paths the
 // same way).
@@ -165,5 +165,35 @@ describe('flight-view fixed assets', () => {
   it('the effect box and radar sprites exist', () => {
     expect(exists('images/effect/box-0.png')).toBe(true);
     expect(exists('images/ui/radar@1x.png')).toBe(true);
+  });
+});
+describe('flight-view flare sprites (SPEC-0050)', () => {
+  // The engine outfits' own flare families — the effects each race's engines
+  // draw at the hull's engine points (Outfit.cpp:316-330; the flight view's
+  // flareSpriteFrame0 candidates). Every stated family must resolve: an
+  // engine whose flare 404s draws no effect for its hull.
+  it('every stated flare sprite family resolves to a real file', () => {
+    const re = /^\s*"(?:reverse |steering )?flare sprite"\s+"([^"]+)"/;
+    const broken: string[] = [];
+    let seen = 0;
+    for (const file of dataFiles()) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        const m = re.exec(line);
+        if (!m) continue;
+        seen += 1;
+        if (!firstExisting(flareSpriteFrame0(m[1]))) broken.push(`${m[1]} (${file})`);
+      }
+    }
+    expect(seen).toBeGreaterThan(50);
+    expect(broken).toEqual([]);
+  });
+
+  it('the animated flare families land on their frame-0 spelling', () => {
+    // Observed in the pinned tree: '+' with one digit (ion), '+' with two
+    // (incipias), '^' (coalition) — the markers are per family.
+    expect(firstExisting(flareSpriteFrame0('effect/ion flare/tiny'))).toBe('images/effect/ion flare/tiny+0.png');
+    expect(firstExisting(flareSpriteFrame0('effect/avgi flare/antimatter'))).toBe('images/effect/avgi flare/antimatter+0.png');
+    expect(firstExisting(flareSpriteFrame0('effect/coalition flare/small'))).toBe('images/effect/coalition flare/small^0.png');
+    expect(firstExisting(flareSpriteFrame0('effect/incipias flare/metallic hydrogen large'))).toBe('images/effect/incipias flare/metallic hydrogen large+00.png');
   });
 });

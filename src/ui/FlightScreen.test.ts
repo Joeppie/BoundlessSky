@@ -65,10 +65,14 @@ import {
   trafficWarpPct,
   targetStatusRingDash,
   WARP_CHROMA_OFFSET,
+  flareSlotPlan,
   type JumpChargeSite,
   type MiniMapPointerSlot,
   type SpritePlaceholderKind,
 } from './FlightScreen';
+import { parseShip } from '../game/Ship';
+import { aggregateFlareSprites, parseOutfit } from '../game/Outfit';
+import { resolveOwnedOutfits } from '../game/ShipInfo';
 import { blinkMissionIndicator, MAX_MISSION_POINTERS_DRAWN, type MapMissionMarker } from '../game/MissionMap';
 import {
   type BindingsStorage,
@@ -949,5 +953,120 @@ describe('the scale bench (the owner\'s 2026-12-10 note)', () => {
     expect(Math.abs((first.offset ?? 0) - (second.offset ?? 0))).toBe(180);
     const separation = first.distance + second.distance;
     expect(separation - STAR_BOX).toBeGreaterThanOrEqual(STAR_BOX);
+  });
+});
+
+// --- the flare slot plan (SPEC-0050) ----------------------------------------
+// The plan buildFlames turns into flare-sprite images: which declared engine
+// point × which aggregated flare entry × which copy (Ship.cpp:182-207). The
+// owner's 2026-12-16 ask: the side thrusters go (a kind draws only from
+// declared points), the alien effects differ (the engines' own sprites, with
+// the node's scale).
+
+// The outfit catalog for a set of data files (the ShipInfo.test.ts idiom).
+function flareCatalog(files: string[]): Map<string, ReturnType<typeof parseOutfit>> {
+  const catalog = new Map<string, ReturnType<typeof parseOutfit>>();
+  for (const file of files) {
+    const root = parseData(readFileSync(`endless-sky/data/${file}`, 'utf8'));
+    for (const node of root.children) {
+      if (node.tokenOr(0) !== 'outfit') continue;
+      const outfit = parseOutfit(node);
+      if (outfit.name && !catalog.has(outfit.name)) catalog.set(outfit.name, outfit);
+    }
+  }
+  return catalog;
+}
+
+function loadFlareShip(file: string, name: string) {
+  const root = parseData(readFileSync(`endless-sky/data/${file}`, 'utf8'));
+  for (const node of root.children) {
+    if (node.tokenOr(0) === 'ship' && node.tokenOr(1) === name) return parseShip(node);
+  }
+  throw new Error(`ship "${name}" not found in ${file}`);
+}
+
+describe('the flare slot plan (SPEC-0050)', () => {
+  const human = flareCatalog(['human/outfits.txt', 'human/weapons.txt', 'human/engines.txt', 'human/power.txt']);
+  const avgi = flareCatalog([
+    'human/outfits.txt', 'human/weapons.txt', 'human/engines.txt', 'human/power.txt',
+    'avgi/avgi outfits.txt',
+  ]);
+
+  it('the Scout flares its two declared stern engines, no side kind', () => {
+    const scout = loadFlareShip('human/ships.txt', 'Scout');
+    const installed = resolveOwnedOutfits(scout.outfits, 'Scout', human);
+    const lists = aggregateFlareSprites(installed);
+    const plan = flareSlotPlan(scout, lists);
+    // The hull declares two forward points and no reverse or steering ones:
+    // every copy is a forward one, and the side puff the old fallback drew
+    // is not in the plan at all (REQ-0050.3).
+    expect(scout.enginePoints.length).toBe(2);
+    expect(scout.reverseEnginePoints.length).toBe(0);
+    expect(scout.steeringEnginePoints.length).toBe(0);
+    expect(plan.every(p => p.kind === 'forward')).toBe(true);
+    // One merged forward entry (the thrusters' sprite), min(count,3) copies
+    // at each point (Ship.cpp:190-196).
+    expect(lists.forward.length).toBe(1);
+    expect(plan.length).toBe(2 * Math.min(lists.forward[0].count, 3));
+    expect(plan.every(p => p.entry === lists.forward[0])).toBe(true);
+    // The hull's steering outfit states a steering sprite in the data — with
+    // no declared point, none of it reaches the plan.
+    expect(lists.steering.length).toBeGreaterThan(0);
+  });
+
+  it('Koryfi flares its declared steering points with its engine\'s sprite', () => {
+    const koryfi = loadFlareShip('avgi/avgi ships.txt', 'Koryfi');
+    const installed = resolveOwnedOutfits(koryfi.outfits, 'Koryfi', avgi);
+    const lists = aggregateFlareSprites(installed);
+    const plan = flareSlotPlan(koryfi, lists);
+    // The Magnetoplasma Drives (×3) state all three kinds; the hull declares
+    // forward, reverse AND steering points — the steering copies ride the
+    // declared points with the engine's steering sprite (the alien effect).
+    expect(lists.forward.length).toBe(1);
+    expect(lists.forward[0].sprite).toBe('effect/wanderer flare/tiny');
+    expect(lists.steering[0].sprite).toBe('effect/wanderer flare/tiny');
+    const steering = plan.filter(p => p.kind === 'steering');
+    expect(steering.length).toBe(
+      koryfi.steeringEnginePoints.length * Math.min(lists.steering[0].count, 3),
+    );
+    expect(steering.every(p => p.steeringSide === 'left' || p.steeringSide === 'right')).toBe(true);
+    // The forward copies: min(3 engines, 3) at each of the eight points.
+    expect(plan.filter(p => p.kind === 'forward').length)
+      .toBe(koryfi.enginePoints.length * Math.min(lists.forward[0].count, 3));
+  });
+
+  it('parses the flare sprite keys with the node\'s scale', () => {
+    const root = parseData(readFileSync('endless-sky/data/avgi/avgi outfits.txt', 'utf8'));
+    const node = (name: string) => root.children.find(
+      n => n.tokenOr(0) === 'outfit' && n.tokenOr(1) === name)!;
+    // The Spark's forward flare scales to 0.75 (avgi outfits.txt:388-390);
+    // the Amat Drive's steering flare to 0.5 (:361-363).
+    expect(parseOutfit(node('Z-333 "Spark" Fusion Torch')).flareSprites[0])
+      .toEqual({ sprite: 'effect/avgi flare/fusion', scaleX: 0.75, scaleY: 0.75 });
+    expect(parseOutfit(node('A-3600 "Beam" Amat Drive')).steeringFlareSprites[0])
+      .toEqual({ sprite: 'effect/avgi flare/rcs', scaleX: 0.5, scaleY: 0.5 });
+    // A human thruster states the bare family — scale 1.
+    const humanRoot = parseData(readFileSync('endless-sky/data/human/engines.txt', 'utf8'));
+    const thruster = humanRoot.children.find(
+      n => n.tokenOr(0) === 'outfit' && n.tokenOr(1) === 'X1700 Ion Thruster')!;
+    expect(parseOutfit(thruster).flareSprites[0])
+      .toEqual({ sprite: 'effect/ion flare/tiny', scaleX: 1, scaleY: 1 });
+  });
+
+  it('merges same-sprite entries summing counts, keeps scales apart', () => {
+    const root = parseData(readFileSync('endless-sky/data/human/engines.txt', 'utf8'));
+    const thruster = parseOutfit(root.children.find(
+      n => n.tokenOr(0) === 'outfit' && n.tokenOr(1) === 'X1700 Ion Thruster')!);
+    const one = aggregateFlareSprites([{ outfit: thruster, count: 2 }]);
+    expect(one.forward).toHaveLength(1);
+    expect(one.forward[0].count).toBe(2);
+    const spark = parseOutfit(parseData(readFileSync('endless-sky/data/avgi/avgi outfits.txt', 'utf8'))
+      .children.find(n => n.tokenOr(0) === 'outfit' && n.tokenOr(1) === 'Z-333 "Spark" Fusion Torch')!);
+    const mixed = aggregateFlareSprites([
+      { outfit: thruster, count: 1 },
+      { outfit: spark, count: 1 },
+    ]);
+    // Different families stay separate entries.
+    expect(mixed.forward).toHaveLength(2);
   });
 });

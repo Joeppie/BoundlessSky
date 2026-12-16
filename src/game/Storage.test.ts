@@ -347,6 +347,7 @@ describe('move gating (OutfitterPanel::CanMoveOutfit)', () => {
     const crew: Outfit = {
       name: 'Test Crew Quarters', category: 'Systems', cost: 0, thumbnail: '',
       description: '', attributes: { 'required crew': 1 }, weapon: {}, licenses: [],
+      flareSprites: [], reverseFlareSprites: [], steeringFlareSprites: [],
     };
     const installed = [{ outfit: crew, count: 1 }];
     const check = checkCanSell(ship, installed, crew, 'uninstall');
