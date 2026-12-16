@@ -1,6 +1,8 @@
 # SPEC-0049 — Star map Find: search charted systems and planets, see where ships and outfits are sold
 
-Status: proposed
+Status: accepted — the owner approved the workstream in advance (dispatch
+2026-12-16); the reviewing session accepted the diff 2026-12-16 (PR #97 review
+comment).
 Pin: d384092 (docs/STACK.md's recorded pin, 2026-12-11).
 
 Parity rows: docs/PARITY.md "Star map" (`source/MapPanel.cpp`,
